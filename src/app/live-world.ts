@@ -1,6 +1,7 @@
 import { type AirSample, type FlightWorld, standardAir, type Surface } from '../sim/flight/air.ts';
 import { EARTH_A, type Geo, type Vec3 } from '../sim/math/geo.ts';
 import { latToV } from '../sim/math/mercator.ts';
+import type { Airport } from '../world/airports.ts';
 import type { GroundHeights } from '../world/tiles.ts';
 
 /** Distance between the points that give the slope of the ground, m. */
@@ -8,14 +9,17 @@ const REACH = 3;
 
 /**
  * The loaded map as the flight model meets it: heights, slopes and water. The air is still and
- * standard. All land counts as paved, because the map does not say what lies on it.
+ * standard. Off the pavement of an airport all land counts as grass.
  */
 export class LiveWorld implements FlightWorld {
   /** Difference between the ground that is felt and the ground of the map. */
   private step = 0;
   private seen = 0;
 
-  constructor(private readonly ground: GroundHeights) {}
+  constructor(
+    private readonly ground: GroundHeights,
+    private readonly airports: Airport[],
+  ) {}
 
   groundHeight(p: Geo): number {
     return this.ground.at(p.lon, latToV(p.lat)) + this.step;
@@ -34,7 +38,8 @@ export class LiveWorld implements FlightWorld {
   }
 
   surface(p: Geo): Surface {
-    return this.ground.water(p.lon, latToV(p.lat)) ? 'water' : 'asphalt';
+    for (const a of this.airports) if ((a.pavement(p) ?? -1) > 0) return 'asphalt';
+    return this.ground.water(p.lon, latToV(p.lat)) ? 'water' : 'grass';
   }
 
   air(p: Geo, out: AirSample): void {

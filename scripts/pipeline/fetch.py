@@ -1,5 +1,5 @@
 """
-Downloads what a region needs into a raw folder: ground heights and aerial pictures.
+Downloads what a region needs into a raw folder: ground heights, aerial pictures, airport shapes.
 
     python fetch.py --region bay-sample.json --raw <folder>
 
@@ -25,6 +25,8 @@ AGENT = {"User-Agent": "Mozilla/5.0 (compatible; data-fetch)"}
 HEIGHTS = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage"
 PICTURES = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile"
 CATALOG = "https://planetarycomputer.microsoft.com/api/stac/v1/search"
+# Public servers for OpenStreetMap shapes, tried in this order.
+SHAPES = ("https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter")
 DETAIL = "https://planetarycomputer.microsoft.com/api/data/v1/item/tiles/WebMercatorQuad"
 
 ROOT_ZOOM = 7
@@ -194,9 +196,53 @@ def fetch_detail(tile, items, raw):
         part = Image.open(io.BytesIO(data)).convert("RGBA")
         im.paste(part.convert("RGB"), (0, 0), part.getchannel("A"))
     if size == 0:
-        raise RuntimeError("no aerial file covers this tile")
+        if z > PICTURE_ZOOM_LIMIT:
+            raise RuntimeError("no aerial file covers this tile")
+        # Open sea, mostly: the plain picture at half the detail will do.
+        data = get(f"{PICTURES}/{z}/{y}/{x}")
+        size, im = len(data), Image.open(io.BytesIO(data)).convert("RGB").resize((512, 512), Image.LANCZOS)
     im.save(file, compress_level=1)
     return size
+
+
+def plain_map(south, west, north, east):
+    """The same shapes from the main OpenStreetMap server, which only gives small areas."""
+    data = json.loads(get(f"https://api.openstreetmap.org/api/0.6/map.json?bbox={west},{south},{east},{north}", tries=2))
+    nodes = {e["id"]: {"lat": e["lat"], "lon": e["lon"]} for e in data["elements"] if e["type"] == "node"}
+    ways = {e["id"]: e for e in data["elements"] if e["type"] == "way"}
+    line = lambda way: [nodes[n] for n in way["nodes"] if n in nodes]
+    out = []
+    for e in data["elements"]:
+        if "aeroway" not in e.get("tags", {}):
+            continue
+        if e["type"] == "way":
+            out.append({"type": "way", "id": e["id"], "tags": e["tags"], "geometry": line(e)})
+        elif e["type"] == "relation":
+            members = [{"role": m["role"], "geometry": line(ways[m["ref"]])} for m in e["members"] if m["ref"] in ways]
+            out.append({"type": "relation", "id": e["id"], "tags": e["tags"], "members": members})
+    return json.dumps({"elements": out}).encode()
+
+
+def fetch_airport(airport, raw):
+    """Outlines of runways, taxiways and aprons from OpenStreetMap."""
+    file = raw / "airports" / f"{airport['ident']}.json"
+    if file.exists():
+        return 0
+    ends = [e for r in airport["runways"] for e in r["ends"]]
+    south, north = min(e["lat"] for e in ends) - 0.012, max(e["lat"] for e in ends) + 0.012
+    west, east = min(e["lon"] for e in ends) - 0.012, max(e["lon"] for e in ends) + 0.012
+    box = f"({south},{west},{north},{east})"
+    query = f'[out:json][timeout:60];(way["aeroway"]{box};relation["aeroway"]{box};);out geom;'
+    for n, server in enumerate(SHAPES):
+        try:
+            data = get(f"{server}?{urllib.parse.urlencode({'data': query})}", tries=1, timeout=35)
+            break
+        except Exception:
+            if n == len(SHAPES) - 1:
+                data = plain_map(south, west, north, east)
+    assert json.loads(data)["elements"], "no shapes"
+    file.write_bytes(data)
+    return len(data)
 
 
 def main():
@@ -207,7 +253,7 @@ def main():
     a = p.parse_args()
     region = json.loads(Path(a.region).read_text("utf-8"))
     raw = Path(a.raw)
-    for kind in ("heights", "pictures", "cover"):
+    for kind in ("heights", "pictures", "cover", "airports"):
         (raw / kind).mkdir(parents=True, exist_ok=True)
 
     tiles = sorted(leaves(required_tiles(region["areas"], ROOT_ZOOM)))
@@ -222,6 +268,8 @@ def main():
     start, done, size, failed = time.time(), 0, 0, []
     with cf.ThreadPoolExecutor(a.parallel) as pool, cf.ThreadPoolExecutor(4) as slow:
         jobs = {slow.submit(fetch_heights, b, raw): ("heights", b) for b in blocks}
+        for airport in region.get("airports", []):
+            jobs[slow.submit(fetch_airport, airport, raw)] = ("airport", airport["ident"])
         for t in covers:
             jobs[pool.submit(fetch_cover, t, cover_items, raw)] = ("cover", t)
         for t in tiles:

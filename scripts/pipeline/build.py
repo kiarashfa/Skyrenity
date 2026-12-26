@@ -22,8 +22,9 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+import airports
 from fetch import CELLS, ROOT_ZOOM, cover_tile, height_blocks
-from tilemath import leaves, required_tiles, tile_size
+from tilemath import HALF, bounds, leaves, required_tiles, tile_size
 
 SIDE = CELLS + 3
 WATER_MIN_AREA = 20000
@@ -96,6 +97,59 @@ def load_block(args):
     return a.astype(np.float32), find_water(a, cell)
 
 
+def raw_heights(region, raw):
+    """A function that gives cleaned heights at any place, from the finest block that has it."""
+    blocks = sorted(height_blocks(leaves(required_tiles(region["areas"], ROOT_ZOOM))), key=lambda b: -b[3])
+    ready = {}
+
+    def sample(lat, lon):
+        mx = np.asarray(lon) / 180 * HALF
+        my = np.arcsinh(np.tan(np.radians(lat))) / np.pi * HALF
+        out = np.full(mx.shape, np.nan, np.float32)
+        for b in blocks:
+            bz, bx, by, z = b
+            west, south, east, north = bounds(bz, bx, by)
+            hit = np.isnan(out) & (mx >= west) & (mx < east) & (my > south) & (my <= north)
+            if not hit.any():
+                continue
+            if b not in ready:
+                ready[b] = clean_heights(np.load(raw / "heights" / f"{z}_{bz}_{bx}_{by}.npy")).astype(np.float32)
+            step = tile_size(z) / CELLS
+            at = np.stack([(north - my[hit]) / step + 1, (mx[hit] - west) / step + 1])
+            out[hit] = ndimage.map_coordinates(ready[b], at, order=1, mode="nearest")
+        return np.nan_to_num(out)
+
+    return sample
+
+
+def prepare_airport(args):
+    region, raw, airport = args
+    return airports.prepare(airport, raw, raw_heights(region, raw))
+
+
+def lay_airports(tile, h, water, fields):
+    """Puts the smoothed ground of airports into the heights of a tile, and takes water off it."""
+    z, x, y = tile
+    if z < 12:
+        return
+    west, _, _, north = bounds(z, x, y)
+    step = tile_size(z) / CELLS
+    i = np.arange(SIDE) - 1
+    lon = (west + i * step) / HALF * 180
+    lat = np.degrees(np.arctan(np.sinh((north - i * step) / HALF * np.pi)))
+    lat, lon = np.meshgrid(lat, lon, indexing="ij")
+    for a in fields:
+        g = a["grid"]
+        p = (a["frame"].to(lat, lon) - g.low) / g.cell - 0.5
+        at = [p[..., 1], p[..., 0]]
+        k = ndimage.map_coordinates(a["count"], at, order=1, cval=0)
+        if not k.any():
+            continue
+        h += (ndimage.map_coordinates(a["level"], at, order=1, mode="nearest") - h) * k
+        middle = (k[1:-2, 1:-2] + k[2:-1, 2:-1]) / 2
+        water[middle > 0.5] = 0
+
+
 def srgb_to_linear(a):
     a = a.astype(np.float32) / 255
     return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
@@ -164,7 +218,7 @@ def encode(args):
     return [z, x, y, tag, len(data), round(float(inner.min()), 1), round(float(inner.max()), 1)], len(picture)
 
 
-def build_heights(tiles, raw, pool):
+def build_heights(tiles, raw, pool, fields):
     leaf = leaves(tiles)
     blocks = height_blocks(leaf)
     grids = dict(zip(blocks, pool.map(load_block, [(raw, b) for b in blocks])))
@@ -178,6 +232,7 @@ def build_heights(tiles, raw, pool):
                 cut = slice(j, j + SIDE), slice(i, i + SIDE)
                 work.append((raw, t, a[cut].copy(), w[cut].copy()))
     for t, h, w in pool.map(settle_water, work, chunksize=16):
+        lay_airports(t, h, w, fields)
         height[t], water[t] = h, w
     for z in range(max(t[0] for t in tiles) - 1, ROOT_ZOOM - 1, -1):
         for t in [t for t in tiles if t[0] == z and t not in leaf]:
@@ -217,7 +272,9 @@ def main():
     tiles = required_tiles(region["areas"], ROOT_ZOOM)
     (raw / "parents").mkdir(exist_ok=True)
     with ProcessPoolExecutor(8) as pool:
-        height, water, leaf = build_heights(tiles, raw, pool)
+        fields = list(pool.map(prepare_airport, [(region, raw, a) for a in region.get("airports", [])]))
+        print(f"airports {time.time() - start:.0f} s", flush=True)
+        height, water, leaf = build_heights(tiles, raw, pool, fields)
         print(f"heights {time.time() - start:.0f} s", flush=True)
         for z in range(max(t[0] for t in tiles) - 1, ROOT_ZOOM - 1, -1):
             work = [
@@ -241,6 +298,9 @@ def main():
                 "rootZoom": ROOT_ZOOM,
                 "tiles": [r[0] for r in result],
             }
+            if fields:
+                index["airports"] = "airports/index.json"
+                airports.write_all(fields, out / "airports")
             (out / "index.json").write_text(json.dumps(index, separators=(",", ":")), "utf-8")
             total, pictures = sum(r[0][4] for r in result), sum(r[1] for r in result)
             bits = pictures * 8 / (len(result) * 512 * 512)

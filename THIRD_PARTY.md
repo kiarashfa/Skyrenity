@@ -17,7 +17,9 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | USGS 3D Elevation Program | Ground heights | U.S. public domain; credit to the U.S. Geological Survey |
 | USGS The National Map | Aerial pictures of the ground | U.S. public domain; credit to the U.S. Geological Survey |
 | ESA WorldCover 10 m 2021 v200 | Telling water from land | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium; reduced to a water map |
-| USDA National Agriculture Imagery Program | Detailed aerial pictures around airports | U.S. public domain; credit to the USDA |
+| USDA National Agriculture Imagery Program | Detailed aerial pictures around airports, color of runways | U.S. public domain; credit to the USDA |
+| FAA airport data | Position, size and markings of runways | U.S. public domain |
+| OpenStreetMap | Taxiways and aprons | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors; turned into distance maps, which are offered under the same license |
 
 
 ## License texts

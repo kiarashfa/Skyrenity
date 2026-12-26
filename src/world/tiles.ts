@@ -20,6 +20,8 @@ export interface PackIndex {
   title: string;
   credits: string[];
   rootZoom: number;
+  /** List of the airports in this pack. */
+  airports?: string;
   tiles: [number, number, number, string, number, number, number][];
 }
 

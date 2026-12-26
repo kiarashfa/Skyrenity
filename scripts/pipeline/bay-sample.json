@@ -2,15 +2,276 @@
   "name": "bay-sample",
   "title": "San Francisco Bay, sample",
   "areas": [
-    { "zoom": 9, "west": -124.6, "south": 36.0, "east": -120.3, "north": 39.4 },
-    { "zoom": 14, "west": -122.64, "south": 37.5, "east": -122.14, "north": 37.88 },
-    { "zoom": 15, "west": -122.52, "south": 37.54, "east": -122.27, "north": 37.83 },
-    { "zoom": 16, "west": -122.41, "south": 37.585, "east": -122.32, "north": 37.645 },
-    { "zoom": 17, "west": -122.397, "south": 37.602, "east": -122.352, "north": 37.636 }
+    {
+      "zoom": 9,
+      "west": -124.6,
+      "south": 36.0,
+      "east": -120.3,
+      "north": 39.4
+    },
+    {
+      "zoom": 14,
+      "west": -122.64,
+      "south": 37.5,
+      "east": -122.14,
+      "north": 37.88
+    },
+    {
+      "zoom": 15,
+      "west": -122.52,
+      "south": 37.54,
+      "east": -122.27,
+      "north": 37.83
+    },
+    {
+      "zoom": 16,
+      "west": -122.41,
+      "south": 37.585,
+      "east": -122.32,
+      "north": 37.645
+    },
+    {
+      "zoom": 17,
+      "west": -122.397,
+      "south": 37.602,
+      "east": -122.352,
+      "north": 37.636
+    },
+    {
+      "zoom": 15,
+      "west": -122.53,
+      "south": 37.485,
+      "east": -122.47,
+      "north": 37.54
+    },
+    {
+      "zoom": 16,
+      "west": -122.52,
+      "south": 37.498,
+      "east": -122.482,
+      "north": 37.528
+    },
+    {
+      "zoom": 17,
+      "west": -122.511,
+      "south": 37.505,
+      "east": -122.4915,
+      "north": 37.5215
+    },
+    {
+      "zoom": 15,
+      "west": -122.275,
+      "south": 37.49,
+      "east": -122.22,
+      "north": 37.535
+    },
+    {
+      "zoom": 16,
+      "west": -122.265,
+      "south": 37.5,
+      "east": -122.235,
+      "north": 37.525
+    },
+    {
+      "zoom": 17,
+      "west": -122.2575,
+      "south": 37.5065,
+      "east": -122.2425,
+      "north": 37.5175
+    }
   ],
   "credits": [
     "Heights: U.S. Geological Survey, 3D Elevation Program",
     "Pictures: U.S. Geological Survey, The National Map; USDA National Agriculture Imagery Program",
+    "Runways: Federal Aviation Administration. Taxiways and aprons: © OpenStreetMap contributors, ODbL",
     "Water: © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium, CC BY 4.0"
+  ],
+  "airports": [
+    {
+      "ident": "KSFO",
+      "name": "San Francisco",
+      "runways": [
+        {
+          "widthFt": 200,
+          "surface": "asphalt",
+          "ends": [
+            {
+              "name": "10L",
+              "lat": 37.62873872,
+              "lon": -122.39339187,
+              "elevationFt": 5.5,
+              "displacedFt": 0,
+              "markings": "precision",
+              "bar": false,
+              "overrunFt": 0
+            },
+            {
+              "name": "28R",
+              "lat": 37.61353362,
+              "lon": -122.35714112,
+              "elevationFt": 13.0,
+              "displacedFt": 300,
+              "markings": "precision",
+              "bar": true,
+              "overrunFt": 300
+            }
+          ],
+          "edgeLines": true,
+          "aimingPoints": true
+        },
+        {
+          "widthFt": 200,
+          "surface": "asphalt",
+          "ends": [
+            {
+              "name": "10R",
+              "lat": 37.62629112,
+              "lon": -122.39310545,
+              "elevationFt": 7.1,
+              "displacedFt": 0,
+              "markings": "precision",
+              "bar": false,
+              "overrunFt": 0
+            },
+            {
+              "name": "28L",
+              "lat": 37.61171195,
+              "lon": -122.35834917,
+              "elevationFt": 12.6,
+              "displacedFt": 300,
+              "markings": "precision",
+              "bar": true,
+              "overrunFt": 300
+            }
+          ],
+          "edgeLines": true,
+          "aimingPoints": true
+        },
+        {
+          "widthFt": 200,
+          "surface": "asphalt",
+          "ends": [
+            {
+              "name": "1R",
+              "lat": 37.60632988,
+              "lon": -122.38104075,
+              "elevationFt": 11.4,
+              "displacedFt": 560,
+              "markings": "precision",
+              "bar": true,
+              "overrunFt": 0
+            },
+            {
+              "name": "19L",
+              "lat": 37.6273422,
+              "lon": -122.36711083,
+              "elevationFt": 10.5,
+              "displacedFt": 0,
+              "markings": "precision",
+              "bar": false,
+              "overrunFt": 0
+            }
+          ],
+          "edgeLines": true,
+          "aimingPoints": true
+        },
+        {
+          "widthFt": 200,
+          "surface": "asphalt",
+          "ends": [
+            {
+              "name": "1L",
+              "lat": 37.60789787,
+              "lon": -122.3829285,
+              "elevationFt": 10.7,
+              "displacedFt": 640,
+              "markings": "nonprecision",
+              "bar": true,
+              "overrunFt": 0
+            },
+            {
+              "name": "19R",
+              "lat": 37.62648137,
+              "lon": -122.37060942,
+              "elevationFt": 9.2,
+              "displacedFt": 0,
+              "markings": "nonprecision",
+              "bar": false,
+              "overrunFt": 0
+            }
+          ],
+          "edgeLines": true,
+          "aimingPoints": true
+        }
+      ]
+    },
+    {
+      "ident": "KSQL",
+      "name": "San Carlos",
+      "runways": [
+        {
+          "widthFt": 75,
+          "surface": "asphalt",
+          "ends": [
+            {
+              "name": "12",
+              "lat": 37.51453517,
+              "lon": -122.25255625,
+              "elevationFt": 5.0,
+              "displacedFt": 0,
+              "markings": "nonprecision",
+              "bar": true,
+              "overrunFt": 200
+            },
+            {
+              "name": "30",
+              "lat": 37.50918713,
+              "lon": -122.24650625,
+              "elevationFt": 5.1,
+              "displacedFt": 0,
+              "markings": "nonprecision",
+              "bar": true,
+              "overrunFt": 140
+            }
+          ],
+          "edgeLines": false,
+          "aimingPoints": false
+        }
+      ]
+    },
+    {
+      "ident": "KHAF",
+      "name": "Half Moon Bay",
+      "runways": [
+        {
+          "widthFt": 150,
+          "surface": "asphalt",
+          "ends": [
+            {
+              "name": "12",
+              "lat": 37.51845045,
+              "lon": -122.50704825,
+              "elevationFt": 66.3,
+              "displacedFt": 752,
+              "markings": "nonprecision",
+              "bar": true,
+              "overrunFt": 0
+            },
+            {
+              "name": "30",
+              "lat": 37.50842022,
+              "lon": -122.49527758,
+              "elevationFt": 32.5,
+              "displacedFt": 762,
+              "markings": "nonprecision",
+              "bar": true,
+              "overrunFt": 0
+            }
+          ],
+          "edgeLines": false,
+          "aimingPoints": true
+        }
+      ]
+    }
   ]
 }

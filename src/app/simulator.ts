@@ -14,6 +14,7 @@ import { FlightModel, indicated } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
+import { loadAirports } from '../world/airports.ts';
 import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
@@ -185,21 +186,18 @@ export class Simulator {
     if (!reply.ok) throw new Error('The map data could not be loaded.');
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
-    this.view = new WorldView(
-      this.canvas,
-      { index, address },
-      {
-        order: s.order,
-        aa: s.aa ?? 'msaa2',
-        packed: s.tiles === 'bc1',
-        load: s.load || s.bench !== null,
-        clouds: s.clouds,
-        steps: s.steps,
-        pixels: s.pixels,
-        wide: s.color === 'wide',
-        sky: s.sky,
-      },
-    );
+    const airports = await loadAirports(address, index.airports);
+    this.view = new WorldView(this.canvas, { index, address }, airports, {
+      order: s.order,
+      aa: s.aa ?? 'msaa2',
+      packed: s.tiles === 'bc1',
+      load: s.load || s.bench !== null,
+      clouds: s.clouds,
+      steps: s.steps,
+      pixels: s.pixels,
+      wide: s.color === 'wide',
+      sky: s.sky,
+    });
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       if (this.disposed) return;
@@ -233,7 +231,7 @@ export class Simulator {
     );
     this.watcher.observe(this.canvas);
     this.updateSun();
-    this.world = new LiveWorld(this.view.terrain.ground);
+    this.world = new LiveWorld(this.view.terrain.ground, airports);
     this.model = new FlightModel(AIRCRAFT, this.world, LOAD);
     await this.load();
     if (this.disposed) return;

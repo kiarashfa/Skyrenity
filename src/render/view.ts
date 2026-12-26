@@ -3,6 +3,7 @@ import type { Quat } from '../sim/math/frames.ts';
 import { type Geo, LocalFrame, type Vec3 } from '../sim/math/geo.ts';
 import { GroundMap } from '../sim/math/ground-map.ts';
 import { latToV } from '../sim/math/mercator.ts';
+import type { Airport } from '../world/airports.ts';
 import { type PackIndex, TileTree } from '../world/tiles.ts';
 import { Clouds } from './clouds/clouds.ts';
 import { CELL, CHARACTERS, type CloudCharacter, CloudVolume, WIDE } from './clouds/volume.ts';
@@ -94,6 +95,7 @@ export class WorldView {
   constructor(
     readonly canvas: HTMLCanvasElement,
     pack: { index: PackIndex; address: string },
+    airports: Airport[],
     readonly options: ViewOptions,
   ) {
     const gl = canvas.getContext('webgl2', {
@@ -138,6 +140,7 @@ export class WorldView {
       pack.address,
       packed ? 420 : 260,
       packed,
+      airports,
     );
     this.compose();
   }

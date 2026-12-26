@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../../sim/math/geo.ts';
+import type { Airport } from '../../world/airports.ts';
+import { AirportPaint } from './airport-paint.ts';
 import type { GroundMap } from '../../sim/math/ground-map.ts';
 import { GroundMap as Map3 } from '../../sim/math/ground-map.ts';
 import { tileSpan, tileU, tileV } from '../../sim/math/mercator.ts';
@@ -8,6 +10,7 @@ import { GroundHeights, type TileInfo, type TileTree, waterMask } from '../../wo
 import type { TileResult } from '../../world/tile-worker.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX } from './shaders.ts';
+import { gritTexture } from './grit.ts';
 import { TilePool } from './tile-pool.ts';
 
 interface Loaded {
@@ -38,6 +41,7 @@ export class Terrain {
   uploadsPerFrame = 2;
   readonly stats = { drawn: 0, loaded: 0, missing: 0 };
   private readonly pool: TilePool;
+  private readonly airports: AirportPaint;
   private readonly loaded = new Map<number, Loaded>();
   private readonly wanted = new Map<number, number>();
   private readonly requested = new Set<number>();
@@ -60,7 +64,10 @@ export class Terrain {
     private readonly address: string,
     layers: number,
     packed: boolean,
+    airports: Airport[],
   ) {
+    this.airports = new AirportPaint(airports, 8);
+    this.airports.warm(renderer);
     this.pool = new TilePool(renderer, layers, packed);
     const g = new THREE.InstancedBufferGeometry();
     const { points, index } = grid();
@@ -87,6 +94,8 @@ export class Terrain {
         uMapBend: { value: new THREE.Vector2() },
         uCamera: { value: new THREE.Vector3() },
         uNoiseOrigin: { value: new THREE.Vector2() },
+        uGrit: { value: gritTexture(4) },
+        ...this.airports.uniforms,
       },
     });
     this.mesh = new THREE.Mesh(g, material);
@@ -104,6 +113,7 @@ export class Terrain {
   /** Called with a new map whenever the anchor of the local frame moves. */
   setMap(map: GroundMap, shift: Vec3 | null): void {
     this.map = map;
+    this.airports.setFrame(map.frame);
     const u = this.mesh.material.uniforms;
     (u['uMapQ']!.value as Float32Array).set(map.q);
     (u['uMapP']!.value as Float32Array).set(map.p);
@@ -121,6 +131,7 @@ export class Terrain {
     this.stats.missing = 0;
     this.wanted.clear();
     const p = view.position;
+    this.airports.update({ x: p.x, y: view.height, z: p.z });
     (this.mesh.material.uniforms['uCamera']!.value as THREE.Vector3).set(p.x, p.y, p.z);
     for (const r of this.tree.roots) {
       if (this.loaded.has(r.key)) this.visit(r, view);
@@ -282,6 +293,8 @@ export class Terrain {
   dispose(): void {
     this.loader.dispose();
     this.pool.dispose();
+    this.airports.dispose();
+    (this.mesh.material.uniforms['uGrit']!.value as THREE.Texture).dispose();
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
   }

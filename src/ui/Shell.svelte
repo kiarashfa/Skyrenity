@@ -10,9 +10,20 @@
 
   const places: { id: StartPlace; name: string; text: string }[] = [
     { id: 'runway', name: 'San Francisco, runway 28R', text: 'Engine running, ready to take off' },
+    {
+      id: 'sanCarlos',
+      name: 'San Carlos, runway 30',
+      text: 'A small field on the Bay, 2,621 feet long',
+    },
+    {
+      id: 'halfMoonBay',
+      name: 'Half Moon Bay, runway 30',
+      text: 'A quiet, wide runway by the ocean',
+    },
     { id: 'bay', name: 'Over the Bay', text: 'At 3,000 ft, with the city ahead' },
     { id: 'gate', name: 'Golden Gate', text: 'Low over the ocean, toward the strait' },
     { id: 'final', name: 'Approach to San Francisco', text: 'Lined up with runway 28R, flaps 15' },
+    { id: 'coast', name: 'Approach to Half Moon Bay', text: 'Lined up with runway 30, flaps 15' },
   ];
   const keyHelp = [
     ['Up, Down', 'Nose down, nose up'],
@@ -322,7 +333,7 @@
       {/if}
       {#if hud.note}<p>{hud.note}</p>{/if}
     </div>
-    <p class="credit">Map: U.S. Geological Survey, USDA</p>
+    <p class="credit">Map: U.S. Geological Survey, USDA, © OpenStreetMap contributors</p>
     {#if stats}
       <div class="stats">
         <p>

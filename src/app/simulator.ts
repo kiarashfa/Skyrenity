@@ -1,10 +1,13 @@
-import { ChaseCamera, cockpitCamera, pictureAngle } from '../camera/shots.ts';
+import { loadSettings, loadTone, saveSettings } from '../audio/settings.ts';
+import { Sound } from '../audio/sound.ts';
+import { type CameraPose, ChaseCamera, cockpitCamera, pictureAngle } from '../camera/shots.ts';
 import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
+import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
 import { packAddress } from '../platform/packs.ts';
 import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
@@ -17,13 +20,14 @@ import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/h
 import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
-import { attitudeToQuat, mixQuat, type Quat, quatToAttitude } from '../sim/math/frames.ts';
+import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import { loadAirports } from '../world/airports.ts';
 import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
 import { PoseKeeper } from './aircraft-pose.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
+import { Ears } from './ears.ts';
 import { LiveWorld } from './live-world.ts';
 import { saveFlight } from './save-flight.ts';
 import { AIRCRAFT, LOAD, type StartPlace, STARTS } from './starts.ts';
@@ -89,6 +93,9 @@ const YOKE_TRAVEL = 0.28;
 const limit = (v: number, most: number) => Math.max(-most, Math.min(most, v));
 const share = (v: number) => Math.max(0, Math.min(1, v));
 
+/** What only the keyboard can ask for. */
+type OwnAction = 'mouse' | 'save' | 'help' | 'sound';
+
 /** One moment of the flight, for drawing between two steps. */
 interface Moment {
   at: Geo;
@@ -115,6 +122,10 @@ export class Simulator {
   private readonly keeper = new PoseKeeper();
   private readonly instruments = new Instruments();
   private readonly assist = new Assist();
+  private readonly ears = new Ears();
+  private readonly hearing = loadSettings();
+  private sound: Sound | null = null;
+  private sounding: Promise<Sound | null> | null = null;
   private readonly wish = noWishes();
   private now: Moment;
   private before: Moment;
@@ -191,6 +202,8 @@ export class Simulator {
     if (!document.createElement('canvas').getContext('webgl2')) {
       throw new Error('WebGL2 is not available');
     }
+    // A picture that stands still and a measured flight make no sound.
+    if (!this.fixed) this.sounding = Sound.start(CARDINAL_VOICE, loadTone(CARDINAL_TONE));
     const address = packAddress(this.switches.pack);
     const reply = await fetch(`${address}index.json`);
     if (!reply.ok) throw new Error('The map data could not be loaded.');
@@ -257,7 +270,9 @@ export class Simulator {
     this.world = new LiveWorld(this.view.terrain.ground, airports);
     this.model = new FlightModel(AIRCRAFT, this.world, LOAD);
     await this.load();
+    this.sound = await this.sounding;
     if (this.disposed) return;
+    this.setVolume();
     if (!this.fixed) this.restart();
     this.on.ready();
     this.last = performance.now();
@@ -293,7 +308,7 @@ export class Simulator {
     await this.view.caughtUp();
   }
 
-  private static readonly KEYS: Record<string, PadAction | 'mouse' | 'save' | 'help'> = {
+  private static readonly KEYS: Record<string, PadAction | OwnAction> = {
     KeyC: 'view',
     KeyP: 'pause',
     KeyR: 'restart',
@@ -304,6 +319,7 @@ export class Simulator {
     KeyN: 'mouse',
     KeyL: 'help',
     KeyX: 'cowlFlaps',
+    KeyO: 'sound',
   };
 
   private key(code: string): void {
@@ -314,14 +330,19 @@ export class Simulator {
     else if (code === 'BracketLeft') this.shiftTime(-20);
   }
 
-  private act(action: PadAction | 'mouse' | 'save' | 'help'): void {
+  private act(action: PadAction | OwnAction): void {
     if (this.bench) return;
     const { wish, pointer } = this;
     if (action === 'view') {
       this.inside = !this.inside;
       this.cut = true;
     } else if (action === 'pause') this.paused = !this.paused;
-    else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
+    else if (action === 'sound') {
+      this.hearing.on = !this.hearing.on;
+      saveSettings(this.hearing);
+      this.setVolume();
+      this.tell(!this.sound ? 'No sound here' : this.hearing.on ? 'Sound on' : 'Sound off');
+    } else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
     else if (this.fixed) return;
     else if (action === 'restart') this.restart();
     else if (action === 'flapsDown') wish.flaps = FLAPS.find((f) => f > wish.flaps) ?? 1;
@@ -349,6 +370,10 @@ export class Simulator {
       this.aimAhead();
       this.tell(pointer.flying ? 'Flying with the mouse' : 'Flying with keys');
     }
+  }
+
+  private setVolume(): void {
+    this.sound?.setVolume(this.hearing.on ? this.hearing.volume : 0);
   }
 
   private tell(text: string): void {
@@ -424,6 +449,7 @@ export class Simulator {
     this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
     this.pointer.look.x = this.pointer.look.y = 0;
     this.instruments.update(model, 0);
+    this.ears.reset(model);
     this.handLevers();
     if (!flying) wish.propeller = wish.cowlFlaps = 1;
     this.aimAhead();
@@ -574,7 +600,9 @@ export class Simulator {
     this.world.beforeTiles(this.now.at);
     this.keeper.update(this.model, this.view.aircraft.pose, still ? 0 : dt);
     this.showInstruments(dt, still);
-    this.view.draw(this.shot(still ? 0 : dt, blend));
+    const shot = this.shot(still ? 0 : dt, blend);
+    this.view.draw(shot);
+    this.listen(shot, dt, still);
     this.world.afterTiles(this.now.at, dt);
     this.showAim();
     const main = performance.now() - begin;
@@ -587,6 +615,18 @@ export class Simulator {
       this.publish();
     }
   };
+
+  /** Tells the sound what happens and where the listener is. */
+  private listen({ eye, look }: CameraPose, dt: number, still: boolean): void {
+    if (!this.sound) return;
+    const outside = !this.inside && {
+      eye,
+      over: eye.height - this.world.groundHeight(eye),
+      right: rotate(look, { x: 1, y: 0, z: 0 }),
+    };
+    const crashed = this.over !== null;
+    this.sound.cue(this.ears.update(this.model, dt, outside || null, !still, crashed));
+  }
 
   /** Hands the readings and the controls to the cockpit. */
   private showInstruments(dt: number, still: boolean): void {
@@ -737,6 +777,8 @@ export class Simulator {
     this.watcher.disconnect();
     this.keys?.dispose();
     this.pointer?.dispose();
+    // It may still be on its way when a flight cannot start.
+    void this.sounding?.then((sound) => sound?.dispose());
     this.view?.dispose();
   }
 }

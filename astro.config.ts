@@ -10,7 +10,7 @@ export default defineConfig({
   base: '/Skyrenity',
   trailingSlash: 'always',
   devToolbar: { enabled: false },
-  integrations: [sitemap(), svelte(), mdx()],
+  integrations: [sitemap({ filter: (page) => !page.endsWith('/sound/') }), svelte(), mdx()],
   vite: {
     plugins: [tailwindcss(), localPacks()],
     // World data and caches live in hidden folders; watching them would slow everything down.

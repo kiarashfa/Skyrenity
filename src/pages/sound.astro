@@ -1,0 +1,13 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import SoundTest from '../ui/SoundTest.svelte';
+---
+
+<BaseLayout
+  title="Sound test · Skyrenity"
+  description="Listen to the aircraft of Skyrenity on the ground and in flight, and shape its sound."
+  noindex
+>
+  <h1 class="text-3xl font-semibold">Sound test</h1>
+  <SoundTest client:load />
+</BaseLayout>

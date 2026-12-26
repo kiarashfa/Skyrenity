@@ -1,0 +1,141 @@
+/** What the sound needs to know, sent for every picture. Plain numbers in SI units. */
+export interface Cues {
+  rpm: number;
+  /** Pressure in the intake against that of the air at sea level. */
+  intake: number;
+  /** The engine runs on its own (1) or is only turned by the propeller (0). */
+  burning: number;
+  /** Speed of the blade tips against the speed of sound. */
+  tipMach: number;
+  /** Pull of the propeller against its pull at takeoff. */
+  thrust: number;
+  /** Airspeed that counts for the pressure of the air, m/s. */
+  speed: number;
+  /** Speed that the propeller adds to the air behind it, m/s. */
+  wash: number;
+  /** Flap travel, 0 to 1. */
+  flaps: number;
+  /** How far the air comes from the side or from below, rad. */
+  slip: number;
+  /** Shaking by torn airflow, 0 to 1. */
+  buffet: number;
+  /** How hard the stall warning blows, 0 to 1. */
+  warning: number;
+  /** Speed of the wheels over the ground, m/s. */
+  roll: number;
+  /** Share of the weight that the wheels carry. */
+  weight: number;
+  /** 0 on pavement, 1 on grass. */
+  rough: number;
+  /** Speed at which rubber slides over the ground, m/s. */
+  slide: number;
+  /** Sink speed of a wheel that has just met the ground, m/s; 0 at all other times. */
+  impact: number;
+  /** The listener sits in the cabin (1) or stands outside (0). */
+  inside: number;
+  /** Way of the sound to a listener outside, straight and by way of the ground, m. */
+  distance: number;
+  echo: number;
+  /** Where the aircraft is for a listener outside: left -1, right 1. */
+  pan: number;
+  /** How far beside the propeller axis the listener is: 0 ahead or behind, 1 abeam. */
+  beside: number;
+  /** 0 while the flight stands still. */
+  awake: number;
+}
+
+export const restingCues = (): Cues => ({
+  rpm: 0,
+  intake: 1,
+  burning: 0,
+  tipMach: 0,
+  thrust: 0,
+  speed: 0,
+  wash: 0,
+  flaps: 0,
+  slip: 0,
+  buffet: 0,
+  warning: 0,
+  roll: 0,
+  weight: 0,
+  rough: 0,
+  slide: 0,
+  impact: 0,
+  inside: 0,
+  distance: 12,
+  echo: 14,
+  pan: 0,
+  beside: 0.3,
+  awake: 0,
+});
+
+/** What an aircraft sounds like: sizes that shape its sound. */
+export interface VoiceData {
+  /** Strength of each cylinder in firing order, about 1. */
+  cylinders: number[];
+  /** Exhaust pipe of each cylinder up to the muffler, m, and the pipe behind the muffler. */
+  risers: number[];
+  tailpipe: number;
+  /** The muffler swallows what lies above, Hz. */
+  mufflerHz: number;
+  blades: number;
+  /** What the cabin answers to: frequency in Hz, sharpness, strength. */
+  cabin: [hz: number, sharp: number, gain: number][];
+  /** Pitch of the stall warning when it starts and when it blows hardest, Hz. */
+  warningHz: [number, number];
+}
+
+/** Taste: every value is a factor, and 1 leaves the sound as it was built. */
+export interface Tone {
+  exhaust: number;
+  propeller: number;
+  machinery: number;
+  boom: number;
+  wind: number;
+  hiss: number;
+  buffet: number;
+  tires: number;
+  squeal: number;
+  thump: number;
+  warning: number;
+  muffler: number;
+  pipes: number;
+  uneven: number;
+  cabin: number;
+  windPitch: number;
+  /** How much quiet moments are brought up, as the ear does after a while. */
+  lift: number;
+  warningPitch: number;
+}
+
+export const plainTone = (): Tone => ({
+  exhaust: 1,
+  propeller: 1,
+  machinery: 1,
+  boom: 1,
+  wind: 1,
+  hiss: 1,
+  buffet: 1,
+  tires: 1,
+  squeal: 1,
+  thump: 1,
+  warning: 1,
+  muffler: 1,
+  pipes: 1,
+  uneven: 1,
+  cabin: 1,
+  windPitch: 1,
+  lift: 1,
+  warningPitch: 1,
+});
+
+/** Reads stored settings; anything that is missing or makes no sense counts as 1. */
+export function readTone(stored: unknown): Tone {
+  const tone = plainTone();
+  if (typeof stored !== 'object' || stored === null) return tone;
+  for (const key of Object.keys(tone) as (keyof Tone)[]) {
+    const v = (stored as Record<string, unknown>)[key];
+    if (typeof v === 'number' && v >= 0 && v <= 4) tone[key] = v;
+  }
+  return tone;
+}

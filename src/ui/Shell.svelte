@@ -3,6 +3,7 @@
   import type { BenchReport } from '../app/bench.ts';
   import type { HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
   import { type Help, HELP, type HelpLevel, levelOf } from '../sim/flight/help.ts';
+  import { loadSettings, saveSettings } from '../audio/settings.ts';
   import Devices from './Devices.svelte';
   import { readSwitches, type Switches } from '../platform/switches.ts';
 
@@ -37,6 +38,7 @@
     ['R, P', 'Start again, pause'],
     ['M, K', 'Mark a moment, save the flight'],
     ['L', 'Relaxed, Assisted or Real'],
+    ['O', 'Sound on, sound off'],
   ];
   const aimHelp = [['Move', 'Point where you want to fly']];
   const mouseHelp = [
@@ -84,11 +86,14 @@
   const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
 
   let phase = $state<Phase>('setup');
+  /** The page can be seen before it can answer; until then the button must not look ready. */
+  let live = $state(false);
   let place = $state<StartPlace>('runway');
   let hour = $state(19.7);
   let inside = $state(false);
   let rich = $state(false);
   let mouse = $state(false);
+  let sound = $state(loadSettings());
   let help = $state<Help>({ ...HELP.assisted });
   const level = $derived(levelOf(help));
   let ring = $state<HTMLElement>();
@@ -167,6 +172,7 @@
   }
 
   onMount(() => {
+    live = true;
     const s = readSwitches(location.search);
     rich = s.mode === 'rich';
     inside = s.view === 'cockpit';
@@ -259,7 +265,29 @@
         <label><input type="checkbox" bind:checked={inside} /> Start in the cockpit</label>
         <label><input type="checkbox" bind:checked={rich} /> Richer picture at 30 fps</label>
       </fieldset>
-      <button onclick={fly}>Start the flight</button>
+      <fieldset class="row">
+        <legend>Sound</legend>
+        <label>
+          <input
+            type="checkbox"
+            bind:checked={sound.on}
+            onchange={() => saveSettings($state.snapshot(sound))}
+          /> On
+        </label>
+        <label>
+          Volume
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            disabled={!sound.on}
+            bind:value={sound.volume}
+            onchange={() => saveSettings($state.snapshot(sound))}
+          />
+        </label>
+      </fieldset>
+      <button onclick={fly} disabled={!live}>Start the flight</button>
       {#each sheets as h (h.name)}
         <h3>{h.name}</h3>
         <dl class="keys">

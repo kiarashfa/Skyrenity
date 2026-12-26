@@ -1,0 +1,273 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { BenchReport } from '../app/bench.ts';
+  import type { HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
+  import { readSwitches, type Switches } from '../platform/switches.ts';
+
+  type Phase = 'setup' | 'loading' | 'flying' | 'report' | 'message';
+
+  const places: { id: StartPlace; name: string; text: string }[] = [
+    { id: 'bay', name: 'Over the Bay', text: 'At 3,000 ft, with the city ahead' },
+    { id: 'gate', name: 'Golden Gate', text: 'Low over the ocean, toward the strait' },
+    { id: 'final', name: 'Approach to San Francisco', text: 'Lined up with runway 28R' },
+  ];
+  const hours = [
+    { id: 13.6, name: 'Morning' },
+    { id: 19.7, name: 'Noon' },
+    { id: 26.2, name: 'Evening' },
+  ];
+  const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
+
+  let phase = $state<Phase>('setup');
+  let place = $state<StartPlace>('bay');
+  let hour = $state(19.7);
+  let inside = $state(false);
+  let rich = $state(false);
+  let message = $state('');
+  let progress = $state<Progress>({ loadedMB: 0, tiles: 0, waiting: 0 });
+  let hud = $state<HudState | null>(null);
+  let report = $state<BenchReport | null>(null);
+  let stats = $state(false);
+  let canvas = $state<HTMLCanvasElement>();
+  let simulator: Simulator | undefined;
+
+  async function start(switches: Switches) {
+    if (!canvas) return;
+    phase = 'loading';
+    stats = switches.stats;
+    try {
+      const { Simulator } = await import('../app/simulator.ts');
+      const day = Date.UTC(2026, 5, 21) + hour * 3_600_000;
+      simulator = new Simulator(
+        canvas,
+        switches,
+        { place, timeUtc: day },
+        {
+          hud: (h) => (hud = h),
+          progress: (p) => (progress = p),
+          ready: () => (phase = 'flying'),
+          report: (r) => {
+            report = r;
+            phase = 'report';
+          },
+          lost: () => show('The graphics chip stopped responding. Reload the page to fly again.'),
+        },
+      );
+      if (import.meta.env.DEV) Object.assign(window, { simulator });
+      await simulator.start();
+    } catch (e) {
+      simulator?.dispose();
+      show(
+        e instanceof Error && e.message === 'WebGL2 is not available'
+          ? 'This browser cannot draw the world: WebGL2 is missing or switched off. A current version of Chrome or Edge on a computer should work.'
+          : 'The flight could not start. Check the connection, then reload the page.',
+      );
+      if (import.meta.env.DEV) console.warn(e);
+    }
+  }
+
+  function show(text: string) {
+    message = text;
+    phase = 'message';
+  }
+
+  function fly() {
+    const s = readSwitches(location.search);
+    if (rich) s.mode = 'rich';
+    if (inside) s.view = 'cockpit';
+    void start(s);
+  }
+
+  onMount(() => {
+    const s = readSwitches(location.search);
+    rich = s.mode === 'rich';
+    inside = s.view === 'cockpit';
+    // Measured flights and fixed views come from an address that asks for them.
+    if (s.bench || s.at) void start(s);
+    const keys = (e: KeyboardEvent) => {
+      if (e.code === 'KeyI') stats = !stats;
+    };
+    window.addEventListener('keydown', keys);
+    return () => {
+      window.removeEventListener('keydown', keys);
+      simulator?.dispose();
+    };
+  });
+</script>
+
+<main class="shell">
+  <h1 class="sr-only">Fly over San Francisco Bay</h1>
+  <canvas bind:this={canvas} class:covered={phase !== 'flying' && phase !== 'report'}></canvas>
+
+  {#if phase === 'setup'}
+    <div class="sheet">
+      <p><a href={base}>Skyrenity</a></p>
+      <h2>Choose a flight</h2>
+      <fieldset>
+        <legend>Start</legend>
+        {#each places as p (p.id)}
+          <label class="choice">
+            <input type="radio" name="place" value={p.id} bind:group={place} />
+            <span><b>{p.name}</b><small>{p.text}</small></span>
+          </label>
+        {/each}
+      </fieldset>
+      <fieldset class="row">
+        <legend>Time of day</legend>
+        {#each hours as h (h.id)}
+          <label><input type="radio" name="hour" value={h.id} bind:group={hour} /> {h.name}</label>
+        {/each}
+      </fieldset>
+      <fieldset class="row">
+        <legend>Picture</legend>
+        <label><input type="checkbox" bind:checked={inside} /> Start in the cockpit</label>
+        <label><input type="checkbox" bind:checked={rich} /> Richer picture at 30 fps</label>
+      </fieldset>
+      <button onclick={fly}>Start the flight</button>
+      <p class="quiet">
+        Arrow keys steer. C changes the view, drag looks around, G switches the lift, P pauses, [
+        and ] move the sun, I shows measurements.
+      </p>
+    </div>
+  {:else if phase === 'loading'}
+    <div class="sheet" role="status">
+      <h2>Loading the Bay</h2>
+      <p>{progress.loadedMB.toFixed(0)} MB, {progress.tiles} map tiles ready</p>
+    </div>
+  {:else if phase === 'message'}
+    <div class="sheet" role="alert">
+      <h2>No flight right now</h2>
+      <p>{message}</p>
+      <p><a href={base}>Back to the start</a></p>
+    </div>
+  {/if}
+
+  {#if phase === 'flying' && hud}
+    <div class="hud">
+      <span><b>{hud.speedKt.toFixed(0)}</b> kt</span>
+      <span><b>{(Math.round(hud.altitudeFt / 10) * 10).toLocaleString('en-US')}</b> ft</span>
+      <span><b>{hud.headingDeg.toFixed(0).padStart(3, '0')}</b>°</span>
+    </div>
+    <p class="credit">Map: U.S. Geological Survey, USDA</p>
+    {#if stats}
+      <div class="stats">
+        <p>
+          {hud.fps.toFixed(0)} fps · graphics {hud.gpuMs.toFixed(1)} ms · main {hud.mainMs.toFixed(
+            1,
+          )} ms · level {hud.level}
+        </p>
+        <p>{hud.line}</p>
+        {#each hud.parts as [name, ms] (name)}
+          <p>{name}: {ms.toFixed(2)} ms</p>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+
+  {#if phase === 'report' && report}
+    <pre class="stats" id="report">{JSON.stringify(report, null, 1)}</pre>
+  {/if}
+</main>
+
+<style>
+  .shell {
+    position: relative;
+    height: 100dvh;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    background: var(--ground);
+  }
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+  canvas.covered {
+    visibility: hidden;
+  }
+  .sheet {
+    position: relative;
+    width: min(34rem, 100% - 2rem);
+    margin: 2rem 0;
+  }
+  h2 {
+    margin: 0.75rem 0;
+    font-size: 1.75rem;
+    font-weight: 600;
+  }
+  fieldset {
+    margin: 1.25rem 0;
+  }
+  legend {
+    margin-bottom: 0.4rem;
+    color: var(--quiet);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+  }
+  .choice {
+    display: flex;
+    gap: 0.75rem;
+    align-items: baseline;
+    padding: 0.55rem 0;
+    border-top: 1px solid var(--line);
+  }
+  .choice small {
+    display: block;
+    color: var(--quiet);
+  }
+  input {
+    accent-color: var(--accent);
+  }
+  button {
+    padding: 0.75rem 1.4rem;
+    border-radius: 0.3rem;
+    background: var(--accent);
+    color: #10202c;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .quiet {
+    margin-top: 1.25rem;
+    color: var(--quiet);
+  }
+  .hud,
+  .stats,
+  .credit {
+    position: absolute;
+    text-shadow: 0 1px 2px #000a;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .hud {
+    bottom: 1rem;
+    left: 50%;
+    display: flex;
+    gap: 2rem;
+    transform: translateX(-50%);
+  }
+  .hud b {
+    font-size: 1.4rem;
+    font-weight: 600;
+  }
+  .credit {
+    right: 0.6rem;
+    bottom: 0.4rem;
+    font-size: 0.75rem;
+  }
+  .stats {
+    top: 0.5rem;
+    left: 0.5rem;
+    max-height: 95vh;
+    overflow: auto;
+    padding: 0.5rem 0.75rem;
+    background: #0a0c10cc;
+    font-size: 0.8rem;
+    line-height: 1.35;
+  }
+</style>

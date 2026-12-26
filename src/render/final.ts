@@ -1,0 +1,273 @@
+import * as THREE from 'three';
+import { Fullscreen } from './fullscreen.ts';
+import { GLSL_DEPTH, GLSL_HAZE, GLSL_SKY } from './glsl.ts';
+import { DEPTH_KEYS, HAZE_KEYS, pick, type Shared } from './shared.ts';
+
+const BLEND = /* glsl */ `
+uniform sampler2D uScene;
+uniform sampler2D uDepth;
+uniform sampler2D uClouds;
+uniform vec4 uRay;
+uniform vec2 uRayShift;
+uniform mat3 uToWorld;
+uniform vec2 uCloudPixel;
+uniform float uHasClouds;
+${GLSL_DEPTH}
+${GLSL_SKY}
+${GLSL_HAZE}
+vec3 blend(vec2 uv, vec3 c, float d) {
+  if (isCockpit(d)) return c;
+  if (!isSky(d)) {
+    vec3 view = vec3((uv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
+    float stretch = length(view);
+    vec3 dir = uToWorld * (view / stretch);
+    vec3 clear = hazeThrough(dir, worldDepth(d) * stretch);
+    c = c * clear + hazeColor(dir) * (1.0 - clear);
+  }
+  if (uHasClouds > 0.5) {
+    vec4 k = textureLod(uClouds, uv, 0.0);
+    c = c * k.a + k.rgb;
+  }
+  return c;
+}
+`;
+
+const TONE = /* glsl */ `
+uniform float uExposure;
+/** Film-like curve: a soft shoulder that keeps bright skies colored. */
+vec3 tone(vec3 c) {
+  c *= uExposure;
+  c = max(c, 0.0);
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  vec3 m = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+  float ml = (l * (2.51 * l + 0.03)) / (l * (2.43 * l + 0.59) + 0.14);
+  vec3 kept = c * (ml / max(l, 1e-4));
+  return clamp(mix(kept, m, 0.65), 0.0, 1.0);
+}
+vec3 toScreen(vec3 c) {
+  return mix(c * 12.92, 1.055 * pow(max(c, 1e-5), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+float grain(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))) - 0.5; }
+`;
+
+const DIRECT = /* glsl */ `
+in vec2 vUv;
+out vec4 color;
+uniform float uSharpen;
+uniform vec2 uPixel;
+${BLEND}
+${TONE}
+void main() {
+  vec3 c = textureLod(uScene, vUv, 0.0).rgb;
+  float d = textureLod(uDepth, vUv, 0.0).r;
+  if (uSharpen > 0.0) {
+    vec3 a = textureLod(uScene, vUv + vec2(uPixel.x, 0.0), 0.0).rgb;
+    vec3 b = textureLod(uScene, vUv - vec2(uPixel.x, 0.0), 0.0).rgb;
+    vec3 e = textureLod(uScene, vUv + vec2(0.0, uPixel.y), 0.0).rgb;
+    vec3 f = textureLod(uScene, vUv - vec2(0.0, uPixel.y), 0.0).rgb;
+    vec3 lo = min(c, min(min(a, b), min(e, f)));
+    vec3 hi = max(c, max(max(a, b), max(e, f)));
+    // Held inside the range of the neighbors, so edges get crisp without halos.
+    c = clamp(c + (c - (a + b + e + f) * 0.25) * uSharpen, lo, hi);
+  }
+  vec3 o = toScreen(tone(blend(vUv, c, d)));
+  vec2 v = vUv - 0.5;
+  o *= 1.0 - dot(v, v) * 0.22;
+  color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
+}`;
+
+const COMBINE = /* glsl */ `
+in vec2 vUv;
+out vec4 color;
+${BLEND}
+void main() {
+  float d = textureLod(uDepth, vUv, 0.0).r;
+  color = vec4(blend(vUv, textureLod(uScene, vUv, 0.0).rgb, d), 1.0);
+}`;
+
+const TEMPORAL = /* glsl */ `
+in vec2 vUv;
+out vec4 color;
+uniform sampler2D uNow;
+uniform sampler2D uDepth;
+uniform sampler2D uBefore;
+uniform vec4 uRay;
+uniform vec2 uRayShift;
+uniform mat3 uToWorld;
+uniform mat4 uOldView;
+uniform vec3 uMoved;
+uniform vec2 uJitter;
+uniform vec2 uPixel;
+uniform float uKeep;
+${GLSL_DEPTH}
+vec3 squash(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
+vec3 expand(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3); }
+/** Smooth cubic reading of the old picture with five taps, so that it stays sharp. */
+vec3 history(vec2 uv, vec2 size) {
+  vec2 p = uv * size;
+  vec2 c = floor(p - 0.5) + 0.5;
+  vec2 f = p - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 a = (c - 1.0) / size;
+  vec2 b = (c + w2 / w12) / size;
+  vec2 d = (c + 2.0) / size;
+  vec4 s = vec4(textureLod(uBefore, vec2(b.x, a.y), 0.0).rgb, 1.0) * w12.x * w0.y
+    + vec4(textureLod(uBefore, vec2(a.x, b.y), 0.0).rgb, 1.0) * w0.x * w12.y
+    + vec4(textureLod(uBefore, b, 0.0).rgb, 1.0) * w12.x * w12.y
+    + vec4(textureLod(uBefore, vec2(d.x, b.y), 0.0).rgb, 1.0) * w3.x * w12.y
+    + vec4(textureLod(uBefore, vec2(b.x, d.y), 0.0).rgb, 1.0) * w12.x * w3.y;
+  return max(s.rgb / s.a, 0.0);
+}
+void main() {
+  vec2 uv = vUv + uJitter;
+  vec3 now = squash(textureLod(uNow, uv, 0.0).rgb);
+  vec3 mean = now;
+  vec3 square = now * now;
+  float d = textureLod(uDepth, uv, 0.0).r;
+  for (int k = 0; k < 4; k++) {
+    vec2 o = vec2(k < 2 ? float(k * 2 - 1) : 0.0, k < 2 ? 0.0 : float(k * 2 - 5)) * uPixel;
+    vec3 c = squash(textureLod(uNow, uv + o, 0.0).rgb);
+    mean += c;
+    square += c * c;
+    float e = textureLod(uDepth, uv + o, 0.0).r;
+    d = uDepthRange.w > 0.5 ? max(d, e) : min(d, e);
+  }
+  mean /= 5.0;
+  vec3 dev = sqrt(max(square / 5.0 - mean * mean, 0.0));
+  vec2 old = vUv;
+  if (!isCockpit(d)) {
+    vec3 view = vec3((vUv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
+    float far = isSky(d) ? 1.0e6 : worldDepth(d);
+    vec4 q = uOldView * vec4(uToWorld * view * far + (isSky(d) ? vec3(0.0) : uMoved), 1.0);
+    old = q.xy / q.w * 0.5 + 0.5;
+  }
+  if (any(lessThan(old, vec2(0.0))) || any(greaterThan(old, vec2(1.0)))) { color = vec4(expand(now), 1.0); return; }
+  vec3 before = squash(history(old, vec2(textureSize(uBefore, 0))));
+  before = clamp(before, mean - dev * 1.25, mean + dev * 1.25);
+  color = vec4(expand(mix(now, before, uKeep)), 1.0);
+}`;
+
+const SHOW = /* glsl */ `
+in vec2 vUv;
+out vec4 color;
+uniform sampler2D uPictureIn;
+uniform vec2 uPixel;
+uniform float uSharpen;
+${TONE}
+void main() {
+  vec3 c = tone(textureLod(uPictureIn, vUv, 0.0).rgb);
+  vec3 s = tone(textureLod(uPictureIn, vUv + vec2(uPixel.x, 0.0), 0.0).rgb)
+    + tone(textureLod(uPictureIn, vUv - vec2(uPixel.x, 0.0), 0.0).rgb)
+    + tone(textureLod(uPictureIn, vUv + vec2(0.0, uPixel.y), 0.0).rgb)
+    + tone(textureLod(uPictureIn, vUv - vec2(0.0, uPixel.y), 0.0).rgb);
+  c = clamp(c + (c - s * 0.25) * uSharpen, 0.0, 1.0);
+  vec3 o = toScreen(c);
+  vec2 v = vUv - 0.5;
+  o *= 1.0 - dot(v, v) * 0.22;
+  color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
+}`;
+
+/** Last step: clouds and haze over the scene, then exposure, contrast and sharpening. */
+export class FinalPicture {
+  private readonly direct: Fullscreen;
+  private readonly combine: Fullscreen;
+  private readonly temporal: Fullscreen;
+  private readonly show: Fullscreen;
+  private readonly u = {
+    uScene: { value: null as THREE.Texture | null },
+    uDepth: { value: null as THREE.Texture | null },
+    uClouds: { value: null as THREE.Texture | null },
+    uRay: { value: new THREE.Vector4() },
+    uRayShift: { value: new THREE.Vector2() },
+    uToWorld: { value: new THREE.Matrix3() },
+    uCloudPixel: { value: new THREE.Vector2() },
+    uHasClouds: { value: 0 },
+    uSharpen: { value: 0.35 },
+    uPixel: { value: new THREE.Vector2() },
+    uNow: { value: null as THREE.Texture | null },
+    uBefore: { value: null as THREE.Texture | null },
+    uOldView: { value: new THREE.Matrix4() },
+    uMoved: { value: new THREE.Vector3() },
+    uJitter: { value: new THREE.Vector2() },
+    uKeep: { value: 0.9 },
+    uPictureIn: { value: null as THREE.Texture | null },
+  };
+  private mixed: THREE.WebGLRenderTarget | null = null;
+  private past: THREE.WebGLRenderTarget[] = [];
+  private turn = 0;
+  private fresh = true;
+
+  constructor(shared: Shared) {
+    const all = { ...this.u, ...pick(shared, 'uExposure', ...DEPTH_KEYS, ...HAZE_KEYS) };
+    this.direct = new Fullscreen(DIRECT, all);
+    this.combine = new Fullscreen(COMBINE, all);
+    this.temporal = new Fullscreen(TEMPORAL, all);
+    this.show = new Fullscreen(SHOW, all);
+  }
+
+  cut(): void {
+    this.fresh = true;
+  }
+
+  draw(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+    scene: THREE.WebGLRenderTarget,
+    clouds: THREE.Texture | null,
+    temporal: {
+      moved: THREE.Vector3;
+      previous: THREE.Matrix4;
+      jitter: THREE.Vector2;
+      width: number;
+      height: number;
+    } | null,
+  ): void {
+    const { u } = this;
+    const p = camera.projectionMatrix.elements;
+    u.uScene.value = scene.texture;
+    u.uDepth.value = scene.depthTexture;
+    u.uClouds.value = clouds;
+    u.uHasClouds.value = clouds ? 1 : 0;
+    u.uRay.value.set(1 / p[0]!, 1 / p[5]!, 0, 0);
+    u.uRayShift.value.set(p[8]! / p[0]!, p[9]! / p[5]!);
+    u.uToWorld.value.setFromMatrix4(camera.matrixWorld);
+    u.uPixel.value.set(1 / scene.width, 1 / scene.height);
+    if (!temporal) {
+      this.direct.draw(renderer, null);
+      return;
+    }
+    const make = (w: number, h: number) =>
+      new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: false });
+    if (this.mixed?.width !== scene.width || this.mixed.height !== scene.height) {
+      this.mixed?.dispose();
+      this.mixed = make(scene.width, scene.height);
+    }
+    if (this.past[0]?.width !== temporal.width || this.past[0].height !== temporal.height) {
+      for (const t of this.past) t.dispose();
+      this.past = [make(temporal.width, temporal.height), make(temporal.width, temporal.height)];
+      this.fresh = true;
+    }
+    this.combine.draw(renderer, this.mixed);
+    u.uNow.value = this.mixed.texture;
+    u.uBefore.value = this.past[this.turn]!.texture;
+    u.uMoved.value.copy(temporal.moved);
+    u.uOldView.value.copy(temporal.previous);
+    u.uJitter.value.copy(temporal.jitter);
+    u.uKeep.value = this.fresh ? 0 : 0.9;
+    this.turn = 1 - this.turn;
+    this.temporal.draw(renderer, this.past[this.turn]!);
+    u.uPictureIn.value = this.past[this.turn]!.texture;
+    u.uPixel.value.set(1 / temporal.width, 1 / temporal.height);
+    this.show.draw(renderer, null);
+    this.fresh = false;
+  }
+
+  dispose(): void {
+    this.mixed?.dispose();
+    for (const t of this.past) t.dispose();
+  }
+}

@@ -1,0 +1,27 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
+---
+
+<BaseLayout
+  title="Skyrenity"
+  description="A free flight simulator that runs in the browser, starting over San Francisco Bay."
+>
+  <h1 class="text-4xl font-semibold">Glide over San Francisco Bay</h1>
+  <p class="mt-4 max-w-prose">
+    Skyrenity is a flight simulator that runs in the browser. This early version is a quiet glide
+    over the real Bay, with volumetric clouds and a cockpit view.
+  </p>
+  <p class="mt-6">
+    <a
+      href={`${base}fly/`}
+      class="inline-block rounded px-5 py-3 font-semibold no-underline"
+      style="background:var(--accent);color:#10202c"
+    >
+      Open the simulator
+    </a>
+  </p>
+  <p class="mt-6 max-w-prose" style="color:var(--quiet)">
+    It needs a computer with a keyboard and a current version of Chrome or Edge.
+  </p>
+</BaseLayout>

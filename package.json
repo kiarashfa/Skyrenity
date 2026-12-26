@@ -1,0 +1,47 @@
+{
+  "name": "skyrenity",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A free flight simulator that runs in the browser.",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && npm run build:offline",
+    "preview": "astro preview",
+    "test": "vitest run",
+    "check:public": "node scripts/check-public.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "astro check && npm run format:check",
+    "brand": "node scripts/brand/brand.ts",
+    "test:e2e": "playwright test --config tests/e2e/playwright.config.ts",
+    "build:offline": "node scripts/offline/make-sw.mjs dist"
+  },
+  "dependencies": {
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@astrojs/mdx": "8.2.1",
+    "@astrojs/sitemap": "3.7.4",
+    "@astrojs/svelte": "9.1.7",
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "26.6.12",
+    "@types/three": "0.188.0",
+    "astro": "7.5.3",
+    "playwright-core": "1.65.1",
+    "prettier": "3.9.10",
+    "prettier-plugin-astro": "1.1.2",
+    "prettier-plugin-svelte": "4.1.1",
+    "svelte": "5.63.0",
+    "svelte-check": "4.8.2",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=26"
+  }
+}

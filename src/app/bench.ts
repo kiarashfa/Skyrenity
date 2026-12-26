@@ -1,0 +1,78 @@
+import type { GlideState } from '../sim/glide.ts';
+import { DEG, geoDeg } from '../sim/math/geo.ts';
+
+export interface BenchScene {
+  timeUtc: number;
+  inside: boolean;
+  /** Where the aircraft is after some seconds. The same on every run. */
+  at(t: number): GlideState;
+}
+
+const line = (
+  lat: number,
+  lon: number,
+  height: number,
+  headingDeg: number,
+  speed: number,
+  climb: number,
+  turnDeg = 0,
+  pitchDeg = 0,
+) => {
+  return (t: number): GlideState => {
+    const at = geoDeg(lat, lon, height + climb * t);
+    const h = (headingDeg + turnDeg * t) * DEG;
+    // Position along a slow turn, from its middle direction.
+    const mid = (headingDeg + (turnDeg * t) / 2) * DEG;
+    at.lat += (speed * t * Math.cos(mid)) / 6.371e6;
+    at.lon += (speed * t * Math.sin(mid)) / (6.371e6 * Math.cos(at.lat));
+    const bank = Math.atan((speed * turnDeg * DEG) / 9.81);
+    return { at, attitude: { heading: h, pitch: pitchDeg * DEG, bank }, speed };
+  };
+};
+
+const NOON = Date.UTC(2026, 5, 21, 19, 40);
+
+export const SCENES: Record<string, BenchScene> = {
+  'bay-high': { timeUtc: NOON, inside: false, at: line(37.735, -122.375, 914, 318, 60, 0, 1.2) },
+  'cockpit-final': {
+    timeUtc: NOON,
+    inside: true,
+    at: line(37.5985, -122.3225, 172, 298, 34, -1.8, 0, -1),
+  },
+};
+
+export interface Spread {
+  median: number;
+  p95: number;
+}
+
+export interface BenchReport {
+  scene: string;
+  chip: string;
+  mode: string;
+  level: number;
+  seconds: number;
+  pixels: number;
+  size: string;
+  fps: number;
+  frameMs: Spread & { worst: number };
+  over50ms: number;
+  mainMs: Spread;
+  gpuMs: Spread;
+  parts: Record<string, Spread>;
+  draws: number;
+  triangles: number;
+  tiles: number;
+  gpuMemoryMB: number;
+  heapMB: number | null;
+  loadedMB: number;
+  tileWorkMs: number;
+  address: string;
+}
+
+export function spread(values: number[]): Spread {
+  if (!values.length) return { median: 0, p95: 0 };
+  const s = values.toSorted((a, b) => a - b);
+  const at = (q: number) => +s[Math.min(s.length - 1, Math.floor(q * s.length))]!.toFixed(2);
+  return { median: at(0.5), p95: at(0.95) };
+}

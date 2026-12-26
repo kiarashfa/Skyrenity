@@ -1,0 +1,28 @@
+@import 'tailwindcss';
+
+:root {
+  color-scheme: dark;
+  --ground: #0a0c10;
+  --raised: #17212b;
+  --line: #35505f;
+  --ink: #e8f1f5;
+  --quiet: #a9bfca;
+  --accent: #ffc46b;
+}
+
+html {
+  background: var(--ground);
+  color: var(--ink);
+  font-family: system-ui, 'Segoe UI', sans-serif;
+  line-height: 1.55;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

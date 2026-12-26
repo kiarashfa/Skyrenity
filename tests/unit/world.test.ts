@@ -1,0 +1,200 @@
+import { deflateRawSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { frameDivider, Governor, LEVELS } from '../../src/render/quality.ts';
+import { stepGlide } from '../../src/sim/glide.ts';
+import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
+import { latToV } from '../../src/sim/math/mercator.ts';
+import { pictureLevels } from '../../src/world/bc1.ts';
+import { sunDirection } from '../../src/world/sun.ts';
+import { readTile, surfaceMap } from '../../src/world/tile-decode.ts';
+import {
+  CELLS,
+  GroundHeights,
+  HEIGHT_SIDE,
+  type PackIndex,
+  type TileInfo,
+  tileKey,
+  TileTree,
+} from '../../src/world/tiles.ts';
+
+const N = HEIGHT_SIDE;
+
+function tileFile(height: (i: number, j: number) => number): ArrayBuffer {
+  const step = 0.02;
+  const q = Array.from({ length: N * N }, (_, k) =>
+    Math.round((height(k % N, Math.floor(k / N)) + 10) / step),
+  );
+  const packed = new Uint8Array(2 * N * N + CELLS * CELLS);
+  for (let j = 0, k = 0; j < N; j++) {
+    for (let i = 0; i < N; i++, k++) {
+      const guess = (i ? q[k - 1]! : 0) + (j ? q[k - N]! : 0) - (i && j ? q[k - N - 1]! : 0);
+      const d = ((((q[k]! - guess + 32768) % 65536) + 65536) % 65536) - 32768;
+      const f = d >= 0 ? 2 * d : -2 * d - 1;
+      packed[k] = f & 255;
+      packed[N * N + k] = f >> 8;
+    }
+  }
+  packed[2 * N * N + 5] = 255;
+  const body = deflateRawSync(packed);
+  const out = new Uint8Array(20 + body.length + 3);
+  const v = new DataView(out.buffer);
+  out.set([0x53, 0x4b, 0x54, 0x31]);
+  v.setUint32(4, body.length, true);
+  v.setUint32(8, 3, true);
+  v.setFloat32(12, -10, true);
+  v.setFloat32(16, step, true);
+  out.set(body, 20);
+  out.set([1, 2, 3], 20 + body.length);
+  return out.buffer;
+}
+
+describe('tile files', () => {
+  it('unpack to the same heights, water and picture', async () => {
+    const f = (i: number, j: number) =>
+      400 * Math.sin(i / 9) * Math.cos(j / 7) + 400 + (i === 60 ? 90 : 0);
+    const t = await readTile(tileFile(f));
+    let worst = 0;
+    t.heights.forEach((h, k) => {
+      worst = Math.max(worst, Math.abs(h - f(k % N, Math.floor(k / N))));
+    });
+    expect(worst).toBeLessThan(0.011);
+    expect([t.water[4], t.water[5]]).toEqual([0, 255]);
+    expect([...t.picture]).toEqual([1, 2, 3]);
+  });
+
+  it('give slopes that lean away from rising ground', () => {
+    const rising = Float32Array.from({ length: N * N }, (_, k) => (k % N) * 10);
+    const s = surfaceMap(rising, new Uint8Array(CELLS * CELLS), 10, 10);
+    expect(s[0]! / 127.5 - 1).toBeCloseTo(-Math.SQRT1_2, 1);
+    expect(s[1]! / 127.5 - 1).toBeCloseTo(0, 1);
+  });
+});
+
+describe('BC1 blocks', () => {
+  const unpack = (b: Uint8Array): number[][] => {
+    const c = [b[0]! | (b[1]! << 8), b[2]! | (b[3]! << 8)].map((v) => [
+      ((v >> 11) * 255) / 31,
+      (((v >> 5) & 63) * 255) / 63,
+      ((v & 31) * 255) / 31,
+    ]);
+    const mix = (t: number) => c[0]!.map((v, i) => v * (1 - t) + c[1]![i]! * t);
+    const four = [c[0]!, c[1]!, mix(1 / 3), mix(2 / 3)];
+    const bits = b[4]! | (b[5]! << 8) | (b[6]! << 16) | (b[7]! << 24);
+    return Array.from({ length: 16 }, (_, i) => four[(bits >>> (2 * i)) & 3]!);
+  };
+
+  it('keep a gradient close to the original', () => {
+    const px = new Uint8ClampedArray(8 * 8 * 4);
+    for (let i = 0; i < 64; i++) px.set([40 + (i % 8) * 20, 60 + (i % 8) * 18, 30, 255], i * 4);
+    const levels = pictureLevels(px, 8, true);
+    expect(levels.map((l) => l.length)).toEqual([32, 8]);
+    const got = unpack(levels[0]!.subarray(0, 8));
+    got.forEach((c, i) => {
+      expect(Math.abs(c[0]! - (40 + (i % 4) * 20))).toBeLessThan(12);
+      expect(Math.abs(c[1]! - (60 + (i % 4) * 18))).toBeLessThan(12);
+    });
+  });
+});
+
+describe('tile tree and ground', () => {
+  it('splits only where all four children exist, and reads heights', () => {
+    const at = geoDeg(37.6, -122.4);
+    const n = 2 ** 8;
+    const x = Math.floor(((at.lon + Math.PI) / (2 * Math.PI)) * n);
+    const y = Math.floor(((Math.PI - latToV(at.lat)) / (2 * Math.PI)) * n);
+    const tile = (z: number, a: number, b: number): PackIndex['tiles'][number] => [
+      z,
+      a,
+      b,
+      'h',
+      1,
+      0,
+      9,
+    ];
+    const kids = [0, 1, 2, 3].map((k) => tile(9, 2 * x + (k & 1), 2 * y + (k >> 1)));
+    const base = { title: '', credits: [], rootZoom: 8 };
+    const whole = new TileTree({ ...base, tiles: [tile(8, x, y), ...kids] });
+    expect(whole.roots[0]!.children).toHaveLength(4);
+    expect(
+      new TileTree({ ...base, tiles: [tile(8, x, y), ...kids.slice(1)] }).roots[0]!.children,
+    ).toBeNull();
+
+    const ground = new GroundHeights();
+    const root = whole.all.get(tileKey(8, x, y)) as TileInfo;
+    ground.add(root, new Float32Array(N * N).fill(42));
+    expect(ground.at(at.lon, latToV(at.lat))).toBeCloseTo(42);
+    ground.remove(root);
+    expect(ground.at(at.lon, latToV(at.lat))).toBe(0);
+  });
+});
+
+describe('sun', () => {
+  it('stands where it should at noon and is down at midnight', () => {
+    const p = geoDeg(37.62, -122.38);
+    // Solar noon on 2026-06-21 at this longitude is close to 20:11 UTC.
+    const noon = sunDirection(Date.UTC(2026, 5, 21, 20, 11), p.lat, p.lon);
+    expect(Math.asin(noon.y) / DEG).toBeCloseTo(90 - 37.62 + 23.44, 0);
+    expect(noon.z).toBeGreaterThan(0);
+    expect(Math.abs(noon.x)).toBeLessThan(0.01);
+    expect(sunDirection(Date.UTC(2026, 5, 21, 17), p.lat, p.lon).x).toBeGreaterThan(0.5);
+    expect(sunDirection(Date.UTC(2026, 5, 22, 8), p.lat, p.lon).y).toBeLessThan(0);
+  });
+});
+
+describe('quality control', () => {
+  const feed = (g: Governor, ms: number, from: number, seconds: number) => {
+    for (let t = 0; t < seconds * 30; t++) g.sample(ms, from + t * 33);
+    return from + seconds * 1000;
+  };
+
+  it('goes down fast, comes back slowly, and learns from a failed step', () => {
+    const g = new Governor('smooth');
+    const start = g.level;
+    let now = feed(g, 30, 0, 3);
+    expect(g.level).toBeGreaterThan(start);
+    const low = g.level;
+    now = feed(g, 5, now, 6);
+    expect(g.level).toBe(low);
+    now = feed(g, 5, now, 6);
+    expect(g.level).toBe(low - 1);
+    now = feed(g, 17, now, 5);
+    expect(g.level).toBe(low);
+    feed(g, 5, now, 11);
+    expect(g.level).toBe(low);
+  });
+
+  it('stays inside the table and lowers pixels last', () => {
+    const g = new Governor('smooth');
+    feed(g, 100, 0, 60);
+    expect(g.level).toBe(LEVELS.length - 1);
+    LEVELS.slice(1).forEach((l, i) => expect(l.pixels).toBeLessThanOrEqual(LEVELS[i]!.pixels));
+    expect(LEVELS.at(-1)!.pixels).toBe(1);
+  });
+
+  it('picks whole parts of the refresh rate', () => {
+    expect(frameDivider('smooth', 60, 20)).toBe(1);
+    expect(frameDivider('smooth', 165, 5)).toBe(1);
+    expect(frameDivider('smooth', 165, 9)).toBe(2);
+    expect(frameDivider('smooth', 165, 14)).toBe(3);
+    expect(frameDivider('rich', 60, 5)).toBe(2);
+    expect(frameDivider('rich', 165, 5)).toBe(6);
+  });
+});
+
+describe('glide', () => {
+  it('sinks without lift, holds height with it, and never goes below the floor', () => {
+    const start = () => ({
+      at: geoDeg(37.6, -122.4, 300),
+      attitude: { heading: 0, pitch: 0, bank: 0 },
+      speed: 46,
+    });
+    const run = (lift: number, pitch: number, seconds: number) => {
+      const s = start();
+      for (let i = 0; i < seconds * 240; i++) stepGlide(s, { pitch, bank: 0, lift }, 10, 1 / 240);
+      return s;
+    };
+    expect(run(1, 0, 30).at.height).toBeCloseTo(300, 0);
+    expect(run(0, 0, 30).at.height).toBeLessThan(270);
+    expect(run(0, -1, 90).at.height).toBeGreaterThan(9.9);
+  });
+});

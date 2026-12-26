@@ -1,0 +1,16 @@
+{
+  "name": "bay-sample",
+  "title": "San Francisco Bay, sample",
+  "areas": [
+    { "zoom": 9, "west": -124.6, "south": 36.0, "east": -120.3, "north": 39.4 },
+    { "zoom": 14, "west": -122.64, "south": 37.5, "east": -122.14, "north": 37.88 },
+    { "zoom": 15, "west": -122.52, "south": 37.54, "east": -122.27, "north": 37.83 },
+    { "zoom": 16, "west": -122.41, "south": 37.585, "east": -122.32, "north": 37.645 },
+    { "zoom": 17, "west": -122.397, "south": 37.602, "east": -122.352, "north": 37.636 }
+  ],
+  "credits": [
+    "Heights: U.S. Geological Survey, 3D Elevation Program",
+    "Pictures: U.S. Geological Survey, The National Map; USDA National Agriculture Imagery Program",
+    "Water: © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium, CC BY 4.0"
+  ]
+}

@@ -1,0 +1,437 @@
+import * as THREE from 'three';
+import type { Quat } from '../sim/math/frames.ts';
+import { type Geo, LocalFrame, type Vec3 } from '../sim/math/geo.ts';
+import { GroundMap } from '../sim/math/ground-map.ts';
+import { latToV } from '../sim/math/mercator.ts';
+import { type PackIndex, TileTree } from '../world/tiles.ts';
+import { Clouds } from './clouds/clouds.ts';
+import { CELL, CHARACTERS, type CloudCharacter, CloudVolume, WIDE } from './clouds/volume.ts';
+import { Cockpit } from './cockpit/cockpit.ts';
+import { FinalPicture } from './final.ts';
+import { DEPTH_SPLIT } from './glsl.ts';
+import type { AntiAlias, QualitySettings } from './quality.ts';
+import { SceneryLoad } from './scenery/load.ts';
+import { createNoise, createShared, updateDepth } from './shared.ts';
+import { Sky } from './sky.ts';
+import { Terrain } from './terrain/terrain.ts';
+import { GpuTimers } from './timers.ts';
+
+export interface ViewOptions {
+  order: 'cockpit' | 'world';
+  aa: AntiAlias;
+  packed: boolean;
+  load: boolean;
+  clouds: number | null;
+  steps: number | null;
+  pixels: number | null;
+  wide: boolean;
+  sky: CloudCharacter | null;
+}
+
+export interface Shot {
+  eye: Geo;
+  look: Quat;
+  aircraft: { at: Geo; attitude: Quat };
+  inside: boolean;
+  dt: number;
+  /** The camera jumped: nothing from earlier frames may be reused. */
+  cut: boolean;
+}
+
+export interface FrameStats {
+  draws: number;
+  triangles: number;
+  pixels: number;
+  width: number;
+  height: number;
+  tiles: number;
+  memoryMB: number;
+}
+
+const FOV = 52;
+const FAR = 900_000;
+const REANCHOR = 4000;
+
+export class ContextError extends Error {}
+
+/** Draws the world. Owns the graphics context and every pass. */
+export class WorldView {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly timers: GpuTimers;
+  readonly shared = createShared();
+  readonly chip: string;
+  readonly terrain: Terrain;
+  readonly stats: FrameStats = {
+    draws: 0,
+    triangles: 0,
+    pixels: 0,
+    width: 0,
+    height: 0,
+    tiles: 0,
+    memoryMB: 0,
+  };
+  frame!: LocalFrame;
+  private readonly reversed: boolean;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.03, FAR);
+  private readonly sky: Sky;
+  private readonly volume: CloudVolume;
+  private readonly clouds: Clouds;
+  private readonly cockpit: Cockpit;
+  private readonly load: SceneryLoad | null;
+  private readonly final: FinalPicture;
+  private target: THREE.WebGLRenderTarget | null = null;
+  private settings!: QualitySettings;
+  private readonly frustum = new THREE.Frustum();
+  private readonly lastEye = new THREE.Vector3();
+  private readonly previous = new THREE.Matrix4();
+  private readonly drift = new THREE.Vector2(0, 0);
+  private readonly jitter = new THREE.Vector2();
+  private count = 0;
+  private inside = false;
+
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    pack: { index: PackIndex; address: string },
+    readonly options: ViewOptions,
+  ) {
+    const gl = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+    });
+    if (!gl) throw new ContextError('WebGL2 is not available');
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    this.chip = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      context: gl,
+      reversedDepthBuffer: true,
+      depth: false,
+    });
+    this.renderer.autoClear = false;
+    this.renderer.info.autoReset = false;
+    this.renderer.sortObjects = true;
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.reversed = this.renderer.state.buffers.depth.getReversed();
+    if (!this.reversed) this.camera.near = 1;
+    this.timers = new GpuTimers(gl);
+    this.shared.uNoise.value = createNoise();
+
+    this.sky = new Sky(this.shared, this.reversed);
+    this.volume = new CloudVolume(this.shared);
+    if (options.sky) this.volume.setWeather(CHARACTERS[options.sky]);
+    this.clouds = new Clouds(this.shared);
+    this.cockpit = new Cockpit(this.shared, this.reversed);
+    this.load = options.load ? new SceneryLoad(this.shared) : null;
+    this.final = new FinalPicture(this.shared);
+    const packed = options.packed && gl.getExtension('WEBGL_compressed_texture_s3tc_srgb') !== null;
+    this.terrain = new Terrain(
+      this.renderer,
+      this.shared,
+      new TileTree(pack.index),
+      pack.address,
+      packed ? 420 : 260,
+      packed,
+    );
+    this.compose();
+  }
+
+  /** Order of drawing, depth ranges and names for the measurements, in one place. */
+  private compose(): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const first = this.options.order === 'cockpit';
+    const near = (): void => {
+      if (this.reversed) gl.depthRange(DEPTH_SPLIT, 1);
+      else gl.depthRange(0, 1 - DEPTH_SPLIT);
+    };
+    const world = (): void => {
+      if (this.reversed) gl.depthRange(0, DEPTH_SPLIT);
+      else gl.depthRange(1 - DEPTH_SPLIT, 1);
+    };
+    const add = (name: string, order: number, meshes: THREE.Mesh[], range: () => void) => {
+      for (const m of meshes) {
+        m.renderOrder = order;
+        m.onBeforeRender = () => {
+          this.timers.part(name);
+          range();
+        };
+      }
+    };
+    add('cockpit', first ? 0 : 90, this.cockpit.solid, near);
+    add('glass', 100, [this.cockpit.glass], near);
+    let order = 10;
+    // Near things first: what they hide is not shaded again.
+    if (this.load) {
+      for (const [name, meshes] of this.load.parts()) add(name, order++, meshes, world);
+      this.scene.add(this.load.group, this.load.aircraft);
+    }
+    add('terrain', 20, [this.terrain.mesh], world);
+    add('sky', 30, [this.sky.mesh], world);
+    this.scene.add(this.cockpit.group, this.terrain.mesh, this.sky.mesh);
+    // After the last draw the samples of each pixel are joined; that time gets its own name.
+    for (const m of [this.sky.mesh, this.cockpit.glass]) {
+      m.onAfterRender = () => this.timers.part('join samples');
+    }
+  }
+
+  setQuality(q: QualitySettings): void {
+    this.settings = q;
+    this.terrain.texelPx = q.texelPx;
+    this.resize();
+  }
+
+  setSun(dir: Vec3): void {
+    this.shared.uSunDir.value.set(dir.x, dir.y, dir.z).normalize();
+  }
+
+  resize(): void {
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    if (!this.settings || w < 2 || h < 2) return;
+    const wanted =
+      this.options.pixels ?? (this.inside ? this.settings.cockpitPixels : this.settings.pixels);
+    const screen = w * h * devicePixelRatio ** 2;
+    const output = Math.sqrt(Math.min(wanted * 1e6, screen) / (w * h));
+    // Temporal smoothing draws fewer pixels and rebuilds the rest from earlier frames.
+    const inner = this.options.aa === 'temporal' ? 0.77 : 1;
+    const [ow, oh] = [Math.round(w * output), Math.round(h * output)];
+    const [iw, ih] = [Math.round(ow * inner), Math.round(oh * inner)];
+    if (this.canvas.width !== ow || this.canvas.height !== oh) this.renderer.setSize(ow, oh, false);
+    if (this.target?.width !== iw || this.target.height !== ih) {
+      this.target?.dispose();
+      this.target?.depthTexture?.dispose();
+      const depth = new THREE.DepthTexture(iw, ih, THREE.FloatType);
+      this.target = new THREE.WebGLRenderTarget(iw, ih, {
+        ...(this.options.wide
+          ? { type: THREE.HalfFloatType }
+          : { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat }),
+        depthTexture: depth,
+        samples: this.options.aa === 'msaa2' ? 2 : this.options.aa === 'msaa4' ? 4 : 0,
+      });
+      this.clouds.cut();
+      this.final.cut();
+    }
+    const scale = this.options.clouds ?? this.settings.cloudScale;
+    if (scale > 0) this.clouds.resize(ow, oh, scale);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    Object.assign(this.stats, { width: iw, height: ih, pixels: iw * ih });
+  }
+
+  private anchorAt(g: Geo): void {
+    const old = this.frame as LocalFrame | undefined;
+    const next = new LocalFrame({ lat: g.lat, lon: g.lon, height: 0 });
+    const shift = old ? old.toLocal(next.anchor) : null;
+    this.frame = next;
+    this.terrain.setMap(new GroundMap(next), shift);
+    if (shift) {
+      this.drift.x += shift.x;
+      this.drift.y += shift.z;
+      this.lastEye.sub(new THREE.Vector3(shift.x, shift.y, shift.z));
+    }
+  }
+
+  /** Directions given at a place, turned into the axes of the anchor. */
+  private lean(p: Vec3, q: Quat): THREE.Quaternion {
+    const up = new THREE.Vector3(p.x / 6.371e6, 1, p.z / 6.371e6).normalize();
+    const tilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+    return tilt.multiply(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+  }
+
+  /** Loads what the first picture needs. Reports progress until everything is there. */
+  prepare(shot: Shot): boolean {
+    this.place(shot);
+    this.volumeReady ||= (this.volume.finish(this.renderer), true);
+    this.terrain.uploadsPerFrame = 24;
+    this.updateTerrain(shot.eye);
+    // Without a size there is no way to tell which tiles the first picture needs.
+    const done = this.canvas.clientWidth > 1 && this.terrain.settled;
+    this.terrain.uploadsPerFrame = 2;
+    return done;
+  }
+  private volumeReady = false;
+
+  private place(shot: Shot): THREE.Vector3 {
+    if (!this.frame || Math.hypot(...xz(this.frame.toLocal(shot.aircraft.at))) > REANCHOR) {
+      this.anchorAt(shot.aircraft.at);
+    }
+    if (shot.inside !== this.inside) {
+      this.inside = shot.inside;
+      this.resize();
+      this.clouds.cut();
+      this.final.cut();
+    }
+    const eye = this.frame.toLocal(shot.eye);
+    const cam = this.camera;
+    cam.position.set(0, 0, 0);
+    cam.quaternion.copy(this.lean(eye, shot.look));
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    const all = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(all, cam.coordinateSystem, cam.reversedDepth);
+    return new THREE.Vector3(eye.x, eye.y, eye.z);
+  }
+
+  private updateTerrain(eye: Geo): void {
+    this.terrain.update({
+      u: eye.lon,
+      v: latToV(eye.lat),
+      height: eye.height,
+      position: this.frame.toLocal(eye),
+      frustum: this.frustum,
+      focal: this.canvas.height / (2 * Math.tan((FOV * Math.PI) / 360)),
+    });
+  }
+
+  draw(shot: Shot): void {
+    const { renderer, shared, camera } = this;
+    const eye = this.place(shot);
+    const { target } = this;
+    if (!target) return;
+    renderer.info.reset();
+    this.count++;
+    shared.uTime.value = (shared.uTime.value + shot.dt) % 3600;
+    if (shot.cut) {
+      this.clouds.cut();
+      this.final.cut();
+      this.lastEye.copy(eye);
+    }
+    this.updateTerrain(shot.eye);
+    updateDepth(shared, camera.near, camera.far, this.reversed);
+    shared.uHaze.value.z = Math.exp(-shot.eye.height / shared.uHaze.value.y);
+    const wide = WIDE * CELL;
+    shared.uCloudShift.value.set(
+      (eye.x + this.drift.x) % wide,
+      shot.eye.height,
+      (eye.z + this.drift.y) % wide,
+    );
+    const attitude = this.lean(this.frame.toLocal(shot.aircraft.at), shot.aircraft.attitude);
+    this.cockpit.group.visible = shot.inside;
+    this.cockpit.group.quaternion.copy(attitude);
+    this.cockpit.group.updateMatrixWorld();
+    if (this.load) {
+      const s = this.settings;
+      this.load.update(
+        this.frame,
+        eye,
+        this.terrain.ground,
+        this.terrain.stats.loaded,
+        s.buildingsM,
+        s.treesM,
+      );
+      const a = this.frame.toLocal(shot.aircraft.at);
+      this.load.aircraft.visible = !shot.inside;
+      this.load.aircraft.position.set(a.x - eye.x, a.y - eye.y, a.z - eye.z);
+      this.load.aircraft.quaternion.copy(attitude);
+    }
+
+    this.timers.begin();
+    this.timers.part('tables');
+    this.sky.update(renderer, shot.eye.height);
+    if (this.options.clouds !== 0) this.volume.update(renderer, shot.dt, 1);
+    if (shot.inside) {
+      this.timers.part('cabin shadow');
+      this.cockpit.updateShadow(renderer);
+    }
+
+    // Unshifted, for looking up earlier frames.
+    const view = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    );
+    const temporal = this.options.aa === 'temporal';
+    if (temporal) {
+      const k = (this.count % 16) + 1;
+      this.jitter.set((halton(k, 2) - 0.5) / target.width, (halton(k, 3) - 0.5) / target.height);
+      const e = camera.projectionMatrix.elements;
+      e[8]! += this.jitter.x * 2;
+      e[9]! += this.jitter.y * 2;
+      camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    }
+    this.setCabinProjection();
+    const gl = renderer.getContext();
+    this.timers.part('clear');
+    renderer.setRenderTarget(target);
+    gl.depthRange(0, 1);
+    renderer.clear(false, true, false);
+    renderer.render(this.scene, camera);
+    gl.depthRange(0, 1);
+
+    const moved = eye.clone().sub(this.lastEye);
+    const cloudsOn = this.options.clouds !== 0;
+    if (cloudsOn) {
+      this.timers.part('clouds');
+      const steps = this.options.steps ?? this.settings.cloudSteps;
+      this.clouds.draw(renderer, camera, target.depthTexture!, moved, this.previous, steps);
+    }
+    this.timers.part('final');
+    this.final.draw(
+      renderer,
+      camera,
+      target,
+      cloudsOn ? this.clouds.texture : null,
+      temporal
+        ? {
+            moved,
+            previous: this.previous,
+            jitter: this.jitter,
+            width: this.canvas.width,
+            height: this.canvas.height,
+          }
+        : null,
+    );
+    this.timers.end();
+    this.previous.copy(view);
+    this.lastEye.copy(eye);
+
+    const s = this.stats;
+    s.draws = renderer.info.render.calls;
+    s.triangles = renderer.info.render.triangles;
+    s.tiles = this.terrain.stats.drawn;
+    s.memoryMB = this.gpuMemory() / 1e6;
+  }
+
+  private setCabinProjection(): void {
+    const c = this.camera;
+    const m = c.projectionMatrix.clone();
+    if (!this.reversed) {
+      const [n, f] = [0.03, 20];
+      m.elements[10] = -(f + n) / (f - n);
+      m.elements[14] = (-2 * f * n) / (f - n);
+    }
+    this.cockpit.setProjection(m);
+  }
+
+  /** Bytes in the large textures, as an estimate. */
+  private gpuMemory(): number {
+    const t = this.target!;
+    const samples = Math.max(1, t.samples);
+    const bytes = this.options.wide ? 8 : 4;
+    const scene = t.width * t.height * (4 + bytes) * (samples > 1 ? 1 + samples : 1);
+    const volumes = 2 * 256 * 256 * 64 * 4 + 256 * 256 * 64;
+    return this.terrain.poolBytes + scene + volumes + this.clouds.pixels * 48;
+  }
+
+  dispose(): void {
+    this.terrain.dispose();
+    this.volume.dispose();
+    this.clouds.dispose();
+    this.cockpit.dispose();
+    this.load?.dispose();
+    this.final.dispose();
+    this.target?.dispose();
+    this.renderer.dispose();
+  }
+}
+
+const xz = (v: Vec3): [number, number] => [v.x, v.z];
+
+function halton(i: number, base: number): number {
+  let r = 0;
+  for (let f = 1 / base; i > 0; f /= base, i = Math.floor(i / base)) r += (i % base) * f;
+  return r;
+}

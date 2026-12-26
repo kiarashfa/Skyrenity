@@ -1,0 +1,63 @@
+/** Settings given in the address, for tests and measurements. */
+export interface Switches {
+  bench: string | null;
+  mode: 'smooth' | 'rich';
+  /** Fixes the quality level and turns the automatic control off. */
+  quality: number | null;
+  /** Drawn pixels, in millions. */
+  pixels: number | null;
+  order: 'cockpit' | 'world';
+  aa: 'none' | 'msaa2' | 'msaa4' | 'temporal' | null;
+  /** Size of the cloud picture against the screen; 0 turns clouds off. */
+  clouds: number | null;
+  steps: number | null;
+  tiles: 'bc1' | 'rgba';
+  load: boolean;
+  stats: boolean;
+  /** Length of a measured flight. */
+  seconds: number;
+  /** Holds the aircraft still: latitude, longitude, height in meters, heading, pitch. */
+  at: number[] | null;
+  /** Hour of the day in UTC. */
+  hour: number | null;
+  sky: 'soft' | 'crisp' | 'tall' | null;
+  /** Color format of the scene: 32 or 64 bits per pixel. */
+  color: 'small' | 'wide';
+  view: 'cockpit' | 'outside' | null;
+  pack: string;
+}
+
+function numbers(text: string | null): number[] | null {
+  const v = text?.split(',').map(Number) ?? [];
+  return v.length >= 4 && v.every(Number.isFinite) ? v : null;
+}
+
+export function readSwitches(search: string): Switches {
+  const q = new URLSearchParams(search);
+  const num = (k: string): number | null => {
+    const v = q.get(k);
+    return v === null || v === '' || Number.isNaN(Number(v)) ? null : Number(v);
+  };
+  const one = <T extends string>(k: string, options: readonly T[]): T | null =>
+    options.find((o) => o === q.get(k)) ?? null;
+  return {
+    bench: q.get('bench'),
+    mode: one('mode', ['smooth', 'rich']) ?? 'smooth',
+    quality: num('quality'),
+    pixels: num('pixels'),
+    order: one('order', ['cockpit', 'world']) ?? 'cockpit',
+    aa: one('aa', ['none', 'msaa2', 'msaa4', 'temporal']),
+    clouds: q.get('clouds') === 'off' ? 0 : num('clouds'),
+    steps: num('steps'),
+    tiles: one('tiles', ['bc1', 'rgba']) ?? 'bc1',
+    load: q.get('load') === 'on',
+    stats: q.get('stats') === '1',
+    seconds: num('seconds') ?? 20,
+    at: numbers(q.get('at')),
+    hour: num('hour'),
+    sky: one('sky', ['soft', 'crisp', 'tall']),
+    color: one('color', ['small', 'wide']) ?? 'small',
+    view: one('view', ['cockpit', 'outside']),
+    pack: q.get('pack') ?? 'bay-sample',
+  };
+}

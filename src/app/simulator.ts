@@ -1,8 +1,10 @@
 import { chaseCamera, cockpitCamera } from '../camera/shots.ts';
+import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { Pointer } from '../input/pointer.ts';
 import { packAddress } from '../platform/packs.ts';
+import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
 import { FOV, WorldView } from '../render/view.ts';
@@ -92,6 +94,7 @@ export class Simulator {
   private keys!: Keyboard;
   private pointer!: Pointer;
   private pads!: Gamepads;
+  private devices!: Devices;
   private readonly recorder = new FlightRecorder();
   /** Where the mouse points: heading and angle of climb, rad. */
   private readonly aim = { heading: 0, climb: 0 };
@@ -214,7 +217,19 @@ export class Simulator {
     this.pointer.flying = this.begin.mouse && !this.fixed;
     this.pads = new Gamepads(
       (action) => this.act(action),
-      (known) => this.tell(known ? 'Controller ready' : 'This controller is not recognized'),
+      () => this.tell('Controller ready'),
+    );
+    this.devices = new Devices(
+      parseMap(load('controls')) ?? emptyMap(),
+      (action) => this.act(action),
+      (used, idle) => {
+        const names = (ids: string[]) => ids.map(plainName).join(' and ');
+        const parts = [
+          used.length ? `${names(used)} ready.` : '',
+          idle.length ? `Not set up yet: ${names(idle)}.` : '',
+        ];
+        this.tell(parts.filter(Boolean).join(' '));
+      },
     );
     this.watcher.observe(this.canvas);
     this.updateSun();
@@ -395,19 +410,22 @@ export class Simulator {
     const { model, assist, wish, keys, pointer, aim } = this;
     const k = keys.value;
     const pad = this.pads.state;
-    const both = (a: number, b = 0) => limit(a + b, 1);
-    wish.pitch = both(k.pitch, pad?.pitch);
-    wish.roll = both(k.roll, pad?.roll);
-    wish.yaw = both(k.yaw, pad?.yaw);
-    wish.brake = both(k.brake, pad?.brake);
-    wish.trim = both(k.trim, pad?.trim);
-    wish.propeller = share(wish.propeller + k.propeller * 0.3 * dt);
+    const own = this.devices.state;
+    const both = (a: number, b = 0, c = 0) => limit(a + b + c, 1);
+    wish.pitch = both(k.pitch, pad?.pitch, own.pitch);
+    wish.roll = both(k.roll, pad?.roll, own.roll);
+    wish.yaw = both(k.yaw, pad?.yaw, own.yaw);
+    wish.brake = both(k.brake, pad?.brake, own.brake);
+    wish.toes = own.toes;
+    wish.trim = both(k.trim, pad?.trim, own.trim);
+    wish.propeller = own.propeller ?? share(wish.propeller + k.propeller * 0.3 * dt);
     // A key let go brings the wings level, a stick let go leaves the bank as it is.
     if (Math.abs(k.roll) > 0.03) wish.byKey = true;
-    else if (pad && Math.abs(pad.roll) > 0.03) wish.byKey = false;
+    else if (Math.abs(pad?.roll ?? 0) + Math.abs(own.roll) > 0.03) wish.byKey = false;
     const moved = pointer.take();
     const power = both(k.power, pad?.power) * 0.45 * dt + moved.wheel * NOTCH;
-    wish.throttle = share(wish.throttle + power);
+    // A lever sets the power where it stands; keys, triggers and wheel shift it.
+    wish.throttle = own.throttle ?? share(wish.throttle + power);
     wish.aim = null;
     if (pointer.flying && !assist.help.hold) {
       this.moveYoke(moved);
@@ -465,7 +483,8 @@ export class Simulator {
     const attitude = mixQuat(a.attitude, b.attitude, blend);
     const own = this.pointer?.look ?? { x: 0, y: 0 };
     const pad = this.pads?.state?.look ?? { x: 0, y: 0 };
-    const look = { x: own.x + pad.x, y: limit(own.y + pad.y, 1.3) };
+    const hat = this.devices?.state.look ?? { x: 0, y: 0 };
+    const look = { x: own.x + pad.x + hat.x, y: limit(own.y + pad.y + hat.y, 1.3) };
     const { cg } = this.model.mass;
     const { eye } = AIRCRAFT;
     const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
@@ -501,6 +520,7 @@ export class Simulator {
     } else {
       this.keys.update(dt);
       this.pads.update(dt);
+      this.devices.update(dt);
       if (!this.paused && !this.fixed && !this.over) this.fly(dt);
       blend = this.owed / STEP;
     }

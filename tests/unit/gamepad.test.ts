@@ -35,13 +35,13 @@ describe('gamepad', () => {
     expect(readPad(pad([0, 0, 0, 0], { 0: 1 })).brake).toBe(1);
   });
 
-  it('reports each press once, and a controller that is not known', () => {
+  it('reports each press once, and leaves other devices alone', () => {
     let list: unknown[] = [null];
     const actions: PadAction[] = [];
-    const found: boolean[] = [];
+    let found = 0;
     const g = new Gamepads(
       (a) => actions.push(a),
-      (known) => found.push(known),
+      () => found++,
       () => list as Gamepad[],
     );
     g.update(0.016);
@@ -50,7 +50,7 @@ describe('gamepad', () => {
     // Held while it is plugged in: not a press.
     connect(pad([0, 0, 0, 0], { 9: 1 }));
     g.update(0.016);
-    expect(found).toEqual([true]);
+    expect(found).toBe(1);
     connect(pad([0, 0, 0, 0]));
     g.update(0.016);
     connect(pad([0, 0, 0, 0], { 3: 1, 15: 1 }));
@@ -58,7 +58,7 @@ describe('gamepad', () => {
     expect(actions).toEqual(['view', 'flapsDown']);
     connect({ ...pad([0, 0]), mapping: '' }, 'B');
     g.update(0.016);
-    expect(found).toEqual([true, false]);
+    expect(found).toBe(1);
     expect(g.state).toBeNull();
   });
 });

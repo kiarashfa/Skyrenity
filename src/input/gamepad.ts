@@ -73,18 +73,17 @@ export class Gamepads {
 
   constructor(
     private readonly onAction: (a: PadAction) => void,
-    private readonly onFound: (known: boolean) => void,
+    private readonly onFound: () => void,
     private readonly list: () => readonly (Gamepad | null)[] = () => navigator.getGamepads(),
   ) {}
 
   update(dt: number): void {
-    const all = this.list().filter((p) => p !== null && p.connected) as Gamepad[];
-    const pad = all.find((p) => p.mapping === 'standard') ?? null;
-    const name = pad?.id ?? all[0]?.id ?? '';
+    const pad = this.list().find((p) => p?.connected && p.mapping === 'standard') ?? null;
+    const name = pad?.id ?? '';
     if (name !== this.id) {
       this.id = name;
       this.before = [];
-      if (name) this.onFound(pad !== null);
+      if (name) this.onFound();
     }
     if (!pad) {
       this.state = null;

@@ -3,6 +3,7 @@
   import type { BenchReport } from '../app/bench.ts';
   import type { HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
   import { type Help, HELP, type HelpLevel, levelOf } from '../sim/flight/help.ts';
+  import Devices from './Devices.svelte';
   import { readSwitches, type Switches } from '../platform/switches.ts';
 
   type Phase = 'setup' | 'loading' | 'flying' | 'report' | 'message';
@@ -199,6 +200,7 @@
         <label><input type="radio" name="hands" value={true} bind:group={mouse} /> Mouse</label>
         <span class="aside">A controller joins in as soon as it is used.</span>
       </fieldset>
+      <Devices />
       <fieldset>
         <legend>Help from the co-pilot</legend>
         {#each levels as l (l.id)}

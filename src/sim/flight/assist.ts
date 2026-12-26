@@ -11,6 +11,8 @@ export interface Wishes {
   throttle: number;
   flaps: number;
   brake: number;
+  /** Each toe brake on its own, 0 to 1. */
+  toes: { left: number; right: number };
   /** Trim wheel, nose up positive: how fast it is turned. */
   trim: number;
   /** The last bank came from a key, not from a stick. */
@@ -29,6 +31,7 @@ export const noWishes = (): Wishes => ({
   throttle: 0,
   flaps: 0,
   brake: 0,
+  toes: { left: 0, right: 0 },
   trim: 0,
   byKey: true,
   propeller: 1,
@@ -190,7 +193,8 @@ export class Assist {
     c.throttle = Math.max(0, Math.min(1, wish.throttle));
     if (firm && fast > 0.9) c.throttle = Math.min(c.throttle, Math.max(0, 1 - 12 * (fast - 0.9)));
     c.flaps = Math.max(0, Math.min(1, wish.flaps));
-    c.brakeLeft = c.brakeRight = 0.55 * wish.brake;
+    c.brakeLeft = 0.55 * Math.max(wish.brake, wish.toes.left);
+    c.brakeRight = 0.55 * Math.max(wish.brake, wish.toes.right);
     const cruise = m.calibrated > 47 && c.throttle < 0.85;
     const lever = help.engine ? (cruise ? 0.67 : 1) : wish.propeller;
     const cowl = help.engine ? (m.calibrated < 44 ? 1 : 0) : wish.cowlFlaps;

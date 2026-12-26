@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Assist, noWishes } from '../../../src/sim/flight/assist.ts';
 import { type Help, HELP, levelOf, LEVELS } from '../../../src/sim/flight/help.ts';
 import { DEG } from '../../../src/sim/math/geo.ts';
 import { flying, play, standing } from './player.ts';
@@ -31,26 +32,25 @@ describe('levels of help', () => {
   });
 
   it('work in every mix of single switches', () => {
+    // One aircraft for all of them: it starts afresh each time.
+    const { model } = standing();
+    const at = { ...model.position, height: 900 };
     for (const rudder of [true, false])
       for (const hold of [true, false])
         for (const limits of [true, false])
           for (const level of ['always', 'keys', 'never'] as const)
             for (const guard of ['firm', 'soft', 'off'] as const) {
-              const help: Help = { rudder, hold, limits, level, guard, engine: hold };
-              const { model, assist, wish } = standing(help);
-              model.place(
-                { ...model.position, height: 900 },
-                { heading: 1, pitch: 0, bank: 0.2 },
-                50,
-              );
-              model.settle(assist.controls, 0.3);
+              const assist = new Assist();
+              assist.help = { rudder, hold, limits, level, guard, engine: hold };
+              model.place(at, { heading: 1, pitch: 0, bank: 0.2 }, 50, 0, 2300);
+              model.settle(assist.controls, 0.2);
               assist.reset(model);
-              play(model, assist, wish, 2, (t) => ({
+              play(model, assist, noWishes(), 2, (t) => ({
                 throttle: 0.6,
                 pitch: t < 0.5 ? 1 : 0,
                 roll: -t,
               }));
-              const name = JSON.stringify(help);
+              const name = JSON.stringify(assist.help);
               expect(Number.isFinite(model.position.height), name).toBe(true);
               expect(Math.abs(model.euler.pitch), name).toBeLessThan(0.9);
             }

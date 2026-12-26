@@ -27,6 +27,8 @@ export interface Cues {
   weight: number;
   /** 0 on pavement, 1 on grass. */
   rough: number;
+  /** Jolts from uneven ground, in units of weight. */
+  jolt: number;
   /** Speed at which rubber slides over the ground, m/s. */
   slide: number;
   /** Sink speed of a wheel that has just met the ground, m/s; 0 at all other times. */
@@ -59,6 +61,7 @@ export const restingCues = (): Cues => ({
   roll: 0,
   weight: 0,
   rough: 0,
+  jolt: 0,
   slide: 0,
   impact: 0,
   inside: 0,

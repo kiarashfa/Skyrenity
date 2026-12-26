@@ -3,6 +3,7 @@
   import type { BenchReport } from '../app/bench.ts';
   import type { HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
   import { type Help, HELP, type HelpLevel, levelOf } from '../sim/flight/help.ts';
+  import { loadView, saveView } from '../camera/settings.ts';
   import { loadSettings, saveSettings } from '../audio/settings.ts';
   import Devices from './Devices.svelte';
   import { readSwitches, type Switches } from '../platform/switches.ts';
@@ -94,6 +95,8 @@
   let rich = $state(false);
   let mouse = $state(false);
   let sound = $state(loadSettings());
+  // The page is also built where there is no window to ask.
+  let view = $state({ head: 1 });
   let help = $state<Help>({ ...HELP.assisted });
   const level = $derived(levelOf(help));
   let ring = $state<HTMLElement>();
@@ -173,6 +176,7 @@
 
   onMount(() => {
     live = true;
+    view = loadView();
     const s = readSwitches(location.search);
     rich = s.mode === 'rich';
     inside = s.view === 'cockpit';
@@ -264,6 +268,18 @@
         <legend>Picture</legend>
         <label><input type="checkbox" bind:checked={inside} /> Start in the cockpit</label>
         <label><input type="checkbox" bind:checked={rich} /> Richer picture at 30 fps</label>
+        <label>
+          Head movement in the seat
+          <input
+            type="range"
+            min="0"
+            max="2"
+            step="0.1"
+            bind:value={view.head}
+            onchange={() => saveView($state.snapshot(view))}
+          />
+          {(view.head * 100).toFixed(0)}%
+        </label>
       </fieldset>
       <fieldset class="row">
         <legend>Sound</legend>

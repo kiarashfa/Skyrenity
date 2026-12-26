@@ -70,6 +70,7 @@ export class Ears {
     const flying = Math.min(1, s.trueAirspeed / 20);
     c.slip = flying * (Math.abs(s.sideslip) + 0.4 * Math.abs(s.angleOfAttack));
     c.buffet = s.feel.buffet;
+    c.jolt = s.feel.bump;
     const close = (WARN - s.stallMargin) / WARN;
     c.warning = s.trueAirspeed > 12 ? Math.max(0, Math.min(1, close)) : 0;
 

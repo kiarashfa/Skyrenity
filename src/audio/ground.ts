@@ -49,6 +49,8 @@ export class GroundVoice {
     const load = Math.sqrt(Math.max(0, Math.min(2, c.weight)));
     const soft = Math.max(0, Math.min(1, c.rough));
     this.rolling = Math.min(2, v) ** 1.1 * load * (0.55 + 1.5 * soft) * tone.tires;
+    // What shakes the seat is heard as well.
+    this.rolling *= 1 + 3 * Math.min(1, Math.max(0, c.jolt));
     this.whir = Math.min(2, v) ** 1.6 * load * (1 - 0.8 * soft) * tone.tires;
     this.lumpy = 0.25 + 0.75 * soft;
     this.low.set(70 + 60 * v, 0.7);

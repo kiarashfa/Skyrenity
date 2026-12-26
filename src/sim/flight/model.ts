@@ -73,10 +73,13 @@ export interface AircraftSnapshot {
   /** Angle left before the wing starts to stall, rad. */
   stallMargin: number;
   struck: string | null;
+  /** Shaking, jolts from the wheels in units of weight, sink speed at touchdown, and more. */
   feel: { buffet: number; bump: number; touchdown: number; gust: number; roughness: number };
 }
 
 const KNOT = 0.514444;
+/** From this height on a point may meet the unevenness of the ground, m. */
+const NEAR = 0.1;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 /** Calibrated airspeed to what the instrument shows, in m/s both ways. */
@@ -148,6 +151,8 @@ export class FlightModel {
   private readonly windAt: Vec3 = { x: 0, y: 0, z: 0 };
   private touchdown = 0;
   private bump = 0;
+  /** Push of the ground, smoothed: a bump is what differs from it. */
+  private carried = 0;
   private lastGust = 0;
   private gustFeel = 0;
   private roughness = 0;
@@ -186,7 +191,7 @@ export class FlightModel {
     this.velocity.z = -level * Math.cos(attitude.heading);
     this.rates.x = this.rates.y = this.rates.z = 0;
     this.struck = null;
-    this.touchdown = this.bump = this.gustFeel = 0;
+    this.touchdown = this.bump = this.carried = this.gustFeel = 0;
     this.wasDown = false;
     for (const w of this.wheels) w.lift();
     this.propeller?.spin(rpm);
@@ -338,7 +343,8 @@ export class FlightModel {
     this.loadFactor = -sums.fz / (mass.kg * G);
 
     const jolt = (sums.fz - aloft) / (mass.kg * G);
-    this.bump += (Math.abs(jolt) - this.bump) * Math.min(1, dt * 20);
+    this.carried += (jolt - this.carried) * Math.min(1, dt * 5);
+    this.bump += (Math.abs(jolt - this.carried) - this.bump) * Math.min(1, dt * 20);
     const change = Math.abs(g[2]! - this.lastGust) / dt;
     this.lastGust = g[2]!;
     this.gustFeel += (change - this.gustFeel) * Math.min(1, dt * 5);
@@ -509,7 +515,7 @@ export class FlightModel {
         spot.lon = p.lon + at.x / (EARTH_A * Math.cos(p.lat));
         spot.height = p.height + at.y;
         const under = this.world.groundHeight(spot) - spot.height;
-        if (under <= 0) return under;
+        if (under <= -NEAR) return under;
         this.world.groundNormal(spot, normal);
         return under * normal.y;
       };
@@ -524,9 +530,11 @@ export class FlightModel {
         );
       for (const wheel of this.wheels) {
         const { data: d } = wheel;
-        const deep = touch(d.at);
+        const flat = touch(d.at);
         const brake = d.brake === 'left' ? c.brakeLeft : d.brake === 'right' ? c.brakeRight : 0;
-        const surface = deep > 0 ? this.world.surface(spot) : 'asphalt';
+        // Close to the ground the wheel meets what the map does not know.
+        const surface = flat > -NEAR ? this.world.surface(spot) : 'asphalt';
+        const deep = flat > -NEAR ? flat + this.world.bumps(spot, surface) : flat;
         const steer = clamp(c.yaw, -1, 1) * d.steer;
         const before = wheel.onGround;
         wheel.step(deep, normal, v, ahead, steer, clamp(brake, 0, 1), surface, dt);
@@ -552,16 +560,25 @@ export class FlightModel {
     this.wasDown = down;
   }
 
+  /**
+   * Shaking by air that has torn off the wing, 0 to 1. The first patch, near the body, already beats
+   * on the tail, so it grows fast at the beginning.
+   */
+  get buffet(): number {
+    const { wing } = this;
+    let loose = 0;
+    for (let i = 0; i < wing.count; i++) loose += 1 - wing.attached[i]!;
+    const torn = Math.min(1, (3 * loose) / wing.count) ** 0.6;
+    return torn < 0.02 ? 0 : torn * Math.min(1, (this.calibrated / 25) ** 2);
+  }
+
   snapshot(): AircraftSnapshot {
     const { wing, propeller: p, engine: e, calibrated } = this;
     const strips = new Float32Array(wing.count * 2);
-    let loose = 0;
     for (let i = 0; i < wing.count; i++) {
       strips[2 * i] = wing.lift[i]! / (wing.chord[i]! * wing.width);
       strips[2 * i + 1] = wing.attached[i]!;
-      loose += 1 - wing.attached[i]!;
     }
-    const q = Math.min(1, (calibrated / 25) ** 2);
     return {
       time: this.time,
       position: { ...this.position },
@@ -604,7 +621,7 @@ export class FlightModel {
       stallMargin: wing.stallMargin,
       struck: this.struck,
       feel: {
-        buffet: Math.min(1, (3 * loose) / wing.count) * q,
+        buffet: this.buffet,
         bump: this.bump,
         touchdown: this.touchdown,
         gust: this.gustFeel,

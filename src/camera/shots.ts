@@ -21,6 +21,7 @@ export interface CameraPose {
 
 /** The view from the seat points down a little, to hold the panel and the horizon, rad. */
 const SEAT_VIEW = 0.24;
+const STILL = { offset: { x: 0, y: 0, z: 0 }, nod: 0, tilt: 0 };
 
 /**
  * Height of the picture as an angle, rad. From the seat it depends on the shape of the window: the
@@ -31,15 +32,22 @@ export function pictureAngle(inside: boolean, aspect: number, zoom: number): num
   return 2 * Math.atan(half / zoom);
 }
 
-/** From the pilot's seat. `eye` is where the eyes are from the center of mass, in body axes. */
+/**
+ * From the pilot's seat. `eye` is where the eyes are from the center of mass, in body axes; `sway` is
+ * what the head does on its own.
+ */
 export function cockpitCamera(
   at: Geo,
   body: Quat,
   eye: Vec3,
   look: { x: number; y: number },
+  sway: { offset: Vec3; nod: number; tilt: number } = STILL,
 ): CameraPose {
-  const head = attitudeToQuat({ heading: -look.x, pitch: look.y - SEAT_VIEW, bank: 0 });
-  return { eye: shifted(at, bodyToLocal(body, eye)), look: combine(body, head) };
+  const { offset: o, nod, tilt } = sway;
+  const pitch = look.y - SEAT_VIEW + nod;
+  const head = attitudeToQuat({ heading: -look.x, pitch, bank: tilt });
+  const place = { x: eye.x + o.x, y: eye.y + o.y, z: eye.z + o.z };
+  return { eye: shifted(at, bodyToLocal(body, place)), look: combine(body, head) };
 }
 
 /** Seconds until the camera has mostly followed a turn, and a change of the nose. */

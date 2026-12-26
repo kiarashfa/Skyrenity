@@ -1,4 +1,5 @@
 import { type AirSample, type FlightWorld, standardAir, type Surface } from '../sim/flight/air.ts';
+import { bumps } from '../sim/flight/bumps.ts';
 import { EARTH_A, type Geo, type Vec3 } from '../sim/math/geo.ts';
 import { latToV } from '../sim/math/mercator.ts';
 import type { Airport } from '../world/airports.ts';
@@ -40,6 +41,10 @@ export class LiveWorld implements FlightWorld {
   surface(p: Geo): Surface {
     for (const a of this.airports) if ((a.pavement(p) ?? -1) > 0) return 'asphalt';
     return this.ground.water(p.lon, latToV(p.lat)) ? 'water' : 'grass';
+  }
+
+  bumps(p: Geo, surface: Surface): number {
+    return bumps(p, surface);
   }
 
   air(p: Geo, out: AirSample): void {

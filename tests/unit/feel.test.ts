@@ -1,0 +1,130 @@
+import { describe, expect, it } from 'vitest';
+import { AIRCRAFT, LOAD } from '../../src/app/starts.ts';
+import { Head } from '../../src/camera/head.ts';
+import { readView } from '../../src/camera/settings.ts';
+import { flatWorld, type Surface } from '../../src/sim/flight/air.ts';
+import { Assist, noWishes } from '../../src/sim/flight/assist.ts';
+import { bumps } from '../../src/sim/flight/bumps.ts';
+import { FlightModel } from '../../src/sim/flight/model.ts';
+import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
+import { flying, play } from './flight/player.ts';
+import { STEP } from './flight/pilot.ts';
+
+const G = 9.80665;
+const HERE = geoDeg(37.6, -122.3, 1.25);
+
+/** Rolls along at a steady speed; gives the largest change of load and the mean jolt. */
+function rolling(surface: Surface, speed: number) {
+  const model = new FlightModel(AIRCRAFT, flatWorld({ surface: () => surface, bumps }), LOAD);
+  model.place(HERE, { heading: 5, pitch: 0, bank: 0 }, speed, 0, 900);
+  const assist = new Assist();
+  assist.reset(model);
+  let [most, jolts, count] = [0, 0, 0];
+  play(model, assist, noWishes(), 6, (t) => {
+    const k = speed / Math.max(1, Math.hypot(model.velocity.x, model.velocity.z));
+    model.velocity.x *= k;
+    model.velocity.z *= k;
+    if (t > 2) {
+      most = Math.max(most, Math.abs(model.loadFactor - 1));
+      jolts += model.snapshot().feel.bump;
+      count++;
+    }
+    return {};
+  });
+  return { most, jolt: jolts / count };
+}
+
+describe('uneven ground', () => {
+  it('shakes a lot on grass, a little on a runway, and more with speed', () => {
+    const [slow, fast] = [rolling('grass', 5), rolling('grass', 25)];
+    const runway = rolling('asphalt', 25);
+    expect(fast.jolt).toBeGreaterThan(1.5 * slow.jolt);
+    expect(fast.jolt).toBeGreaterThan(3 * runway.jolt);
+    expect(runway.jolt).toBeGreaterThan(0.003);
+    expect(fast.most).toBeGreaterThan(0.1);
+    expect(fast.most).toBeLessThan(0.6);
+    expect(runway.most).toBeLessThan(0.1);
+  });
+
+  it('leaves a parked aircraft in peace', () => {
+    const model = new FlightModel(AIRCRAFT, flatWorld({ surface: () => 'grass', bumps }), LOAD);
+    model.place(HERE, { heading: 5, pitch: 0, bank: 0 }, 0, 0, 700);
+    const assist = new Assist();
+    assist.reset(model);
+    let from = { ...model.position };
+    play(model, assist, noWishes(), 14, (t) => {
+      if (t < 4) from = { ...model.position };
+      return { brake: 1 };
+    });
+    const { lat, lon } = model.position;
+    expect(Math.hypot(lat - from.lat, lon - from.lon) * 6.37e6).toBeLessThan(0.01);
+    expect(model.snapshot().feel.bump).toBeLessThan(0.002);
+  });
+
+  it('is the same at the same place and has no steps', () => {
+    const at = (m: number) => ({ ...HERE, lat: HERE.lat + m / 6.378137e6 });
+    expect(bumps(at(3), 'grass')).toBe(bumps(at(3), 'grass'));
+    for (let m = 0; m < 40; m += 0.05) {
+      const step = bumps(at(m + 0.05), 'grass') - bumps(at(m), 'grass');
+      expect(Math.abs(step)).toBeLessThan(0.006);
+    }
+    expect(bumps(HERE, 'water')).toBe(0);
+  });
+});
+
+describe('the head in the seat', () => {
+  const rest = { x: 0, y: 0, z: -G };
+  const go = (head: Head, push: typeof rest, seconds: number, buffet = 0, amount = 1) => {
+    let most = 0;
+    for (let t = 0; t < seconds; t += STEP) {
+      head.step(push, buffet, amount, STEP);
+      most = Math.max(most, Math.abs(head.offset.z));
+    }
+    return most;
+  };
+
+  it('stays in its place in steady flight and sinks in a pull', () => {
+    const head = new Head();
+    expect(go(head, rest, 2)).toBeLessThan(1e-9);
+    go(head, { ...rest, z: -2 * G }, 3);
+    // Down is positive, and the view follows the nod.
+    expect(head.offset.z).toBeGreaterThan(0.015);
+    expect(head.offset.z).toBeLessThan(0.05);
+    expect(head.nod).toBeLessThan(0);
+    go(head, rest, 3);
+    expect(Math.abs(head.offset.z)).toBeLessThan(0.001);
+  });
+
+  it('shakes in a stall, never far, and not at all when the player wants it still', () => {
+    const shaken = go(new Head(), rest, 3, 1);
+    expect(shaken).toBeGreaterThan(0.0005);
+    expect(shaken).toBeLessThan(0.02);
+    expect(go(new Head(), { x: 0, y: 0, z: 90 }, 1)).toBeLessThanOrEqual(0.05);
+    expect(go(new Head(), { x: 5, y: 5, z: -40 }, 1, 1, 0)).toBe(0);
+  });
+
+  it('keeps the choice, and starts still for whoever wants less motion', () => {
+    expect(readView(null, false).head).toBe(1);
+    expect(readView(null, true).head).toBe(0);
+    expect(readView({ head: 0.3 }, true).head).toBe(0.3);
+    expect(readView({ head: 'much' }, false).head).toBe(1);
+  });
+});
+
+it('shakes before and in the stall, not in normal flight', () => {
+  const { model, assist, wish } = flying('bay');
+  expect(model.buffet).toBe(0);
+  let most = 0;
+  play(model, assist, wish, 30, () => {
+    most = Math.max(most, model.buffet);
+    const slow = model.calibrated < 34;
+    return { throttle: 0, pitch: slow ? 1 : model.velocity.y < -0.5 ? 0.4 : 0 };
+  });
+  expect(most).toBeGreaterThan(0.15);
+  // Turns at normal speed stay smooth.
+  const turn = flying('bay');
+  play(turn.model, turn.assist, turn.wish, 8, () => ({
+    roll: turn.model.euler.bank < 30 * DEG ? 1 : 0,
+  }));
+  expect(turn.model.buffet).toBe(0);
+});

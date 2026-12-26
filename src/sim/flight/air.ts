@@ -24,6 +24,8 @@ export interface FlightWorld {
   /** Points away from the ground, in local axes (x east, y up, z south). */
   groundNormal(p: Geo, out: Vec3): void;
   surface(p: Geo): Surface;
+  /** Small unevenness under a wheel, m, on top of the ground height. */
+  bumps(p: Geo, surface: Surface): number;
   air(p: Geo, out: AirSample): void;
   /** Movement of the air over the ground in m/s, local axes. Differs from place to place. */
   wind(p: Geo, time: number, out: Vec3): void;
@@ -56,6 +58,7 @@ export function flatWorld(change: Partial<FlightWorld> & { height?: number } = {
       out.z = 0;
     },
     surface: () => 'asphalt',
+    bumps: () => 0,
     air: (p, out) => standardAir(p.height, out),
     wind: (_, _t, out) => {
       out.x = 0;

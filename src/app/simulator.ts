@@ -1,5 +1,7 @@
 import { loadSettings, loadTone, saveSettings } from '../audio/settings.ts';
 import { Sound } from '../audio/sound.ts';
+import { Head } from '../camera/head.ts';
+import { loadView } from '../camera/settings.ts';
 import { type CameraPose, ChaseCamera, cockpitCamera, pictureAngle } from '../camera/shots.ts';
 import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
@@ -118,6 +120,9 @@ export class Simulator {
   private model!: FlightModel;
   private world!: LiveWorld;
   private readonly chase = new ChaseCamera();
+  private readonly head = new Head();
+  private readonly headMoves = loadView().head;
+  private readonly push = { x: 0, y: 0, z: 0 };
   private readonly zoom = { inside: 1, outside: 1 };
   private readonly keeper = new PoseKeeper();
   private readonly instruments = new Instruments();
@@ -450,6 +455,7 @@ export class Simulator {
     this.pointer.look.x = this.pointer.look.y = 0;
     this.instruments.update(model, 0);
     this.ears.reset(model);
+    this.head.reset();
     this.handLevers();
     if (!flying) wish.propeller = wish.cowlFlaps = 1;
     this.aimAhead();
@@ -496,6 +502,7 @@ export class Simulator {
       assist.update(model, wish, STEP);
       model.step(assist.controls, STEP);
       this.recorder.step(model, wish, STEP);
+      this.moveHead();
       this.now = { at: { ...model.position }, attitude: model.attitude };
       const wet = model.heightOverGround < 3 && this.world.surface(model.position) === 'water';
       if (wet && (model.struck || model.wheels.some((w) => w.onGround))) {
@@ -506,6 +513,16 @@ export class Simulator {
       this.owed = 0;
       this.recorder.note('end', this.over);
     }
+  }
+
+  /** The seat pushes the pilot with everything but weight. */
+  private moveHead(): void {
+    const { model, push } = this;
+    const { sums, mass } = model;
+    push.x = sums.fx / mass.kg;
+    push.y = sums.fy / mass.kg;
+    push.z = sums.fz / mass.kg;
+    this.head.step(push, model.buffet, this.headMoves, STEP);
   }
 
   private shiftTime(minutes: number): void {
@@ -555,7 +572,7 @@ export class Simulator {
     const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
     const { cut } = this;
     const pose = this.inside
-      ? cockpitCamera(at, attitude, seat, look)
+      ? cockpitCamera(at, attitude, seat, look, this.head)
       : this.chase.pose(
           at,
           quatToAttitude(attitude),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AIRCRAFT, LOAD, STARTS } from '../../../src/app/starts.ts';
 import { Assist, noWishes, settleInAir } from '../../../src/sim/flight/assist.ts';
+import { HELP } from '../../../src/sim/flight/help.ts';
 import { flatWorld } from '../../../src/sim/flight/air.ts';
 import { FlightModel, weigh } from '../../../src/sim/flight/model.ts';
 import { DEG, geoDeg } from '../../../src/sim/math/geo.ts';
@@ -92,8 +93,8 @@ describe('flying with keys', () => {
     expect(Math.abs(model.beta)).toBeLessThan(2 * DEG);
   });
 
-  it('lands on the runway with keys alone and stops', () => {
-    const { model, assist, wish } = flying('final');
+  it.each(['assisted', 'relaxed'] as const)('lands with keys alone and stops, %s', (level) => {
+    const { model, assist, wish } = flying('final', HELP[level]);
     // The same approach, over ground at the height of the airport.
     const down = new FlightModel(AIRCRAFT, flatWorld({ height: 3 }), LOAD);
     down.place(model.position, model.euler, model.airspeed, model.velocity.y, 2000);
@@ -146,7 +147,7 @@ describe('flying with keys', () => {
 
   it('keeps the bank of a stick that is let go', () => {
     const { model, assist, wish } = flying('bay');
-    wish.level = false;
+    wish.byKey = false;
     play(model, assist, wish, 1.6, () => ({ roll: 0.8 }));
     play(model, assist, wish, 2, () => ({}));
     const { bank } = model.euler;

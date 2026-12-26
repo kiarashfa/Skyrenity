@@ -111,6 +111,7 @@ export const glider: AircraftData = {
     rudder: 28 * DEG,
     elevatorUp: 25 * DEG,
     elevatorDown: 18 * DEG,
+    rig: { aileron: 0, rudder: 0 },
     trim: [-12 * DEG, 8 * DEG],
     flapsMax: 0,
     flapRate: 0,
@@ -145,5 +146,6 @@ export const glider: AircraftData = {
     { name: 'right wing', at: { x: -2, y: 7.5, z: -0.69 } },
     { name: 'nose', at: { x: -0.2, y: 0, z: 0.35 } },
   ],
+  neverExceed: 70,
   airspeed: [],
 };

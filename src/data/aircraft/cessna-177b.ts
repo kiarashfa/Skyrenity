@@ -144,6 +144,8 @@ export const cessna177b: AircraftData = {
     rudder: 24 * DEG,
     elevatorUp: 0,
     elevatorDown: 0,
+    // Estimated: what level flight at 107 knots needs in this model.
+    rig: { aileron: 0.18 * DEG, rudder: 0.95 * DEG },
     trim: [-13 * DEG, 2 * DEG],
     flapsMax: 30 * DEG,
     flapRate: 4.3 * DEG,
@@ -220,6 +222,7 @@ export const cessna177b: AircraftData = {
     { name: 'right wing', at: { x: -112 * INCH, y: 5.4, z: -0.72 } },
     { name: 'fin', at: { x: -310 * INCH, y: 0, z: -1.63 } },
   ],
+  neverExceed: 161 * 0.514444,
   airspeed: [
     [40, 44],
     [60, 63],

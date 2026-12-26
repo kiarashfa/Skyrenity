@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { BenchReport } from '../app/bench.ts';
   import type { HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
+  import { type Help, HELP, type HelpLevel, levelOf } from '../sim/flight/help.ts';
   import { readSwitches, type Switches } from '../platform/switches.ts';
 
   type Phase = 'setup' | 'loading' | 'flying' | 'report' | 'message';
@@ -22,9 +23,10 @@
     ['C, drag', 'Change the view, look around'],
     ['R, P', 'Start again, pause'],
     ['M, K', 'Mark a moment, save the flight'],
+    ['L', 'Relaxed, Assisted or Real'],
   ];
+  const aimHelp = [['Move', 'Point where you want to fly']];
   const mouseHelp = [
-    ['Move', 'Point where you want to fly'],
     ['Wheel', 'More power, less power'],
     ['Right button', 'Look around'],
     ['N', 'Mouse on, mouse off'],
@@ -39,6 +41,28 @@
     ['Bottom button', 'Brakes'],
     ['Top, left button', 'Change the view, mark a moment'],
   ];
+  const levels: { id: HelpLevel; name: string; text: string }[] = [
+    {
+      id: 'relaxed',
+      name: 'Relaxed',
+      text: 'Gentle, level by itself, cannot stall or go too fast',
+    },
+    {
+      id: 'assisted',
+      name: 'Assisted',
+      text: 'Holds the nose and keeps turns clean, the rest is up to you',
+    },
+    { id: 'real', name: 'Real', text: 'Yoke, pedals, trim and levers are yours' },
+  ];
+  const realHelp = [
+    ['T, G', 'Trim nose up, nose down'],
+    ['Q, E', 'Propeller slower, faster'],
+    ['X', 'Cowl flaps open, closed'],
+  ];
+  const yokeHelp = [
+    ['Move', 'Moves the yoke, back is nose up'],
+    ['Click', 'Yoke to the middle'],
+  ];
   const hours = [
     { id: 13.6, name: 'Morning' },
     { id: 19.7, name: 'Noon' },
@@ -52,7 +76,10 @@
   let inside = $state(false);
   let rich = $state(false);
   let mouse = $state(false);
+  let help = $state<Help>({ ...HELP.assisted });
+  const level = $derived(levelOf(help));
   let ring = $state<HTMLElement>();
+  let middle = $state<HTMLElement>();
   let message = $state('');
   let progress = $state<Progress>({ loadedMB: 0, tiles: 0, waiting: 0 });
   let hud = $state<HudState | null>(null);
@@ -60,6 +87,17 @@
   let stats = $state(false);
   let canvas = $state<HTMLCanvasElement>();
   let simulator: Simulator | undefined;
+
+  const sheets = $derived([
+    ...(mouse
+      ? [{ name: 'Mouse', rows: [...(help.hold ? aimHelp : yokeHelp), ...mouseHelp] }]
+      : []),
+    {
+      name: 'Keys',
+      rows: level === 'real' || !help.hold || !help.engine ? [...keyHelp, ...realHelp] : keyHelp,
+    },
+    { name: 'Controller', rows: padHelp },
+  ]);
 
   async function start(switches: Switches) {
     if (!canvas) return;
@@ -71,12 +109,13 @@
       simulator = new Simulator(
         canvas,
         switches,
-        { place, timeUtc: day, mouse },
+        { place, timeUtc: day, mouse, help: { ...help } },
         {
           hud: (h) => (hud = h),
           // Moved directly: this happens for every picture.
-          aim: (at) => {
+          aim: (at, yoke) => {
             if (!ring) return;
+            middle!.style.opacity = at && yoke ? '1' : '0';
             ring.style.opacity = at ? '1' : '0';
             if (at) ring.style.translate = `${at.x * 100}cqw ${at.y * 100}cqh`;
           },
@@ -160,13 +199,54 @@
         <label><input type="radio" name="hands" value={true} bind:group={mouse} /> Mouse</label>
         <span class="aside">A controller joins in as soon as it is used.</span>
       </fieldset>
+      <fieldset>
+        <legend>Help from the co-pilot</legend>
+        {#each levels as l (l.id)}
+          <label class="choice">
+            <input
+              type="radio"
+              name="help"
+              checked={level === l.id}
+              onchange={() => (help = { ...HELP[l.id] })}
+            />
+            <span><b>{l.name}</b><small>{l.text}</small></span>
+          </label>
+        {/each}
+        <details>
+          <summary>Choose each help{level ? '' : ' (your own mix)'}</summary>
+          <label><input type="checkbox" bind:checked={help.rudder} /> Works the pedals</label>
+          <label>
+            <input type="checkbox" bind:checked={help.hold} /> Holds nose and bank where you leave them
+          </label>
+          <label><input type="checkbox" bind:checked={help.limits} /> No steep bank or nose</label>
+          <label>
+            <input type="checkbox" bind:checked={help.engine} /> Sets propeller lever and cowl flaps
+          </label>
+          <label>
+            Levels the wings when you let go
+            <select bind:value={help.level}>
+              <option value="always">always</option>
+              <option value="keys">with keys only</option>
+              <option value="never">never</option>
+            </select>
+          </label>
+          <label>
+            Guards against stall and too much speed
+            <select bind:value={help.guard}>
+              <option value="firm">firmly</option>
+              <option value="soft">with a gentle push</option>
+              <option value="off">not at all</option>
+            </select>
+          </label>
+        </details>
+      </fieldset>
       <fieldset class="row">
         <legend>Picture</legend>
         <label><input type="checkbox" bind:checked={inside} /> Start in the cockpit</label>
         <label><input type="checkbox" bind:checked={rich} /> Richer picture at 30 fps</label>
       </fieldset>
       <button onclick={fly}>Start the flight</button>
-      {#each [{ name: 'Mouse', rows: mouseHelp }, { name: 'Keys', rows: keyHelp }, { name: 'Controller', rows: padHelp }].filter((h) => mouse || h.name !== 'Mouse') as h (h.name)}
+      {#each sheets as h (h.name)}
         <h3>{h.name}</h3>
         <dl class="keys">
           {#each h.rows as [key, text] (key)}
@@ -178,7 +258,9 @@
         </dl>
       {/each}
       <p class="quiet">
-        {#if mouse}
+        {#if !help.hold}
+          To take off, use full power, keep it straight with A and D, and pull gently at 55 knots.
+        {:else if mouse}
           To take off, turn the wheel up to 100% power, and at 55 knots point a little above the
           horizon.
         {:else}
@@ -202,6 +284,7 @@
 
   <div class="glass" aria-hidden="true">
     <div class="ring" bind:this={ring} hidden={phase !== 'flying'}></div>
+    <div class="middle" bind:this={middle} hidden={phase !== 'flying'}></div>
   </div>
 
   {#if phase === 'flying' && hud}
@@ -213,6 +296,16 @@
       <span><b>{(hud.power * 100).toFixed(0)}</b>% power</span>
       <span><b>{(Math.round(hud.rpm / 10) * 10).toLocaleString('en-US')}</b> rpm</span>
       <span><b>{hud.flapsDeg.toFixed(0)}</b>° flaps</span>
+      {#if hud.trim !== null}
+        <span
+          ><b>{Math.abs(hud.trim * 100).toFixed(0)}</b>% trim {hud.trim < 0 ? 'down' : 'up'}</span
+        >
+      {/if}
+      {#if hud.levers}
+        <span><b>{(hud.levers.propeller * 100).toFixed(0)}</b>% propeller</span>
+        <span>cowl flaps <b>{hud.levers.cowlFlaps ? 'open' : 'closed'}</b></span>
+      {/if}
+      <span>{hud.help}</span>
     </div>
     <div class="notes" role="status">
       {#if hud.over}
@@ -221,6 +314,7 @@
         <p>Paused. Press P to go on.</p>
       {:else}
         {#if hud.stall}<p class="warn">Stall: nose down, more power</p>{/if}
+        {#if hud.tooFast}<p class="warn">Too fast: less power, nose up gently</p>{/if}
         {#if hud.brake}<p>Brakes</p>{/if}
         {#if hud.click}<p>Click to steer with the mouse</p>{/if}
       {/if}
@@ -343,6 +437,36 @@
       0 0 0 1px #0008,
       inset 0 0 0 1px #0008;
     opacity: 0;
+  }
+  .middle {
+    position: absolute;
+    top: calc(50% - 3px);
+    left: calc(50% - 3px);
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 0 0 1px #0008;
+    opacity: 0;
+  }
+  details {
+    margin-top: 0.5rem;
+  }
+  details label {
+    display: block;
+    padding: 0.3rem 0;
+  }
+  summary {
+    padding: 0.3rem 0;
+    cursor: pointer;
+  }
+  select {
+    margin-left: 0.4rem;
+    padding: 0.15rem 0.4rem;
+    border: 1px solid var(--line);
+    border-radius: 0.25rem;
+    background: var(--ground);
+    color: inherit;
   }
   .keys {
     display: grid;

@@ -260,7 +260,9 @@ export class FlightModel {
     // A wheel turned to the right lifts the right aileron.
     this.aileronRight = roll > 0 ? -roll * d.aileronUp : -roll * d.aileronDown;
     this.aileronLeft = roll > 0 ? roll * d.aileronDown : roll * d.aileronUp;
-    this.rudder = clamp(c.yaw, -1, 1) * d.rudder;
+    this.aileronRight -= d.rig.aileron;
+    this.aileronLeft += d.rig.aileron;
+    this.rudder = clamp(c.yaw, -1, 1) * d.rudder + d.rig.rudder;
     const t = clamp(c.trim, -1, 1);
     const mid = (d.trim[0] + d.trim[1]) / 2;
     const neutral = mid - (t * (d.trim[1] - d.trim[0])) / 2;

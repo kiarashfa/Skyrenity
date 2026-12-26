@@ -7,6 +7,7 @@ import type { Switches } from '../platform/switches.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
 import { FOV, WorldView } from '../render/view.ts';
 import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
+import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/help.ts';
 import { FlightModel, indicated } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude } from '../sim/math/frames.ts';
@@ -32,6 +33,13 @@ export interface HudState {
   brake: boolean;
   /** The wing is close to its largest angle. */
   stall: boolean;
+  /** Close to the speed the airframe must not pass. */
+  tooFast: boolean;
+  /** Name of the help the pilot gets. */
+  help: string;
+  /** What the pilot works by hand, or null: trim from -1 to 1, propeller lever and cowl flaps. */
+  trim: number | null;
+  levers: { propeller: number; cowlFlaps: boolean } | null;
   paused: boolean;
   /** Why the flight is over, or null. */
   over: string | null;
@@ -61,6 +69,14 @@ const NOTCH = 0.05;
 const ASIDE = 38 * DEG;
 const ABOVE = 18 * DEG;
 
+const HELP_NAMES = { relaxed: 'Relaxed', assisted: 'Assisted', real: 'Real' } as const;
+const helpName = (h: Help): string => {
+  const level = levelOf(h);
+  return level ? HELP_NAMES[level] : 'Own mix';
+};
+/** Share of the picture height that the mouse moves for full yoke. */
+const YOKE_TRAVEL = 0.28;
+
 const limit = (v: number, most: number) => Math.max(-most, Math.min(most, v));
 const share = (v: number) => Math.max(0, Math.min(1, v));
 
@@ -79,6 +95,8 @@ export class Simulator {
   private readonly recorder = new FlightRecorder();
   /** Where the mouse points: heading and angle of climb, rad. */
   private readonly aim = { heading: 0, climb: 0 };
+  /** The mouse as a yoke, when nobody holds the aircraft for the pilot: right and back positive. */
+  private readonly yoke = { x: 0, y: 0 };
   private note: { text: string; until: number } | null = null;
   private model!: FlightModel;
   private world!: LiveWorld;
@@ -111,11 +129,14 @@ export class Simulator {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly switches: Switches,
-    private readonly begin: { place: StartPlace; timeUtc: number; mouse: boolean },
+    private readonly begin: { place: StartPlace; timeUtc: number; mouse: boolean; help: Help },
     private readonly on: {
       hud: (h: HudState) => void;
-      /** Place of the aim in the picture, 0 to 1 from the top left. Called for every picture. */
-      aim: (at: { x: number; y: number } | null) => void;
+      /**
+       * Place of the aim, or of the yoke, in the picture: 0 to 1 from the top left. Called for
+       * every picture.
+       */
+      aim: (at: { x: number; y: number } | null, yoke: boolean) => void;
       progress: (p: Progress) => void;
       ready: () => void;
       report: (r: BenchReport) => void;
@@ -141,6 +162,7 @@ export class Simulator {
       });
       this.fixed = true;
     }
+    this.assist.help = begin.help;
     this.before = this.now;
     const hour = switches.hour === null ? null : Date.UTC(2026, 5, 21) + switches.hour * 3_600_000;
     this.timeUtc = scene?.timeUtc ?? hour ?? begin.timeUtc;
@@ -233,7 +255,7 @@ export class Simulator {
     }
   }
 
-  private static readonly KEYS: Record<string, PadAction | 'mouse' | 'save'> = {
+  private static readonly KEYS: Record<string, PadAction | 'mouse' | 'save' | 'help'> = {
     KeyC: 'view',
     KeyP: 'pause',
     KeyR: 'restart',
@@ -242,6 +264,8 @@ export class Simulator {
     KeyM: 'mark',
     KeyK: 'save',
     KeyN: 'mouse',
+    KeyL: 'help',
+    KeyX: 'cowlFlaps',
   };
 
   private key(code: string): void {
@@ -252,7 +276,7 @@ export class Simulator {
     else if (code === 'BracketLeft') this.shiftTime(-20);
   }
 
-  private act(action: PadAction | 'mouse' | 'save'): void {
+  private act(action: PadAction | 'mouse' | 'save' | 'help'): void {
     if (this.bench) return;
     const { wish, pointer } = this;
     if (action === 'view') {
@@ -266,8 +290,22 @@ export class Simulator {
     else if (action === 'flapsUp') wish.flaps = FLAPS.findLast((f) => f < wish.flaps) ?? 0;
     else if (action === 'mark') this.tell(`Moment ${this.recorder.mark()} marked`);
     else if (action === 'save') {
-      saveFlight(this.recorder.file(AIRCRAFT.id, this.model.mass.kg));
+      const help = helpName(this.assist.help);
+      saveFlight(this.recorder.file(AIRCRAFT.id, this.model.mass.kg, help));
       this.tell('Flight saved to a file');
+    } else if (action === 'cowlFlaps') {
+      if (this.assist.help.engine) return;
+      wish.cowlFlaps = wish.cowlFlaps > 0.5 ? 0 : 1;
+      this.tell(wish.cowlFlaps ? 'Cowl flaps open' : 'Cowl flaps closed');
+    } else if (action === 'help') {
+      // One's own mix goes on to the first level.
+      const level = levelOf(this.assist.help);
+      const next = HELP_LEVELS[(level ? HELP_LEVELS.indexOf(level) + 1 : 0) % HELP_LEVELS.length]!;
+      this.assist.setHelp(HELP[next], this.model);
+      this.handLevers();
+      this.aimAhead();
+      this.recorder.note('help', HELP_NAMES[next]);
+      this.tell(HELP_NAMES[next]);
     } else {
       pointer.setFlying(!pointer.flying);
       this.aimAhead();
@@ -279,8 +317,23 @@ export class Simulator {
     this.note = { text, until: performance.now() + 2500 };
   }
 
-  /** Puts the aim where the aircraft is going now. */
+  /** The levers stay where they are when the pilot takes them over. */
+  private handLevers(): void {
+    this.wish.propeller = this.assist.controls.propeller;
+    this.wish.cowlFlaps = Math.round(this.assist.controls.cowlFlaps);
+  }
+
+  /** Moves the yoke with the mouse; it stays where it is left, and a click puts it in the middle. */
+  private moveYoke(moved: { x: number; y: number; clicks: number }): void {
+    const travel = Math.max(1, this.canvas.clientHeight) * YOKE_TRAVEL;
+    const { yoke } = this;
+    yoke.x = moved.clicks ? 0 : limit(yoke.x + moved.x / travel, 1);
+    yoke.y = moved.clicks ? 0 : limit(yoke.y + moved.y / travel, 1);
+  }
+
+  /** Puts the aim where the aircraft is going now, and the yoke in the middle. */
   private aimAhead(): void {
+    this.yoke.x = this.yoke.y = 0;
     const { velocity: v, euler } = this.model;
     const speed = Math.hypot(v.x, v.y, v.z);
     this.aim.heading = euler.heading;
@@ -321,6 +374,7 @@ export class Simulator {
       const height = this.world.groundHeight(at) + lowest - 0.08;
       model.place({ ...at, height }, { heading, pitch: 0, bank: 0 }, 0, 0, 700);
       model.flaps = 0;
+      assist.controls.trim = 0;
       assist.reset(model);
       const standing = { ...noWishes(), brake: 1 };
       for (let t = 0; t < 4; t += STEP) {
@@ -331,8 +385,10 @@ export class Simulator {
     }
     this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
     this.pointer.look.x = this.pointer.look.y = 0;
+    this.handLevers();
+    if (!flying) wish.propeller = wish.cowlFlaps = 1;
     this.aimAhead();
-    this.recorder.note('start', this.begin.place);
+    this.recorder.note('start', `${this.begin.place}, ${helpName(assist.help)}`);
   }
 
   private fly(dt: number): void {
@@ -344,15 +400,21 @@ export class Simulator {
     wish.roll = both(k.roll, pad?.roll);
     wish.yaw = both(k.yaw, pad?.yaw);
     wish.brake = both(k.brake, pad?.brake);
-    wish.trim = pad?.trim ?? 0;
+    wish.trim = both(k.trim, pad?.trim);
+    wish.propeller = share(wish.propeller + k.propeller * 0.3 * dt);
     // A key let go brings the wings level, a stick let go leaves the bank as it is.
-    if (Math.abs(k.roll) > 0.03) wish.level = true;
-    else if (pad && Math.abs(pad.roll) > 0.03) wish.level = false;
+    if (Math.abs(k.roll) > 0.03) wish.byKey = true;
+    else if (pad && Math.abs(pad.roll) > 0.03) wish.byKey = false;
     const moved = pointer.take();
     const power = both(k.power, pad?.power) * 0.45 * dt + moved.wheel * NOTCH;
     wish.throttle = share(wish.throttle + power);
     wish.aim = null;
-    if (pointer.flying) {
+    if (pointer.flying && !assist.help.hold) {
+      this.moveYoke(moved);
+      wish.pitch = both(wish.pitch, this.yoke.y);
+      wish.roll = both(wish.roll, this.yoke.x);
+      wish.byKey = false;
+    } else if (pointer.flying) {
       const hands = Math.abs(wish.pitch) + Math.abs(wish.roll) > 0.03;
       // Keys and sticks go first; the aim then starts again from where they left the aircraft.
       if (hands) this.aimAhead();
@@ -459,7 +521,14 @@ export class Simulator {
   };
 
   private showAim(): void {
-    if (!this.pointer.flying || this.over) return this.on.aim(null);
+    if (!this.pointer.flying || this.over) return this.on.aim(null, false);
+    if (!this.assist.help.hold) {
+      const { x, y } = this.yoke;
+      const { clientWidth, clientHeight } = this.canvas;
+      const across = (YOKE_TRAVEL * clientHeight) / Math.max(1, clientWidth);
+      this.on.aim({ x: 0.5 + x * across, y: 0.5 + y * YOKE_TRAVEL }, true);
+      return;
+    }
     const { heading, climb } = this.aim;
     const level = Math.cos(climb);
     this.on.aim(
@@ -468,6 +537,7 @@ export class Simulator {
         y: Math.sin(climb),
         z: -Math.cos(heading) * level,
       }),
+      false,
     );
   }
 
@@ -554,6 +624,12 @@ export class Simulator {
       flapsDeg: model.flaps / DEG,
       brake: this.wish.brake > 0.1,
       stall: model.airspeed > 15 && model.wing.stallMargin < 4 * DEG,
+      tooFast: model.calibrated > 0.97 * model.data.neverExceed,
+      help: helpName(this.assist.help),
+      trim: this.assist.help.hold ? null : this.assist.controls.trim,
+      levers: this.assist.help.engine
+        ? null
+        : { propeller: this.wish.propeller, cowlFlaps: this.wish.cowlFlaps > 0.5 },
       paused: this.paused,
       over: this.over,
       note: this.note && performance.now() < this.note.until ? this.note.text : null,

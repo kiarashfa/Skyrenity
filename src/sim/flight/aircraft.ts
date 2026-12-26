@@ -156,6 +156,8 @@ export interface AircraftData {
     /** Hinged elevator travel, when the tailplane itself does not move. */
     elevatorUp: number;
     elevatorDown: number;
+    /** Small fixed angles, bent into tabs so that cruise needs no hands: right roll, right yaw. */
+    rig: { aileron: number; rudder: number };
     /** Range of the trim, as tailplane or elevator angle. */
     trim: [number, number];
     flapsMax: number;
@@ -169,6 +171,8 @@ export interface AircraftData {
   eye: Vec3;
   /** Places that should never touch the ground. */
   strikePoints: { name: string; at: Vec3 }[];
+  /** Never faster than this, calibrated, m/s. */
+  neverExceed: number;
   /** Pairs of indicated and calibrated airspeed in knots, flaps up. */
   airspeed: [number, number][];
 }

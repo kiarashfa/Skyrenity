@@ -15,7 +15,7 @@ describe('flight recorder', () => {
       r.step(p.model, still, STEP);
       if (Math.abs(t - 4) < STEP / 2) expect(r.mark()).toBe(1);
     });
-    const f = JSON.parse(JSON.stringify(r.file(AIRCRAFT.id, p.model.mass.kg)));
+    const f = JSON.parse(JSON.stringify(r.file(AIRCRAFT.id, p.model.mass.kg, 'real')));
     expect(f.format).toBe('skyrenity-flight');
     expect(f.rows.length).toBeGreaterThan(295);
     expect(f.rows.length).toBeLessThan(305);
@@ -39,7 +39,7 @@ describe('flight recorder', () => {
     r.note('start', 'Test');
     run(p, 12, { height: 900 }, () => r.step(p.model, still, STEP));
     r.mark();
-    const f = r.file('x', 1);
+    const f = r.file('x', 1, 'real');
     expect(f.rows.length).toBe(50);
     expect(r.seconds).toBe(5);
     expect(f.rows[0]![0]).toBeGreaterThan(6.8);
@@ -51,7 +51,7 @@ describe('flight recorder', () => {
     const p = landingStart(8);
     const r = new FlightRecorder();
     run(p, 12, { pitch: 2 * DEG }, () => r.step(p.model, still, STEP));
-    const landed = r.file('x', 1).events.filter((e) => e.kind === 'touchdown');
+    const landed = r.file('x', 1, 'real').events.filter((e) => e.kind === 'touchdown');
     expect(landed.length).toBe(1);
     expect(landed[0]!.text).toMatch(/^\d\.\d\d m\/s down at \d+ kt$/);
   });

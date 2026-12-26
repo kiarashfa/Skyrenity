@@ -6,7 +6,7 @@ export class Pointer {
   readonly look = { x: 0, y: 0 };
   /** The mouse flies the aircraft. */
   flying = false;
-  private readonly moved = { x: 0, y: 0, wheel: 0 };
+  private readonly moved = { x: 0, y: 0, wheel: 0, clicks: 0 };
   private readonly down = new Set<number>();
   /** The browser does not hide the cursor here, so moving it has to be enough. */
   private open = false;
@@ -19,7 +19,10 @@ export class Pointer {
       (e) => {
         this.down.add(e.button);
         if (this.flying && !this.steering) this.hold();
-        else if (!this.locked) target.setPointerCapture(e.pointerId);
+        else {
+          if (this.steering && e.button === 0) this.moved.clicks++;
+          if (!this.locked) target.setPointerCapture(e.pointerId);
+        }
       },
       on,
     );
@@ -72,10 +75,10 @@ export class Pointer {
     }
   }
 
-  /** Movement since the last call: pixels to the right and down, and clicks of the wheel. */
-  take(): { x: number; y: number; wheel: number } {
+  /** Since the last call: pixels to the right and down, notches of the wheel, left clicks. */
+  take(): { x: number; y: number; wheel: number; clicks: number } {
     const m = { ...this.moved };
-    this.moved.x = this.moved.y = this.moved.wheel = 0;
+    this.moved.x = this.moved.y = this.moved.wheel = this.moved.clicks = 0;
     return m;
   }
 

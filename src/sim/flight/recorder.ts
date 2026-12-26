@@ -38,7 +38,7 @@ const COLUMNS = [
 
 export interface FlightEvent {
   timeS: number;
-  kind: 'start' | 'mark' | 'touchdown' | 'end';
+  kind: 'start' | 'help' | 'mark' | 'touchdown' | 'end';
   text: string;
 }
 
@@ -47,6 +47,8 @@ export interface FlightFile {
   version: 1;
   aircraft: string;
   massKg: number;
+  /** Help for the pilot at the end; changes on the way are events. */
+  help: string;
   /** North and east are counted from here. */
   origin: { latDeg: number; lonDeg: number };
   perSecond: number;
@@ -153,7 +155,7 @@ export class FlightRecorder {
     return Math.min(this.count, this.capacity) / this.perSecond;
   }
 
-  file(aircraft: string, massKg: number): FlightFile {
+  file(aircraft: string, massKg: number, help: string): FlightFile {
     const kept = Math.min(this.count, this.capacity);
     const first = this.count - kept;
     const rows: number[][] = [];
@@ -168,6 +170,7 @@ export class FlightRecorder {
       version: 1,
       aircraft,
       massKg: Math.round(massKg),
+      help,
       origin: {
         latDeg: +((this.origin?.lat ?? 0) / DEG).toFixed(6),
         lonDeg: +((this.origin?.lon ?? 0) / DEG).toFixed(6),

@@ -19,7 +19,7 @@ export interface PadState {
 }
 
 export type PadAction =
-  'view' | 'pause' | 'restart' | 'mark' | 'flapsDown' | 'flapsUp' | 'lookAhead';
+  'view' | 'pause' | 'restart' | 'mark' | 'flapsDown' | 'flapsUp' | 'cowlFlaps' | 'lookAhead';
 
 /** Middle of a stick that counts as let go: worn sticks do not come back to zero. */
 const REST = 0.12;
@@ -38,6 +38,7 @@ function stick(x: number, y: number): [number, number] {
 
 /** Buttons of the standard layout, as PlayStation and Xbox controllers report it. */
 const ACTIONS: [number, PadAction][] = [
+  [1, 'cowlFlaps'],
   [2, 'mark'],
   [3, 'view'],
   [8, 'restart'],

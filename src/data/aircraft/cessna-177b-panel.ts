@@ -106,5 +106,4 @@ export const CARDINAL_PANEL: PanelFaces = {
       ['25 F PER DIV.', 0, 0.45, 0.105],
     ],
   },
-  plate: 'CARDINAL',
 };

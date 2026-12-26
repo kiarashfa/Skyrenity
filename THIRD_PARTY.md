@@ -25,7 +25,7 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 
 | Name | Used for | Terms |
 | --- | --- | --- |
-| ["Cessna 177 Cardinal"](https://sketchfab.com/3d-models/rainy-night-cessna-177-cardinal-0e04e712643041c3be6cdae51d1e3bba) by Escou | The aircraft from outside and its cabin | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); modified: scene removed, simplified, resized, split into moving parts, repainted; flight panel and instruments built new |
+| ["Cessna 177 Cardinal"](https://sketchfab.com/3d-models/rainy-night-cessna-177-cardinal-0e04e712643041c3be6cdae51d1e3bba) by Escou | The aircraft from outside and its cabin | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); modified: scene removed, simplified, resized, split into moving parts, repainted; panel, instruments and radios built new |
 
 ## License texts
 

@@ -69,9 +69,7 @@ describe('what the instruments read', () => {
 });
 
 describe('scales', () => {
-  const round = Object.entries(CARDINAL_PANEL).filter(
-    (e): e is [string, Dial] => typeof e[1] !== 'string',
-  );
+  const round: [string, Dial][] = Object.entries(CARDINAL_PANEL);
 
   it.each(round)('%s runs in one direction, without overlap', (_, dial) => {
     const { scale } = dial;
@@ -111,6 +109,9 @@ describe('moving parts of the panel', () => {
     'horizonRing',
     'turn',
     'slip',
+    'throttle',
+    'flapNeedle',
+    'compass',
   ];
   const out = v(0, 0, 1);
   const pivots = Object.fromEntries(names.map((n) => [n, { at: v(1, 2, 3), axis: out }]));
@@ -149,6 +150,13 @@ describe('moving parts of the panel', () => {
   it('turn and slip go to the right side', () => {
     expect(place('turn', { turn: 3 * DEG })(1, 0).y).toBeCloseTo(-Math.sin(20 * DEG), 3);
     expect(place('slip', { slip: 0.1 })(0, -1).x).toBeCloseTo(Math.sin(0.1), 5);
+  });
+
+  it('levers slide out with less, and the flap pointer goes down', () => {
+    expect(place('throttle', { throttle: 1 })(0, 0).length()).toBeCloseTo(0, 6);
+    expect(place('throttle', { throttle: 0 })(0, 0).z).toBeCloseTo(0.068, 5);
+    // Its axis points up in the real panel; here it is the common test axis.
+    expect(place('flapNeedle', { flaps: 1 })(0, 0).z).toBeLessThan(-0.05);
   });
 
   it('the yoke turns with the bank and comes toward the pilot', () => {

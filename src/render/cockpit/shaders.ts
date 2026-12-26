@@ -1,7 +1,7 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 
 /** Number of parts that can move on their own. */
-export const PARTS = 20;
+export const PARTS = 32;
 
 export const CABIN_VERTEX = /* glsl */ `
 in vec2 uv1;
@@ -64,7 +64,6 @@ uniform sampler2D uLightB;
 uniform sampler2D uBounceA;
 uniform sampler2D uBounceB;
 uniform sampler2D uPrint;
-uniform sampler2D uPanel;
 uniform sampler2D uGrain;
 uniform sampler2D uNoise;
 uniform sampler2DShadow uShadow;
@@ -75,6 +74,8 @@ uniform vec3 uSunInside;
 uniform vec3 uAround[6];
 /** Small lamps over the instruments. */
 uniform vec3 uGlow;
+/** Brightness of the displays. */
+uniform float uLamp;
 ${GLSL_SKY}
 ${GLSL_LIGHT}
 /** Eyes that look into the cabin open up: it is drawn brighter than the world outside. */
@@ -87,7 +88,7 @@ const int VINYL = 3;
 const int CLOTH = 4;
 const int CARPET = 5;
 const int PRINT = 6;
-const int PICTURE = 7;
+const int LAMP = 7;
 
 /** Reads the grain on the side that a surface faces most. */
 vec2 flatOn(vec3 p, vec3 n) {
@@ -110,10 +111,10 @@ void main() {
   vec4 g = texture(uGrain, at * scale);
   float smudge = texture(uNoise, at * 2.1).x;
   if (kind == PRINT) {
-    base = texture(uPrint, vPrint, -0.6).rgb * 1.35;
-  } else if (kind == PICTURE) {
-    base = texture(uPanel, vPrint).rgb;
-    base = base * base * 1.5;
+    base = texture(uPrint, vPrint, -0.6).rgb * 1.8;
+  } else if (kind == LAMP) {
+    base = texture(uPrint, vPrint, -0.6).rgb;
+    rough = 0.15;
   } else {
     // The grain bends the light where it can be seen, and only darkens or lightens beyond that.
     vec4 pick = kind == VINYL ? vec4(0, 1, 0, 0) : kind == CLOTH || kind == CARPET ? vec4(0, 0, 1, 0) : vec4(1, 0, 0, 0);
@@ -195,6 +196,7 @@ void main() {
   // Pointers and faces are lit from the rim when it gets dark.
   if (kind == PRINT || (kind == PLASTIC && base.r > 0.6)) light += base * uGlow;
   if (kind == PAINT) light += base * uGlow * 0.8;
+  if (kind == LAMP) light = light * 0.5 + base * uLamp;
   color = vec4(light, 1.0);
 }`;
 

@@ -1,7 +1,8 @@
 import type * as THREE from 'three';
 import { type Hinge, readHinges, type StoredHinges } from '../aircraft/load.ts';
 import { loadModel, loadPicture } from '../model-file.ts';
-import type { Cells } from './dials.ts';
+import type { Cells, PrintSheet } from './dials.ts';
+import type { Radios } from './radios.ts';
 
 /** The cabin as the pilot sees it, in the axes of the aircraft's shape. */
 export interface CockpitModel {
@@ -9,18 +10,24 @@ export interface CockpitModel {
   glass: THREE.BufferGeometry;
   /** Baked light: straight from both sets of directions, then bounced. */
   light: [THREE.Texture, THREE.Texture, THREE.Texture, THREE.Texture];
-  /** Picture of the parts that are not built in detail. */
-  panel: THREE.Texture;
   parts: string[];
   pivots: Record<string, Hinge>;
+  prints: PrintSheet;
+}
+
+interface Extras {
+  parts: string[];
+  pivots: StoredHinges;
+  sheet: [number, number];
   cells: Cells;
+  labels: Record<string, string>;
+  radios: Radios;
 }
 
 export async function loadCockpit(address: string): Promise<CockpitModel> {
   const picture = (name: string) => loadPicture(`${address}${name}.webp`);
-  const [{ shape, extras }, panel, ...light] = await Promise.all([
-    loadModel<{ parts: string[]; pivots: StoredHinges; cells: Cells }>(`${address}cockpit.glb`),
-    picture('panel'),
+  const [{ shape, extras }, ...light] = await Promise.all([
+    loadModel<Extras>(`${address}cockpit.glb`),
     picture('light-a-direct'),
     picture('light-b-direct'),
     picture('light-a-indirect'),
@@ -30,9 +37,13 @@ export async function loadCockpit(address: string): Promise<CockpitModel> {
     cabin: shape('cabin'),
     glass: shape('glass'),
     light,
-    panel,
     parts: extras.parts,
     pivots: readHinges(extras.pivots),
-    cells: extras.cells,
+    prints: {
+      size: extras.sheet,
+      cells: extras.cells,
+      labels: extras.labels,
+      radios: extras.radios,
+    },
   };
 }

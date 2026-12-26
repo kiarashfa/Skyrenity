@@ -20,6 +20,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 # The middle of the model, its propeller, and how its size compares with the handbook.
 CENTER = 46.3475
@@ -54,10 +55,11 @@ def load(path):
     return groups
 
 
-def corners(objects, share=1.0):
+def corners(objects, share=1.0, weld=0.0):
     """
     Position, normal and texture place of every triangle corner, as (n, 3, k) arrays. A share below
-    one simplifies the shape to that part of its triangles.
+    one simplifies the shape to that part of its triangles. Points closer than `weld` meters become
+    one point.
     """
     out = []
     if share < 1:
@@ -94,7 +96,21 @@ def corners(objects, share=1.0):
         normal = np.stack([q[:, 0] / WIDE, q[:, 2] / LONG, -q[:, 1] / LONG], 1)
         normal /= np.linalg.norm(normal, axis=1, keepdims=True) + 1e-12
         out.append((place, normal, uv.reshape(-1, 2)[loops]))
-    return [np.concatenate([x[k] for x in out]).reshape(-1, 3, w) for k, w in enumerate((3, 3, 2))]
+    place, normal, uv = [np.concatenate([x[k] for x in out]).reshape(-1, 3, w) for k, w in enumerate((3, 3, 2))]
+    if weld:
+        points, at = np.unique(place.reshape(-1, 3), axis=0, return_inverse=True)
+        tree = KDTree(len(points))
+        for k, q in enumerate(points):
+            tree.insert(q, k)
+        tree.balance()
+        first = np.arange(len(points))
+        for k, q in enumerate(points):
+            if first[k] == k:
+                for _, other, _ in tree.find_range(q, weld):
+                    if other > k and first[other] == other:
+                        first[other] = k
+        place = points[first[at.ravel()]].reshape(place.shape)
+    return [place, normal, uv]
 
 
 def pieces(place):

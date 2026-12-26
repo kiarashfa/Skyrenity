@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Hinge } from '../aircraft/load.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { SunShadow } from '../sun-shadow.ts';
-import { drawDials, type PanelFaces, pointerAngle } from './dials.ts';
+import { drawPrints, type PanelFaces, pointerAngle } from './dials.ts';
 import { grainTexture } from './grain.ts';
 import type { CockpitModel } from './load.ts';
 import {
@@ -29,6 +29,14 @@ export interface CockpitPose {
   manifoldInHg: number;
   rpm: number;
   exhaust: number;
+  /** Levers, 0 to 1: throttle and propeller pushed in, cowl flaps open, flap switch down. */
+  throttle: number;
+  propeller: number;
+  cowlFlaps: number;
+  flapSwitch: number;
+  /** Where the flaps are, 0 to 1, and the trim, -1 to 1. */
+  flaps: number;
+  trim: number;
   /** Time of day on the clock, hours. */
   hour: number;
 }
@@ -46,12 +54,22 @@ export const restingCockpit = (): CockpitPose => ({
   manifoldInHg: 29.9,
   rpm: 0,
   exhaust: 0,
+  throttle: 0,
+  propeller: 1,
+  cowlFlaps: 1,
+  flapSwitch: 0,
+  flaps: 0,
+  trim: 0,
   hour: 12,
 });
 
 const DEG = Math.PI / 180;
 /** Full turn of the yoke, and how far it comes out and goes in, m. */
 const YOKE = { turn: 72 * DEG, out: 0.085, in: 0.06 };
+/** How far each lever moves, m. */
+const TRAVEL = { throttle: 0.068, propeller: 0.05, cowlFlaps: 0.08, flaps: 0.071 };
+/** Turn of the trim wheel from one end to the other, rad. */
+const TRIM_TURN = 5;
 /** The small aircraft leans 20 degrees in a turn of three degrees a second. */
 const TURN_GAIN = 20 / 3;
 
@@ -95,8 +113,19 @@ export function placeParts(
   set('rpm', -pointerAngle(faces.rpm.scale, p.rpm));
   set('mixture', -pointerAngle(faces.mixture.scale, p.exhaust));
   for (const feet of [100, 1000, 10000]) {
-    set(`altitude${feet}`, (-p.altitudeFt / (feet * 10)) * 2 * Math.PI);
+    const angle = (-p.altitudeFt / (feet * 10)) * 2 * Math.PI;
+    set(`altitude${feet}`, angle);
+    set(`altitudeB${feet}`, angle);
   }
+  // Pushed in is more power; the axes point out.
+  set('throttle', 0, (1 - p.throttle) * TRAVEL.throttle);
+  set('propeller', 0, (1 - p.propeller) * TRAVEL.propeller);
+  set('cowlLever', 0, -p.cowlFlaps * TRAVEL.cowlFlaps);
+  set('flapLever', 0, -p.flapSwitch * TRAVEL.flaps);
+  set('flapNeedle', 0, -p.flaps * TRAVEL.flaps);
+  set('trimWheel', (p.trim * TRIM_TURN) / 2);
+  // The card stays where it is while the aircraft turns around it.
+  set('compass', p.heading);
   set('clockHour', (-p.hour / 12) * 2 * Math.PI);
   set('clockMinute', -(p.hour % 1) * 2 * Math.PI);
   set('headingCard', p.heading);
@@ -123,6 +152,7 @@ export class Cockpit {
   private readonly around = { value: DIRECTIONS.map(() => new THREE.Vector3()) };
   private readonly sunInside = { value: new THREE.Vector3() };
   private readonly glow = { value: new THREE.Vector3() };
+  private readonly lamp = { value: 1 };
   private readonly shadowScene = new THREE.Scene();
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
   private readonly textures: THREE.Texture[];
@@ -139,9 +169,9 @@ export class Cockpit {
   ) {
     this.shadow = new SunShadow(1024, 1.15, new THREE.Vector3(-0.05, 0.05, 2.3), reversed);
     const [lightA, lightB, bounceA, bounceB] = model.light;
-    const print = drawDials(model.cells, faces);
+    const print = drawPrints(model.prints, faces);
     const grain = grainTexture(4);
-    this.textures = [...model.light, model.panel, print, grain];
+    this.textures = [...model.light, print, grain];
     const part = { value: this.parts };
     const uniforms = {
       ...pick(shared, 'uSky', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
@@ -154,11 +184,11 @@ export class Cockpit {
       uBounceA: { value: bounceA },
       uBounceB: { value: bounceB },
       uPrint: { value: print },
-      uPanel: { value: model.panel },
       uGrain: { value: grain },
       uAround: this.around,
       uSunInside: this.sunInside,
       uGlow: this.glow,
+      uLamp: this.lamp,
     };
     const material = (
       vertexShader: string,
@@ -222,6 +252,8 @@ export class Cockpit {
     this.sunInside.value.copy(sun).applyQuaternion(q.clone().invert());
     const dark = Math.max(0, Math.min(1, (0.12 - sun.y) / 0.16));
     this.glow.value.set(1, 0.62, 0.36).multiplyScalar(0.16 * dark);
+    // Displays are dimmed at night.
+    this.lamp.value = 2.6 + (0.3 - 2.6) * dark;
   }
 
   /** Redraws the shadow when the sun has moved inside the cabin, or the yoke has. */

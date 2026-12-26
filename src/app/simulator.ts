@@ -596,6 +596,12 @@ export class Simulator {
     Object.assign(pose, this.instruments.readings);
     pose.yoke.roll = limit(controls.roll, 1);
     pose.yoke.pitch = limit(controls.pitch, 1);
+    pose.throttle = controls.throttle;
+    pose.propeller = controls.propeller;
+    pose.cowlFlaps = controls.cowlFlaps;
+    pose.flapSwitch = controls.flaps;
+    pose.flaps = this.model.flaps / this.model.data.controls.flapsMax;
+    pose.trim = controls.trim;
     // One zone for every 15 degrees; the clock runs while the aircraft flies.
     const zone = Math.round(this.now.at.lon / DEG / 15);
     const day = (this.timeUtc / 1000 + this.model.time) / 3600 + zone;

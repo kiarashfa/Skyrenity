@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { drawCompass, drawRadios, type Radios } from './radios.ts';
 
 /** A scale: pairs of value and angle in degrees, clockwise from the top. Between them it is straight. */
 export type Scale = [number, number][];
@@ -30,9 +31,7 @@ export interface Dial {
 }
 
 /** The faces of one aircraft's panel. */
-export type PanelFaces = Record<'airspeed' | 'climb' | 'manifold' | 'rpm' | 'mixture', Dial> & {
-  plate: string;
-};
+export type PanelFaces = Record<'airspeed' | 'climb' | 'manifold' | 'rpm' | 'mixture', Dial>;
 
 const RAD = Math.PI / 180;
 
@@ -45,10 +44,18 @@ export function pointerAngle(scale: Scale, value: number): number {
   return (a[1] + (b[1] - a[1]) * t) * RAD;
 }
 
-/** Places in the printed picture: left, top, width and height in pixels of 2048. */
+/** Places in the printed picture: left, top, width and height in pixels. */
 export type Cells = Record<string, [number, number, number, number]>;
 
-const SIZE = 2048;
+/** Everything that is printed in the cockpit, and where. */
+export interface PrintSheet {
+  size: [number, number];
+  cells: Cells;
+  /** Text of each label. */
+  labels: Record<string, string>;
+  radios: Radios;
+}
+
 const FONT = "'Helvetica Neue', Arial, sans-serif";
 const INK = '#e9e7dc';
 const FACE = '#0a0a0b';
@@ -274,7 +281,7 @@ function placard(c: Pen, cells: Cells, name: string, text: string): void {
   c.fillStyle = '#0d0d0e';
   c.fillRect(x, y, w, h);
   c.fillStyle = INK;
-  let px = 58;
+  let px = Math.round(h * 0.72);
   do c.font = `bold ${px--}px ${FONT}`;
   while (c.measureText(text).width > w * 0.94);
   c.textAlign = 'center';
@@ -283,11 +290,15 @@ function placard(c: Pen, cells: Cells, name: string, text: string): void {
 }
 
 /** Prints every face and label of the panel once, sharp enough to lean in. */
-export function drawDials(cells: Cells, faces: PanelFaces): THREE.CanvasTexture<OffscreenCanvas> {
-  const canvas = new OffscreenCanvas(SIZE, SIZE);
+export function drawPrints(
+  sheet: PrintSheet,
+  faces: PanelFaces,
+): THREE.CanvasTexture<OffscreenCanvas> {
+  const { cells } = sheet;
+  const canvas = new OffscreenCanvas(...sheet.size);
   const c = canvas.getContext('2d')!;
   c.fillStyle = FACE;
-  c.fillRect(0, 0, SIZE, SIZE);
+  c.fillRect(0, 0, ...sheet.size);
   for (const name of ['airspeed', 'climb', 'manifold', 'rpm', 'mixture'] as const) {
     inCell(c, cells, name, (r) => drawDial(c, r, faces[name]));
   }
@@ -298,9 +309,9 @@ export function drawDials(cells: Cells, faces: PanelFaces): THREE.CanvasTexture<
   inCell(c, cells, 'clock', (r) => clock(c, r));
   inCell(c, cells, 'horizonBall', (r) => horizonBall(c, r));
   inCell(c, cells, 'horizonRing', (r) => horizonRing(c, r));
-  for (const name of Object.keys(cells)) {
-    if (name === name.toUpperCase()) placard(c, cells, name, name === 'PLATE' ? faces.plate : name);
-  }
+  for (const [name, text] of Object.entries(sheet.labels)) placard(c, cells, name, text);
+  drawRadios(c, cells, sheet.radios);
+  drawCompass(c, cells);
   const t = new THREE.CanvasTexture(canvas);
   t.flipY = false;
   t.colorSpace = THREE.SRGBColorSpace;

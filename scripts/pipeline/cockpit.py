@@ -25,300 +25,56 @@ from mathutils import Matrix, Vector
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aircraft as base  # noqa: E402
-
-# What a surface is made of. The shader has the same list.
-PAINT, PLASTIC, METAL, VINYL, CLOTH, CARPET, PRINT, PICTURE, LAMP = range(9)
-
-PARTS = [
-    "cabin", "yokeLeft", "yokeRight", "airspeed", "horizonBall", "horizonRing", "altitude100",
-    "altitude1000", "altitude10000", "turn", "slip", "headingCard", "climb", "manifold", "rpm",
-    "clockHour", "clockMinute", "mixture",
-]  # fmt: skip
-P = {n: k for k, n in enumerate(PARTS)}
-
-# Printed faces share one picture. Each has a place in it: left, top, width, height in 1/2048.
-SHEET = 2048
-CELLS = {
-    name: [(k % 4) * 512, (k // 4) * 512, 512, 512]
-    for k, name in enumerate(
-        ("airspeed", "altitude", "turn", "heading", "climb", "course", "manifold", "rpm",
-         "clock", "mixture", "horizonBall", "horizonRing")
-    )
-}  # fmt: skip
-LABELS = [
-    "PRIMER", "MASTER", "IGNITION", "PANEL LT", "RADIO LT", "FUEL PUMP", "PITOT HT", "NAV LT",
-    "BEACON", "STROBE", "TAXI LT", "LDG LT", "CARB HEAT", "THROTTLE", "PROP RPM", "MIXTURE",
-    "ALT STATIC", "PUSH OPEN", "CLOSE", "FUEL QTY", "OIL", "AMP", "MANEUVER SPEED 102 KIAS",
-    "PLATE",
-]  # fmt: skip
-for k, name in enumerate(LABELS):
-    CELLS[name] = [(k % 4) * 512, 1536 + (k // 4) * 80, 512, 80]
-
-# Paint and materials: linear color, roughness, kind.
-BLACK_PAINT = ((0.018, 0.0185, 0.0195), 0.62, PAINT)
-GRAY_PAINT = ((0.075, 0.077, 0.08), 0.55, PAINT)
-BEZEL = ((0.011, 0.011, 0.012), 0.42, PLASTIC)
-KNOB = ((0.014, 0.014, 0.015), 0.38, PLASTIC)
-WHITE = ((0.68, 0.68, 0.64), 0.5, PLASTIC)
-ORANGE = ((0.72, 0.17, 0.02), 0.5, PLASTIC)
-RED = ((0.42, 0.018, 0.012), 0.38, PLASTIC)
-SCREW = ((0.05, 0.05, 0.052), 0.35, METAL)
-STEEL = ((0.52, 0.52, 0.53), 0.28, METAL)
-SHIELD = ((0.021, 0.0205, 0.02), 0.72, VINYL)
-GRIP = ((0.013, 0.013, 0.014), 0.5, VINYL)
-
-# The upper and the lower panel lean forward by the same small angle.
-LEAN = 0.0307
-UPPER, LOWER, SHELF = 1.9223, 1.9295, 1.9334
-GAUGE = 0.0385
-FACE = 0.0335
-GAUGES = {
-    "airspeed": (-0.3884, 0.1121, UPPER, FACE),
-    "horizon": (-0.2923, 0.1121, UPPER, FACE),
-    "altitude": (-0.198, 0.1121, UPPER, FACE),
-    "course1": (-0.1012, 0.1121, UPPER, FACE),
-    "turn": (-0.3884, 0.0174, UPPER, FACE),
-    "heading": (-0.2923, 0.0174, UPPER, FACE),
-    "climb": (-0.198, 0.0174, UPPER, FACE),
-    "course2": (-0.1012, 0.0174, UPPER, FACE),
-    "clock": (-0.474, 0.0186, UPPER, 0.0262),
-    "mixture": (-0.472, -0.1291, LOWER, 0.0262),
-    "manifold": (-0.1772, -0.1078, LOWER, FACE),
-    "rpm": (-0.0891, -0.1078, LOWER, FACE),
-}
-WINDOWS = {"OIL": -0.412, "FUEL QTY": -0.3587, "AMP": -0.2523}
-PLATE_RIGHT = -0.0435
-
-
-def on_panel(z0):
-    """Frame of a panel: across, up along the panel, out toward the pilot."""
-    n = 1 / math.hypot(1, LEAN)
-    up, out = Vector((0, n, LEAN * n)), Vector((0, -LEAN * n, n))
-    return Matrix(((1, up.x, out.x, 0), (0, up.y, out.y, 0), (0, up.z, out.z, z0), (0, 0, 0, 1)))
-
-
-class Cabin:
-    """Collects shapes until they are joined into one mesh."""
-
-    def __init__(self):
-        self.verts, self.faces, self.rows = [], [], []
-        self.near = []
-        self.count = {}
-
-    def add(self, verts, faces, look, part="cabin", uv=None, near=4.0, colors=None, normals=None, wear=None):
-        """
-        `uv` belongs to the printed picture, one pair for each corner of each face. `near` is the
-        share of room in the light picture: large for what the pilot looks at closely.
-        """
-        color, rough, kind = look
-        maker = sys._getframe(1).f_code.co_name
-        if maker == "add_mesh":
-            maker = sys._getframe(2).f_code.co_name
-        self.count[maker] = self.count.get(maker, 0) + len(faces)
-        start = len(self.verts)
-        self.verts += [tuple(v) for v in verts]
-        at = 0
-        for k, f in enumerate(faces):
-            self.faces.append([start + i for i in f])
-            for j in range(len(f)):
-                c = colors[at + j] if colors is not None else color
-                t = uv[at + j] if uv is not None else (0, 0)
-                n = normals[at + j] if normals is not None else (0, 0, 0)
-                w = wear[at + j] if wear is not None else 0
-                self.rows.append((*c, rough, P[part], kind, w, *t, *n))
-            self.near.append(near)
-            at += len(f)
-
-    def add_mesh(self, me, matrix, look, part="cabin", near=4.0, colors=None, uv=None, wear=1.0):
-        """Takes over a mesh with its smooth normals. Convex edges get marks of use."""
-        me.calc_loop_triangles()
-        flip = matrix.to_3x3().determinant() < 0
-        turn = matrix.to_3x3().inverted().transposed()
-        verts = [matrix @ v.co for v in me.vertices]
-        around = [[] for _ in me.vertices]
-        for e in me.edges:
-            a, b = e.vertices
-            around[a].append(b)
-            around[b].append(a)
-        rub = []
-        for i, v in enumerate(me.vertices):
-            n = (turn @ v.normal).normalized()
-            s = sum((verts[j] - verts[i]).normalized().dot(n) for j in around[i]) / max(1, len(around[i]))
-            rub.append(max(0.0, min(1.0, (-s - 0.06) * 3.2)) * wear)
-        faces, cols, uvs, nor, w = [], [], [], [], []
-        ns = me.corner_normals
-        for t in me.loop_triangles:
-            order = (0, 2, 1) if flip else (0, 1, 2)
-            faces.append([t.vertices[k] for k in order])
-            # Only narrow triangles are edges; a wide one would carry the mark across a whole plate.
-            a, b, c = (verts[j] for j in faces[-1])
-            widest = max((a - b).length, (b - c).length, (c - a).length)
-            narrow = (b - a).cross(c - a).length / (widest + 1e-12) < 0.003
-            for k in order:
-                loop = t.loops[k]
-                nor.append((turn @ ns[loop].vector).normalized())
-                w.append(rub[t.vertices[k]] if narrow else 0)
-                if colors:
-                    cols.append(tuple(colors.data[loop].color)[:3])
-                if uv:
-                    uvs.append(tuple(uv.uv[loop].vector))
-        self.add(verts, faces, look, part, uvs or None, near, cols or None, nor, w)
-
-
-def lathe(profile, sides=64):
-    """A ring from points (radius, height) that run from the outside in, facing up."""
-    verts, faces = [], []
-    n = len(profile)
-    for r, h in profile:
-        for k in range(sides):
-            a = 2 * math.pi * k / sides
-            verts.append((r * math.cos(a), r * math.sin(a), h))
-    for j in range(n - 1):
-        for k in range(sides):
-            a, b = j * sides + k, j * sides + (k + 1) % sides
-            faces.append((a, b, b + sides, a + sides))
-    return verts, faces
-
-
-def to_mesh(verts, faces, smooth=0.6):
-    me = bpy.data.meshes.new("m")
-    me.from_pydata([tuple(v) for v in verts], [], [tuple(f) for f in faces])
-    me.validate()
-    finish(me, smooth)
-    return me
-
-
-def finish(me, smooth):
-    """Smooth shading, except over edges sharper than the angle."""
-    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-    if smooth < math.pi:
-        me.set_sharp_from_angle(angle=smooth)
-    me.update()
-
-
-def ring(cabin, profile, frame, look, part="cabin", sides=64, wear=0.0, smooth=0.5):
-    cabin.add_mesh(to_mesh(*lathe(profile, sides), smooth), frame, look, part, wear=wear)
-
-
-def evaluated(o):
-    bpy.context.view_layer.update()
-    return bpy.data.meshes.new_from_object(o.evaluated_get(bpy.context.evaluated_depsgraph_get()))
-
-
-def plate(outlines, thick, bevel=0.0009, steps=2, back=False):
-    """A flat piece with holes and soft edges; its front lies at height 0. Its back is left out."""
-    c = bpy.data.curves.new("plate", "CURVE")
-    c.dimensions, c.fill_mode = "2D", "BOTH"
-    c.extrude, c.bevel_depth, c.bevel_resolution = thick / 2 - bevel, bevel, steps
-    c.offset = -bevel
-    for points in outlines:
-        s = c.splines.new("POLY")
-        s.points.add(len(points) - 1)
-        for p, q in zip(s.points, points):
-            p.co = (*q, 0, 1)
-        s.use_cyclic_u = True
-    o = bpy.data.objects.new("plate", c)
-    bpy.context.collection.objects.link(o)
-    me = evaluated(o)
-    bpy.data.objects.remove(o)
-    me.transform(Matrix.Translation((0, 0, -thick / 2)))
-    if not back:
-        bm = bmesh.new()
-        bm.from_mesh(me)
-        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.normal.z < -0.95], context="FACES")
-        bm.to_mesh(me)
-        bm.free()
-    finish(me, 0.7)
-    return me
-
-
-def circle(x, y, r, n=96):
-    return [(x + r * math.cos(2 * math.pi * k / n), y + r * math.sin(2 * math.pi * k / n)) for k in range(n)]
-
-
-def box(x0, y0, x1, y1, r=0.002, n=5):
-    out = []
-    for cx, cy, a in ((x1 - r, y1 - r, 0), (x0 + r, y1 - r, 1), (x0 + r, y0 + r, 2), (x1 - r, y0 + r, 3)):
-        for k in range(n + 1):
-            t = (a + k / n) * math.pi / 2
-            out.append((cx + r * math.cos(t), cy + r * math.sin(t)))
-    return out
-
-
-def cell_uv(name, u, v):
-    """`u` and `v` run from 0 to 1, v upward."""
-    x, y, w, h = CELLS[name]
-    return ((x + u * w) / SHEET, (y + (1 - v) * h) / SHEET)
-
-
-def printed(cabin, name, frame, r, part="cabin", rough=0.6, hole=0.0, sides=64):
-    """A round printed face; the picture reaches a little beyond its edge."""
-    verts, faces, uv = [], [], []
-    for q in (r, hole):
-        for k in range(sides):
-            a = 2 * math.pi * k / sides
-            verts.append(frame @ Vector((q * math.cos(a), q * math.sin(a), 0)))
-    n = frame.to_3x3() @ Vector((0, 0, 1))
-    for k in range(sides):
-        f = (k, (k + 1) % sides, sides + (k + 1) % sides, sides + k)
-        for t in ((f[0], f[1], f[2]), (f[0], f[2], f[3])):
-            faces.append(t)
-            for i in t:
-                q, a = (r if i < sides else hole), 2 * math.pi * (i % sides) / sides
-                s = q / r * 0.48
-                uv.append(cell_uv(name, 0.5 + s * math.cos(a), 0.5 + s * math.sin(a)))
-    cabin.add(verts, faces, ((1, 1, 1), rough, PRINT), part, uv, normals=[n] * len(uv))
-
-
-def label(cabin, name, frame, x, y, width, lift=0.0002):
-    """A small printed strip. Its height follows from the shape of its place in the picture."""
-    h = width * 80 / 512
-    pts = [(x - width / 2, y - h / 2), (x + width / 2, y - h / 2), (x + width / 2, y + h / 2), (x - width / 2, y + h / 2)]
-    verts = [frame @ Vector((*p, lift)) for p in pts]
-    uv = [cell_uv(name, *c) for c in ((0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1))]
-    n = frame.to_3x3() @ Vector((0, 0, 1))
-    cabin.add(verts, [(0, 1, 2), (0, 2, 3)], ((1, 1, 1), 0.6, PRINT), "cabin", uv, normals=[n] * 6)
-
-
-def screw(cabin, frame, x, y, r=0.0031, look=SCREW, seed=[0]):
-    """A countersunk screw with a cross, each turned a little differently."""
-    seed[0] += 1
-    f = frame @ Matrix.Translation((x, y, 0)) @ Matrix.Rotation(seed[0] * 2.399, 4, "Z")
-    ring(cabin, [(r, -0.0002), (r * 0.94, 0.0003), (r * 0.6, 0.0006), (r * 0.02, 0.0007)], f, look, sides=20, wear=1)
-    for a in (0, math.pi / 2):
-        w, l = r * 0.14, r * 0.62
-        me = plate([box(-l, -w, l, w, w * 0.6, 1)], 0.0002, 0.00004, 0)
-        cabin.add_mesh(me, f @ Matrix.Rotation(a, 4, "Z") @ Matrix.Translation((0, 0, 0.0009)), ((0.004, 0.004, 0.004), 0.9, PLASTIC))
-
-
-def knob(cabin, frame, x, y, r, length, look=KNOB, part="cabin", flutes=18, mark=False):
-    """A knob with grooves around it."""
-    sides = flutes * 4
-    prof = [(r * 1.12, 0), (r * 1.12, length * 0.16), (r, length * 0.22), (r * 0.97, length * 0.82), (r * 0.86, length * 0.96), (r * 0.7, length), (r * 0.02, length * 0.985)]
-    verts, faces = lathe(prof, sides)
-    for j in (2, 3):
-        for k in range(sides):
-            s = 1 - 0.09 * (k % 4 in (0, 1))
-            v = verts[j * sides + k]
-            verts[j * sides + k] = (v[0] * s, v[1] * s, v[2])
-    f = frame @ Matrix.Translation((x, y, 0))
-    cabin.add_mesh(to_mesh(verts, faces, 0.55), f, look, part, wear=0.7)
-    if mark:
-        me = plate([box(-r * 0.05, r * 0.2, r * 0.05, r * 0.8, r * 0.02, 1)], 0.0003, 0.00005, 0)
-        cabin.add_mesh(me, f @ Matrix.Translation((0, 0, length + 0.0003)), WHITE, part)
-
-
-def hand(cabin, part, frame, points, look, lift, thick=0.0005):
-    """A flat needle, drawn pointing up."""
-    me = plate([points], thick, 0.00012, 1)
-    cabin.add_mesh(me, frame @ Matrix.Translation((0, 0, lift)), look, part)
-
-
-def needle(cabin, part, frame, r, lift, width=0.0013, tail=0.22):
-    pts = [(-width * 1.1, -r * tail), (width * 1.1, -r * tail), (width, r * 0.55), (width * 0.12, r * 0.86), (-width * 0.12, r * 0.86), (-width, r * 0.55)]
-    hand(cabin, part, frame, pts, WHITE, lift)
-    ring(cabin, [(r * 0.13, 0), (r * 0.12, 0.0011), (r * 0.02, 0.0013)], frame @ Matrix.Translation((0, 0, lift)), BEZEL, part, 28)
-
+from cabin_tools import (  # noqa: E402
+    BEZEL,
+    BLACK_PAINT,
+    CARPET,
+    CELLS,
+    CLOTH,
+    Cabin,
+    FACE,
+    GAUGE,
+    GAUGES,
+    GRAY_PAINT,
+    GRIP,
+    KNOB,
+    LAMP,
+    LOWER,
+    METAL,
+    ORANGE,
+    P,
+    PARTS,
+    PLASTIC,
+    PLATE_RIGHT,
+    LABELS,
+    PRINT,
+    RED,
+    SHEET,
+    SHELF,
+    SHIELD,
+    STEEL,
+    UPPER,
+    VINYL,
+    WHITE,
+    WINDOWS,
+    box,
+    cell_uv,
+    circle,
+    evaluated,
+    finish,
+    hand,
+    knob,
+    label,
+    lathe,
+    needle,
+    on_panel,
+    plate,
+    printed,
+    ring,
+    screw,
+    to_mesh,
+)
+from cockpit_right import RADIOS, right_side  # noqa: E402
 
 # A small aircraft as instruments show it: seen from behind and from above.
 def plane_behind(s):
@@ -355,13 +111,20 @@ def instruments(cabin, pivots):
         needle(cabin, part, dial(name), GAUGES[name][3], 0.0022)
         pivot(part, name)
 
-    f = dial("altitude")
     r = FACE
-    hand(cabin, "altitude10000", f, [(-0.0003, 0), (0.0003, 0), (0.0003, r * 0.72), (r * 0.09, r * 0.92), (-r * 0.09, r * 0.92), (-0.0003, r * 0.72)], WHITE, 0.0013)
-    hand(cabin, "altitude1000", f, [(-r * 0.045, -r * 0.16), (r * 0.045, -r * 0.16), (r * 0.045, 0), (r * 0.1, r * 0.36), (0, r * 0.56), (-r * 0.1, r * 0.36), (-r * 0.045, 0)], WHITE, 0.0024)
-    needle(cabin, "altitude100", f, r, 0.0035, 0.0014, 0.2)
-    for part in ("altitude100", "altitude1000", "altitude10000"):
-        pivot(part, "altitude")
+    for gauge, name in (("altitude", "altitude"), ("altitude2", "altitudeB")):
+        f = dial(gauge, "altitude")
+        hand(cabin, f"{name}10000", f, [(-0.0003, 0), (0.0003, 0), (0.0003, r * 0.72), (r * 0.09, r * 0.92), (-r * 0.09, r * 0.92), (-0.0003, r * 0.72)], WHITE, 0.0013)
+        hand(cabin, f"{name}1000", f, [(-r * 0.045, -r * 0.16), (r * 0.045, -r * 0.16), (r * 0.045, 0), (r * 0.1, r * 0.36), (0, r * 0.56), (-r * 0.1, r * 0.36), (-r * 0.045, 0)], WHITE, 0.0024)
+        needle(cabin, f"{name}100", f, r, 0.0035, 0.0014, 0.2)
+        for feet in ("100", "1000", "10000"):
+            pivot(name + feet, gauge)
+
+    # The bearing indicator has no station: its needle is parked to the right.
+    f = dial("bearing", "heading")
+    arrow = [(-0.0008, -r * 0.62), (0.0008, -r * 0.62), (0.0008, r * 0.4), (0.0034, r * 0.4), (0, r * 0.66), (-0.0034, r * 0.4), (-0.0008, r * 0.4)]
+    hand(cabin, "cabin", f @ Matrix.Rotation(-math.pi / 2, 4, "Z"), arrow, ((0.62, 0.42, 0.03), 0.5, PLASTIC), 0.002)
+    ring(cabin, [(0.0042, 0), (0.004, 0.0032), (0.0001, 0.0034)], f, BEZEL, sides=28)
 
     f = dial("clock")
     r = 0.0262
@@ -444,7 +207,7 @@ def instruments(cabin, pivots):
         for a in (0, math.pi / 2):
             me = plate([box(-0.0004, -FACE * 0.5, 0.0004, FACE * 0.5, 0.0002, 1)], 0.0004, 0.0001, 0)
             cabin.add_mesh(me, f @ Matrix.Rotation(a, 4, "Z") @ Matrix.Translation((0, 0, 0.0018)), WHITE)
-    for name in ("altitude", "heading", "course1", "course2", "clock"):
+    for name in ("altitude", "heading", "course1", "course2", "clock", "altitude2", "bearing"):
         x, y, z0, face = GAUGES[name]
         d = 0.033 if face == FACE else 0.0262
         knob(cabin, on_panel(z0), x - d, y - d, 0.0062, 0.011)
@@ -458,7 +221,7 @@ def flight_panel(cabin):
         (-0.375, 0.2020), (-0.41, 0.1985), (-0.442, 0.1885), (-0.466, 0.1725), (-0.485, 0.1500), (-0.5, 0.1205),
         (-0.512, 0.0955), (-0.522, 0.0755), (-0.532, 0.0575), (-0.5385, 0.022), (-0.544, -0.0385), (PLATE_RIGHT, -0.0385),
     ]  # fmt: skip
-    holes = [circle(x, y, GAUGE if face == FACE else 0.0312) for x, y, z0, face in GAUGES.values() if z0 == UPPER]
+    holes = [circle(x, y, GAUGE if face == FACE else 0.0312) for x, y, z0, face in GAUGES.values() if z0 == UPPER and x < 0]
     cabin.add_mesh(plate([edge, *holes], 0.0032, 0.0007), up, BLACK_PAINT, wear=0.8)
     for x, y in ((-0.056, 0.192), (-0.056, 0.065), (-0.056, -0.028), (-0.245, 0.192), (-0.245, 0.065), (-0.43, 0.172), (-0.245, -0.03), (-0.44, -0.03), (-0.531, -0.028), (-0.505, 0.078)):
         screw(cabin, up, x, y, 0.0036)
@@ -554,7 +317,7 @@ def ignition(cabin, f, x, y):
         cabin.add_mesh(me, stand, STEEL, wear=0.6)
 
 
-def smoothed(place, uv, color, levels, crease=0.75, hard=math.radians(38)):
+def smoothed(place, uv, color, levels, crease=0.75, hard=math.radians(38), keep=1):
     """
     A coarse piece of the source, made round: triangles become quads where they can, then the
     surface is divided. Edges with a clear bend stay edges, with a small radius.
@@ -575,6 +338,22 @@ def smoothed(place, uv, color, levels, crease=0.75, hard=math.radians(38)):
         for k, loop in enumerate(face.loops):
             loop[lay_uv].uv = uv[t, k]
             loop[lay_c] = (*color[t, k], 1)
+    bm.normal_update()
+    # Here and there a single triangle is missing.
+    filled = bmesh.ops.holes_fill(bm, edges=bm.edges, sides=3)["faces"]
+    for f in filled:
+        for loop in f.loops:
+            near = [k for k in loop.vert.link_loops if k.face not in filled]
+            if near:
+                loop[lay_c], loop[lay_uv].uv = near[0][lay_c], near[0][lay_uv].uv
+    if filled:
+        print("FILLED", len(filled), np.array([f.calc_center_median() for f in filled]).round(2).tolist()[:4])
+    # A few faces of the source look the wrong way: they follow their neighbors.
+    for _ in range(3):
+        odd = [f for f in bm.faces if (s := [e for e in f.edges if len(e.link_faces) == 2]) and sum(not e.is_contiguous for e in s) * 2 > len(s)]
+        if not odd:
+            break
+        bmesh.ops.reverse_faces(bm, faces=odd)
     bmesh.ops.join_triangles(bm, faces=bm.faces, angle_face_threshold=0.35, angle_shape_threshold=1.2)
     creases = bm.edges.layers.float.new("crease_edge")
     for e in bm.edges:
@@ -584,61 +363,43 @@ def smoothed(place, uv, color, levels, crease=0.75, hard=math.radians(38)):
     me = bpy.data.meshes.new("s")
     bm.to_mesh(me)
     bm.free()
-    if levels:
+    if levels or keep < 1:
         o = bpy.data.objects.new("s", me)
         bpy.context.collection.objects.link(o)
-        m = o.modifiers.new("d", "SUBSURF")
-        m.levels, m.boundary_smooth = levels, "PRESERVE_CORNERS"
+        if keep < 1:
+            o.modifiers.new("k", "DECIMATE").ratio = keep
+        if levels:
+            m = o.modifiers.new("d", "SUBSURF")
+            m.levels, m.boundary_smooth = levels, "PRESERVE_CORNERS"
         me = evaluated(o)
         bpy.data.objects.remove(o)
     finish(me, math.radians(50))
     return me
 
 
-def gathered(place, which):
-    """Loose single triangles go back to the wall or to the shield that they are a patch of."""
-    mid = place.mean(1)
-    size = np.bincount(which)
-    largest = np.argsort(-size)[:2]
-    wall, shield = sorted(largest, key=lambda k: -np.ptp(place[which == k][..., 2]))
-    loose = size[which] < 4
-    front = (mid[:, 2] > 1.89) & (mid[:, 2] < 1.95)
-    out = np.where(loose & (mid[:, 2] >= 1.95) & (np.abs(mid[:, 0]) > 0.42), wall, which)
-    return np.where(loose & ~front & (mid[:, 2] < 1.95), shield, out)
-
-
 def source_cabin(cabin, groups, source, maps, pivots):
     """Takes over the cabin of the model, without what is built new."""
     count = {}
     for name in base.CABIN:
-        place, _, uv = base.corners(groups[name])
+        # Points of the source that belong together lie up to a quarter of a millimeter apart.
+        place, _, uv = base.corners(groups[name], weld=2.5e-4 if name == "Int_Cloison" else 1e-4)
         color = base.picture(os.path.join(source, f"{name}.png"))
         metal = base.sample(maps[name]["roughness"], uv)
         uv = uv - np.floor(uv.mean(1, keepdims=True))
         inner = uv * 0.8 + uv.mean(1, keepdims=True) * 0.2
         tint = base.linear(base.sample(color, inner))
-        which = gathered(place, base.pieces(place)) if name == "Int_Cloison" else base.pieces(place)
+        which = base.pieces(place)
         for k in np.unique(which):
             own = which == k
             p, c, t = place[own], tint[own], uv[own]
             a = p.reshape(-1, 3)
             lo, hi = a.min(0), a.max(0)
             (x, y, z), size = (lo + hi) / 2, hi - lo
-            if name == "Int_Cloison" and 1.90 < z < 1.95 and y > -0.245 and x < PLATE_RIGHT and max(size) < 0.12:
+            if name == "Int_Cloison" and 1.90 < z < 1.97 and y > -0.66 and max(size) < 0.12 and x > -0.56 and x < 0.545:
                 continue  # Knobs, switches and stray bits of the old panel.
-            if name == "Int_Cloison" and own.sum() < 4 and 1.89 < z < 1.95:
-                # Loose triangles of the dials and the panel on the right.
-                me = smoothed(p, t, c, 0)
-                cabin.add_mesh(me, Matrix(), ((1, 1, 1), 0.55, PICTURE), uv=me.uv_layers["u"], near=0.8)
-                continue
+            if abs(x) < 0.06 and 0.36 < y < 0.465 and 2.12 < z < 2.3 and max(size) < 0.12:
+                continue  # The compass is built new.
             if name == "Int_Cloison" and size[0] > 1.0 and size[2] < 0.6:
-                keep = ~(
-                    (p[:, :, 0].max(1) < PLATE_RIGHT + 0.012)
-                    & (p[:, :, 2].min(1) > 1.905)
-                    & (p[:, :, 2].max(1) < 1.94)
-                )
-                # What reaches across the joint is cut there.
-                p, c, t = clip(p[keep], c[keep], t[keep])
                 panel_and_shield(cabin, p, c, t)
                 continue
             part, near = "cabin", z < 2.62 and x < 0.05
@@ -653,9 +414,12 @@ def source_cabin(cabin, groups, source, maps, pivots):
                     part = "yokeLeft" if x < 0 else "yokeRight"
                     levels, look = 2 if x < 0 else 1, GRIP
                     c = np.broadcast_to(np.array(GRIP[0]), c.shape)
-                elif 1.6 < z < 1.95 and size[0] > 0.3:
+                elif 1.55 < z < 1.95 and y > -0.1 and own.sum() < 8:
+                    continue  # Loose doubles that lie on the shield.
+                elif 1.55 < z < 1.95 and y > -0.1 and size[0] > 0.3:
                     # The shield goes on over the right side.
                     c, look = np.broadcast_to(np.array(SHIELD[0]), c.shape), SHIELD
+                    windshield_strip(cabin, p, 1.95)
                 elif size[0] > 1.0:
                     walls(cabin, p, c, t)
                     continue
@@ -663,8 +427,9 @@ def source_cabin(cabin, groups, source, maps, pivots):
                 look = seat_look(x, y, z, size, mean, shiny)
                 if look[2] == CARPET:
                     c = np.broadcast_to(np.array(look[0]), c.shape)
-            me = smoothed(p, t, c, levels)
-            cabin.add_mesh(me, Matrix(), look, part, 1.6 if near else 0.45, me.color_attributes["c"], wear=0.5 if look[2] != VINYL else 0)
+            # The rear seats are hardly ever seen.
+            me = smoothed(p, t, c, levels, keep=0.4 if z > 3 and own.sum() > 200 else 1)
+            cabin.add_mesh(me, Matrix(), look, part, 1.6 if near or look is SHIELD else 0.45, me.color_attributes["c"], wear=0.5 if look[2] != VINYL else 0)
             count[part] = count.get(part, 0) + 1
     for side, x in (("yokeLeft", -0.305), ("yokeRight", 0.2576)):
         f = on_panel(LOWER) @ Matrix.Translation((x, -0.0905, -0.25))
@@ -675,55 +440,36 @@ def source_cabin(cabin, groups, source, maps, pivots):
         pivots[side] = {"at": list(f.translation), "axis": list((f.to_3x3() @ Vector((0, 0, 1))).normalized())}
 
 
-def clip(p, c, t):
-    """Cuts triangles of the old panel at the joint; only the right side stays."""
-    keep = []
-    out = []
-    for i in range(len(p)):
-        flat = p[i, :, 2].min() > 1.905 and p[i, :, 2].max() < 1.94
-        if not flat or p[i, :, 0].min() >= PLATE_RIGHT:
-            keep.append(i)
-            continue
-        poly = [(p[i, k], c[i, k], t[i, k]) for k in range(3)]
-        cut = []
-        for a, b in zip(poly, poly[1:] + poly[:1]):
-            da, db = a[0][0] - PLATE_RIGHT, b[0][0] - PLATE_RIGHT
-            if da >= 0:
-                cut.append(a)
-            if da * db < 0:
-                s = da / (da - db)
-                cut.append(tuple(u + (v - u) * s for u, v in zip(a, b)))
-        for k in range(1, len(cut) - 1):
-            out.append((cut[0], cut[k], cut[k + 1]))
-    if not out:
-        return p[keep], c[keep], t[keep]
-    more = [np.array([[v[j] for v in tri] for tri in out]) for j in range(3)]
-    return tuple(np.concatenate([a[keep], b]) for a, b in zip((p, c, t), more))
+def windshield_strip(cabin, p, limit):
+    """Rubber along the front edge of the shield, where it meets the windshield."""
+    ahead = p.reshape(-1, 3)
+    ahead = ahead[(ahead[:, 2] < limit) & (ahead[:, 1] > 0.0)]
+    grid = np.round(ahead[:, 0] / 0.05)
+    line = []
+    for g in np.unique(grid):
+        own = ahead[grid == g]
+        own = own[own[:, 2] < own[:, 2].min() + 0.03]
+        line.append(own[own[:, 1].argmax()])
+    cord(cabin, [(x, y + 0.002, z) for x, y, z in line], 0.0075, ((0.012, 0.012, 0.012), 0.8, PLASTIC))
 
 
 def panel_and_shield(cabin, p, c, t):
-    """The shield over the instruments, and the right side of the panel with its old picture."""
+    """The shield over the instruments and the post under the radios."""
     fn = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
     size = np.linalg.norm(fn, axis=1)
     p, c, t, fn = p[size > 1e-9], c[size > 1e-9], t[size > 1e-9], (fn / (size[:, None] + 1e-15))[size > 1e-9]
     mid = p.mean(1)
-    front = (p[:, :, 2].min(1) > 1.90) & (p[:, :, 2].max(1) < 1.95) & (mid[:, 1] < 0.2055) & (mid[:, 0] > PLATE_RIGHT - 0.001)
-    me = smoothed(p[front], t[front], c[front], 0)
-    cabin.add_mesh(me, Matrix(), ((1, 1, 1), 0.55, PICTURE), uv=me.uv_layers["u"], near=0.8, wear=0.3)
+    # Everything that faces the pilot is built new.
+    front = (p[:, :, 2].min(1) > 1.90) & (p[:, :, 2].max(1) < 1.95) & (mid[:, 1] < 0.2055)
     rest = ~front
     post = rest & (mid[:, 1] < -0.24) & (np.abs(mid[:, 0] - 0.05) < 0.1)
-    if post.any():
-        me = smoothed(p[post], t[post], c[post], 0)
-        cabin.add_mesh(me, Matrix(), ((1, 1, 1), 0.55, PICTURE), uv=me.uv_layers["u"], near=0.8, wear=0.3)
+    me = smoothed(p[post], t[post], np.broadcast_to(np.array(BLACK_PAINT[0]), c[post].shape), 0)
+    cabin.add_mesh(me, Matrix(), BLACK_PAINT, near=1.4, wear=0.3)
     # A small flap beside the old panel; the new one reaches further.
     rest &= ~post & ~((mid[:, 0] < -0.5) & (mid[:, 2] < 1.96) & (mid[:, 1] < 0.05))
     dark = np.broadcast_to(np.array(SHIELD[0]), c[rest].shape)
     # A rubber strip covers the edge at the windshield.
-    ahead = p[rest].reshape(-1, 3)
-    ahead = ahead[(ahead[:, 2] < 1.80) & (ahead[:, 1] > 0.0)]
-    grid = np.round(ahead[:, 0] / 0.05)
-    line = [ahead[grid == g][ahead[grid == g][:, 2].argmin()] for g in np.unique(grid)]
-    cord(cabin, [(x, y + 0.002, z) for x, y, z in line], 0.0075, ((0.012, 0.012, 0.012), 0.8, PLASTIC))
+    windshield_strip(cabin, p[rest], 1.80)
     me = smoothed(p[rest], t[rest], dark, 1, 0.6)
     cabin.add_mesh(me, Matrix(), SHIELD, near=1.4, wear=0)
 
@@ -868,13 +614,16 @@ def build(source, groups, maps):
     cabin, pivots = Cabin(), {}
     flight_panel(cabin)
     frames = instruments(cabin, pivots)
+    cabin.density = 2.6
+    right_side(cabin, pivots)
+    cabin.density = 4.0
     source_cabin(cabin, groups, source, maps, pivots)
     stitches(cabin)
     frames_of_windows(cabin, groups)
     return cabin, pivots, frames
 
 
-def glass_panes(groups, frames):
+def glass_panes(groups, frames, lenses):
     """The windows from inside, and the round glass of each instrument."""
     place, normal, kind = [], [], []
     for name in ("Glass_02", "Glass_04", "Glass_06", "Glass_08"):
@@ -882,8 +631,8 @@ def glass_panes(groups, frames):
         place.append(p)
         normal.append(n)
         kind.append(np.zeros(len(p)))
-    for name, f in frames.items():
-        r, n = GAUGES[name][3] + 0.0012, 48
+    for f, r in [(f, GAUGES[name][3] + 0.0012) for name, f in frames.items()] + lenses:
+        n = 48
         ring_ = [f @ Vector((r * math.cos(2 * math.pi * k / n), r * math.sin(2 * math.pi * k / n), -0.0032)) for k in range(n)]
         mid = f @ Vector((0, 0, -0.0026))
         tris = np.array([[mid, ring_[k], ring_[(k + 1) % n]] for k in range(n)])
@@ -928,7 +677,7 @@ def scene_mesh(cabin, rows, groups):
     me.normals_split_custom_set(turn(rows[:, 9:12]).tolist())
     c = me.color_attributes.new("tint", "FLOAT_COLOR", "CORNER")
     tint = np.ones((len(rows), 4), np.float32)
-    tint[:, :3] = np.where(np.isin(rows[:, 5], (PRINT, PICTURE))[:, None], 0.04, rows[:, :3])
+    tint[:, :3] = np.where(np.isin(rows[:, 5], (PRINT, LAMP))[:, None], 0.04, rows[:, :3])
     c.data.foreach_set("color", tint.ravel())
     cabin_ = bpy.data.objects.new("cabin", me)
     bpy.context.collection.objects.link(cabin_)
@@ -960,7 +709,9 @@ def unwrap(o, near):
     o.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
+    clock = time.time()
     bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0, rotate_method="AXIS_ALIGNED")
+    print("PROJECTED", round(time.time() - clock, 1), "s")
     bpy.ops.uv.average_islands_scale()
     bpy.ops.object.mode_set(mode="OBJECT")
     uv = np.empty(len(me.loops) * 2, np.float32)
@@ -969,6 +720,7 @@ def unwrap(o, near):
     layer.uv.foreach_set("vector", (uv.reshape(-1, 6) * near[:, None]).ravel())
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.uv.select_all(action="SELECT")
+    print("SCALED", round(time.time() - clock, 1), "s")
     bpy.ops.uv.pack_islands(rotate=False, scale=True, margin_method="FRACTION", margin=0.0012, shape_method="AABB")
     bpy.ops.object.mode_set(mode="OBJECT")
     layer = me.uv_layers["light"]
@@ -1077,7 +829,7 @@ def main():
     print("BUILT", len(cabin.faces), "kinds", kinds.tolist(), cabin.count, round(time.time() - start, 1), "s")
     if draft:
         return cabin
-    panes = glass_panes(groups, frames)
+    panes = glass_panes(groups, frames, cabin.lenses)
     o, mat = scene_mesh(cabin, rows, groups)
     light = unwrap(o, np.array(cabin.near))
     print("UNWRAPPED", round(time.time() - start, 1), "s")
@@ -1085,23 +837,28 @@ def main():
     os.makedirs(out, exist_ok=True)
     bake(o, mat, out, 1024 if quick else 2048, 24 if quick else 1500)
 
+    # The compass card turns, its light must not: all of it gets that of the side in the window.
+    card = np.flatnonzero(rows[:, 4] == P["compass"])
+    front = card[rows[card, 11].argmax()] // 3 * 3
+    light[card] = light[front : front + 3].mean(0)
+
     place = np.array(cabin.verts)[np.array(cabin.faces)]
     tint = np.concatenate([np.sqrt(rows[:, :3].clip(0, 1)), rows[:, 3:4]], 1)
     info = np.stack([rows[:, 4], rows[:, 5], rows[:, 6] * 255, rows[:, 6] * 0], 1)
     flip = lambda uv: np.stack([uv[:, 0], 1 - uv[:, 1]], 1)
-    printed_ = np.where((rows[:, 5] == PICTURE)[:, None], flip(rows[:, 7:9]), rows[:, 7:9])
-    skin = base.pack(columns(place, rows[:, 9:12], flip(light), printed_, tint, info))
+    skin = base.pack(columns(place, rows[:, 9:12], flip(light), rows[:, 7:9], tint, info))
     extras = {
         "credit": '"Cessna 177 Cardinal" by Escou, CC BY 4.0, modified',
         "parts": PARTS,
         "pivots": {k: {a: [round(float(x), 5) for x in b] for a, b in v.items()} for k, v in pivots.items()},
         "cells": CELLS,
+        "sheet": SHEET,
+        "labels": LABELS,
+        "radios": RADIOS,
     }
     names = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "_TINT", "_INFO")
     file = os.path.join(out, "cockpit.glb")
     base.glb(file, {"cabin": skin, "glass": panes}, extras, names)
-    im = bpy.data.images.load(os.path.join(source, "Int_Cloison.png"))
-    save(im, os.path.join(out, "panel.webp"), 82)
     print("CABIN", len(skin[1]) // 3, len(skin[0][0]), "GLASS", len(panes[1]) // 3, "BYTES", os.path.getsize(file), round(time.time() - start, 1), "s")
     return cabin
 

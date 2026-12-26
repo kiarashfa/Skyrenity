@@ -7,7 +7,7 @@ const MARK = 'N77SKY';
 const pacific: PaintScheme = {
   id: 'pacific',
   name: 'Pacific',
-  colors: { base: '#eef0ef', second: '#12305c', third: '#5fa8cf' },
+  colors: { base: '#dfe2e1', second: '#12305c', third: '#5fa8cf' },
   side: [
     {
       ink: 'second',

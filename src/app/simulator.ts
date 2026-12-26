@@ -1,19 +1,22 @@
-import { ChaseCamera, cockpitCamera } from '../camera/shots.ts';
+import { ChaseCamera, cockpitCamera, pictureAngle } from '../camera/shots.ts';
 import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
+import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
 import { packAddress } from '../platform/packs.ts';
 import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
 import { loadExterior } from '../render/aircraft/load.ts';
+import { loadCockpit } from '../render/cockpit/load.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
-import { FOV, WorldView } from '../render/view.ts';
+import { WorldView } from '../render/view.ts';
 import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
 import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/help.ts';
 import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
+import { Instruments } from '../sim/systems/instruments.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import { loadAirports } from '../world/airports.ts';
@@ -108,7 +111,9 @@ export class Simulator {
   private model!: FlightModel;
   private world!: LiveWorld;
   private readonly chase = new ChaseCamera();
+  private readonly zoom = { inside: 1, outside: 1 };
   private readonly keeper = new PoseKeeper();
+  private readonly instruments = new Instruments();
   private readonly assist = new Assist();
   private readonly wish = noWishes();
   private now: Moment;
@@ -191,13 +196,17 @@ export class Simulator {
     if (!reply.ok) throw new Error('The map data could not be loaded.');
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
-    const [airports, exterior] = await Promise.all([
+    const models = `${packAddress('assets-core')}${AIRCRAFT.id}/`;
+    const [airports, exterior, cabin] = await Promise.all([
       loadAirports(address, index.airports),
-      loadExterior(`${packAddress('assets-core')}${AIRCRAFT.id}/`),
+      loadExterior(models),
+      loadCockpit(models),
     ]);
     const craft = {
       model: exterior,
       lines: CARDINAL_LINES,
+      cabin,
+      faces: CARDINAL_PANEL,
       center: weigh(AIRCRAFT, LOAD).cg,
     };
     this.view = new WorldView(this.canvas, { index, address }, airports, craft, {
@@ -280,6 +289,8 @@ export class Simulator {
       this.cut = true;
       for (let k = 0; k < 3; k++) this.view.draw(this.shot(0, 1));
     }
+    // Otherwise the first seconds of the flight would stand still behind this work.
+    await this.view.caughtUp();
   }
 
   private static readonly KEYS: Record<string, PadAction | 'mouse' | 'save' | 'help'> = {
@@ -370,7 +381,7 @@ export class Simulator {
   /** Moves the aim with the mouse, as far as the picture reaches. */
   private moveAim(x: number, y: number): void {
     const { heading, pitch, bank } = this.model.euler;
-    const perPixel = (FOV * DEG) / Math.max(1, this.canvas.clientHeight);
+    const perPixel = this.angle / Math.max(1, this.canvas.clientHeight);
     // In the cockpit the picture leans with the aircraft, outside it hardly does.
     const lean = this.inside ? bank : bank * 0.12;
     const [c, s] = [Math.cos(lean), Math.sin(lean)];
@@ -412,6 +423,7 @@ export class Simulator {
     }
     this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
     this.pointer.look.x = this.pointer.look.y = 0;
+    this.instruments.update(model, 0);
     this.handLevers();
     if (!flying) wish.propeller = wish.cowlFlaps = 1;
     this.aimAhead();
@@ -484,6 +496,21 @@ export class Simulator {
     this.view.shared.uExposure.value = 0.3 + 2.2 * (1 - day) ** 3;
   }
 
+  /** Height of the picture as an angle, rad. */
+  private get angle(): number {
+    const { clientWidth, clientHeight } = this.canvas;
+    const zoom = this.inside ? this.zoom.inside : this.zoom.outside;
+    return pictureAngle(this.inside, clientWidth / Math.max(1, clientHeight) || 1.6, zoom);
+  }
+
+  /** Brings things closer or takes them back; each view keeps its own setting. */
+  private moveZoom(dt: number): void {
+    const view = this.inside ? 'inside' : 'outside';
+    const least = this.inside ? 0.85 : 0.6;
+    const next = this.zoom[view] * Math.exp(this.keys.value.zoom * dt * 1.1);
+    this.zoom[view] = Math.max(least, Math.min(4, next));
+  }
+
   private shot(dt: number, blend: number) {
     const [a, b] = [this.before, this.now];
     const mix = (x: number, y: number) => x + (y - x) * blend;
@@ -501,9 +528,8 @@ export class Simulator {
     const { eye } = AIRCRAFT;
     const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
     const { cut } = this;
-    // Measured flights keep the eye on the stated path.
     const pose = this.inside
-      ? cockpitCamera(at, attitude, this.fixed ? { x: 0, y: 0, z: 0 } : seat, look)
+      ? cockpitCamera(at, attitude, seat, look)
       : this.chase.pose(
           at,
           quatToAttitude(attitude),
@@ -516,6 +542,7 @@ export class Simulator {
       ...pose,
       aircraft: { at, attitude, over: at.height - this.world.groundHeight(at) },
       inside: this.inside,
+      angle: this.angle,
       dt,
       cut,
     };
@@ -537,6 +564,7 @@ export class Simulator {
       this.now = this.before = moment(this.bench.scene.at(Math.min(t, this.switches.seconds)));
     } else {
       this.keys.update(dt);
+      this.moveZoom(dt);
       this.pads.update(dt);
       this.devices.update(dt);
       if (!this.paused && !this.fixed && !this.over) this.fly(dt);
@@ -545,6 +573,7 @@ export class Simulator {
     const still = this.paused || this.over !== null;
     this.world.beforeTiles(this.now.at);
     this.keeper.update(this.model, this.view.aircraft.pose, still ? 0 : dt);
+    this.showInstruments(dt, still);
     this.view.draw(this.shot(still ? 0 : dt, blend));
     this.world.afterTiles(this.now.at, dt);
     this.showAim();
@@ -558,6 +587,20 @@ export class Simulator {
       this.publish();
     }
   };
+
+  /** Hands the readings and the controls to the cockpit. */
+  private showInstruments(dt: number, still: boolean): void {
+    if (!still) this.instruments.update(this.model, dt);
+    const { controls } = this.model;
+    const pose = this.view.cockpit.pose;
+    Object.assign(pose, this.instruments.readings);
+    pose.yoke.roll = limit(controls.roll, 1);
+    pose.yoke.pitch = limit(controls.pitch, 1);
+    // One zone for every 15 degrees; the clock runs while the aircraft flies.
+    const zone = Math.round(this.now.at.lon / DEG / 15);
+    const day = (this.timeUtc / 1000 + this.model.time) / 3600 + zone;
+    pose.hour = ((day % 24) + 24) % 24;
+  }
 
   private showAim(): void {
     if (!this.pointer.flying || this.over) return this.on.aim(null, false);

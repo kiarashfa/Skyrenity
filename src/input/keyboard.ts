@@ -1,7 +1,16 @@
 /** Keys that fly the aircraft, smoothed so that they build up and release. */
 export class Keyboard {
-  /** Sticks from -1 to 1. `power`, `trim` and `propeller` are wishes for more or less. */
-  readonly value = { pitch: 0, roll: 0, yaw: 0, power: 0, brake: 0, trim: 0, propeller: 0 };
+  /** Sticks from -1 to 1. `power`, `trim`, `propeller` and `zoom` are wishes for more or less. */
+  readonly value = {
+    pitch: 0,
+    roll: 0,
+    yaw: 0,
+    power: 0,
+    brake: 0,
+    trim: 0,
+    propeller: 0,
+    zoom: 0,
+  };
   private readonly down = new Set<string>();
   private readonly off = new AbortController();
 
@@ -36,6 +45,8 @@ export class Keyboard {
     v.power = held('KeyW') - held('KeyS');
     v.trim = held('KeyT') - held('KeyG');
     v.propeller = held('KeyE') - held('KeyQ');
+    const closer = held('Equal') + held('NumpadAdd');
+    v.zoom = Math.sign(closer - held('Minus') - held('NumpadSubtract'));
   }
 
   dispose(): void {

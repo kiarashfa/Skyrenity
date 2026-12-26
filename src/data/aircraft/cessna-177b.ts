@@ -213,7 +213,7 @@ export const cessna177b: AircraftData = {
       brake: 'right',
     },
   ],
-  eye: at(92, -10, 20),
+  eye: at(102, -10.2, 15.75),
   strikePoints: [
     { name: 'propeller', at: { x: -21 * INCH, y: 0, z: 0.965 } },
     { name: 'nose', at: { x: -30 * INCH, y: 0, z: 0.55 } },

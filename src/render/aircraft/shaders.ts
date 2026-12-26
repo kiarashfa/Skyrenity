@@ -2,7 +2,7 @@ import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_PAINT } from './paint.ts';
 
 /** Number of parts that can move on their own. */
-export const PARTS = 16;
+export const PARTS = 17;
 
 /** Kinds of surface, as the model files number them. */
 const KINDS = /* glsl */ `
@@ -40,7 +40,7 @@ in vec4 aTint;
 in vec4 aInfo;
 uniform mat4 uPart[${PARTS}];
 uniform mat4 uSunView;
-uniform int uWingsOnly;
+uniform int uInside;
 ${GLSL_CLOUD_SHADOW}
 /** Sunlight left after the clouds; the same all over so small a thing. */
 flat out float vCloud;
@@ -53,8 +53,8 @@ out vec2 vUv;
 flat out ivec4 vInfo;
 void main() {
   vInfo = ivec4(aInfo + 0.5);
-  // From the seat only the wings are drawn; the cabin has its own model.
-  if (uWingsOnly == 1 && vInfo.w != 1) {
+  // From the seat the cabin has a model of its own, with the frames of its windows.
+  if (uInside == 1 && (vInfo.w == 3 || vInfo.x == ${PARTS - 1})) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }

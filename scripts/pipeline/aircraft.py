@@ -36,7 +36,7 @@ PANES = ("Glass_01", "Glass_04", "Glass_06", "Glass_07", "Glass_09")
 PARTS = [
     "airframe", "flapLeft", "flapRight", "aileronLeft", "aileronRight", "tailplane", "tab",
     "rudder", "spinner", "blades", "noseStrut", "noseWheel", "gearLeft", "wheelLeft",
-    "gearRight", "wheelRight",
+    "gearRight", "wheelRight", "cabinSkin",
 ]  # fmt: skip
 P = {name: k for k, name in enumerate(PARTS)}
 # What a surface is: how it is colored and lit.
@@ -328,7 +328,17 @@ def pack(columns):
 FLOAT, BYTE, UBYTE, USHORT, UINT = 5126, 5120, 5121, 5123, 5125
 
 
-def glb(path, meshes, extras):
+LAYOUT = {
+    "POSITION": ("VEC3", FLOAT, False, 0),
+    "NORMAL": ("VEC3", BYTE, True, 4),
+    "TEXCOORD_0": ("VEC2", USHORT, True, 0),
+    "TEXCOORD_1": ("VEC2", USHORT, True, 0),
+    "_TINT": ("VEC4", UBYTE, True, 0),
+    "_INFO": ("VEC4", UBYTE, False, 0),
+}
+
+
+def glb(path, meshes, extras, names=("POSITION", "NORMAL", "TEXCOORD_0", "_TINT", "_INFO")):
     blob = b""
     views, accessors, prims, nodes = [], [], [], []
 
@@ -349,21 +359,13 @@ def glb(path, meshes, extras):
         return len(accessors) - 1
 
     for name, (cols, index) in meshes.items():
-        place, normal, uv, tint, info = cols
-        n = len(place)
-        prims.append({
-            "name": name,
-            "primitives": [{
-                "attributes": {
-                    "POSITION": add(place, "VEC3", n, FLOAT, bounds=place),
-                    "NORMAL": add(normal, "VEC3", n, BYTE, True, stride=4),
-                    "TEXCOORD_0": add(uv, "VEC2", n, USHORT, True),
-                    "_TINT": add(tint, "VEC4", n, UBYTE, True),
-                    "_INFO": add(info, "VEC4", n, UBYTE),
-                },
-                "indices": add(index, "SCALAR", len(index), UINT, target=34963),
-            }],
-        })  # fmt: skip
+        attributes = {}
+        for key, column in zip(names, cols):
+            kind, component, normalized, stride = LAYOUT[key]
+            bounds = column if key == "POSITION" else None
+            attributes[key] = add(column, kind, len(column), component, normalized, stride=stride, bounds=bounds)
+        indices = add(index, "SCALAR", len(index), UINT, target=34963)
+        prims.append({"name": name, "primitives": [{"attributes": attributes, "indices": indices}]})
         nodes.append({"name": name, "mesh": len(prims) - 1})
     head = {
         "asset": {"version": "2.0", "copyright": extras.pop("credit")},
@@ -471,6 +473,12 @@ def main():
     metal[painted] = 0
     metal = (metal * 4).round() / 4
     tint = even(place, normal, tint, painted)
+    # The skin around the cabin can be left out when the pilot looks from inside.
+    around = (part == 0) & (sheet == 0) & (place[..., 2].min(1) > np.where(np.abs(place[..., 0]).max(1) > 0.5, 1.45, 1.75))
+    around &= place[..., 2].max(1) < 5.0
+    # The top of the cowling in front of the windshield stays.
+    around &= (place[..., 2].min(1) > 2.0) | (normal[..., 1].mean(1) < 0.35) | (np.abs(place[..., 0]).max(1) > 0.5)
+    part = np.where(around & (place[..., 1].max(1) < 0.75), P["cabinSkin"], part)
     info = np.stack([part, kind, (metal * 255).round(), sheet], 1)[:, None].repeat(3, 1)
     skin = pack(columns(place, normal, uv, tint, info))
 
@@ -506,4 +514,5 @@ def main():
     print("SKIN", len(skin[1]) // 3, len(skin[0][0]), "GLASS", len(glass[1]) // 3, "BYTES", os.path.getsize(file))
 
 
-main()
+if __name__ == "__main__":
+    main()

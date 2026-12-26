@@ -33,6 +33,7 @@
     ['F, V', 'Flaps down, flaps up'],
     ['Space', 'Brakes'],
     ['C, drag', 'Change the view, look around'],
+    ['+, -', 'Closer, wider'],
     ['R, P', 'Start again, pause'],
     ['M, K', 'Mark a moment, save the flight'],
     ['L', 'Relaxed, Assisted or Real'],

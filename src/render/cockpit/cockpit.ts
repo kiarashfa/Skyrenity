@@ -1,166 +1,182 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
-import { LIGHT_KEYS, pick, type Shared } from '../shared.ts';
+import type { Hinge } from '../aircraft/load.ts';
+import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { SunShadow } from '../sun-shadow.ts';
-import { buildCockpit } from './build.ts';
+import { drawDials, type PanelFaces, pointerAngle } from './dials.ts';
+import { grainTexture } from './grain.ts';
+import type { CockpitModel } from './load.ts';
+import {
+  CABIN_DEPTH,
+  CABIN_FRAGMENT,
+  CABIN_VERTEX,
+  PANE_FRAGMENT,
+  PANE_VERTEX,
+  PARTS,
+} from './shaders.ts';
 
-const VERTEX = /* glsl */ `
-in vec3 color;
-in vec2 surface;
-uniform mat4 uNear;
-uniform mat4 uSunView;
-out vec3 vLocal;
-out vec3 vWorld;
-out vec3 vNormal;
-out vec3 vNormalLocal;
-out vec3 vColor;
-out vec2 vSurface;
-out vec3 vSun;
-void main() {
-  vec4 w = modelMatrix * vec4(position, 1.0);
-  vLocal = position;
-  vWorld = w.xyz;
-  vNormalLocal = normal;
-  vNormal = mat3(modelMatrix) * normal;
-  vColor = color;
-  vSurface = surface;
-  vSun = (uSunView * vec4(position + normal * 0.004, 1.0)).xyz;
-  gl_Position = uNear * viewMatrix * w;
-}`;
-
-const FRAGMENT = /* glsl */ `
-precision highp sampler2DShadow;
-in vec3 vLocal;
-in vec3 vWorld;
-in vec3 vNormal;
-in vec3 vNormalLocal;
-in vec3 vColor;
-in vec2 vSurface;
-in vec3 vSun;
-out vec4 color;
-uniform sampler2D uNoise;
-uniform sampler2DShadow uShadow;
-uniform vec3 uSunDir;
-uniform float uSunOnRoof;
-${GLSL_SKY}
-${GLSL_LIGHT}
-/** Light through the windows by direction: open ahead and to the sides, closed by roof and floor. */
-float opening(vec3 n) {
-  float ahead = max(-n.z, 0.0);
-  float side = abs(n.x);
-  return 0.62 + 0.42 * ahead + 0.36 * side + 0.22 * n.y;
+/** What the pilot sees move. Angles in rad, right and nose up positive. */
+export interface CockpitPose {
+  /** The yoke: turned to the right and pulled, -1 to 1. */
+  yoke: { roll: number; pitch: number };
+  airspeedKt: number;
+  altitudeFt: number;
+  climbFpm: number;
+  heading: number;
+  bank: number;
+  pitch: number;
+  turn: number;
+  slip: number;
+  manifoldInHg: number;
+  rpm: number;
+  exhaust: number;
+  /** Time of day on the clock, hours. */
+  hour: number;
 }
-void main() {
-  vec3 n = normalize(vNormal);
-  vec3 dir = normalize(vWorld);
-  if (dot(n, dir) > 0.0) n = -n;
-  // Fine grain on every surface, taken from the side it faces most.
-  vec3 a = abs(vNormalLocal);
-  vec2 uv = a.z > a.x && a.z > a.y ? vLocal.xy : (a.y > a.x ? vLocal.xz : vLocal.yz);
-  vec4 g = texture(uNoise, uv * 9.0);
-  vec4 w = texture(uNoise, uv * 1.3);
-  n = normalize(n + (g.xyz - 0.5) * 0.10);
-  float rough = clamp(vSurface.x + (w.x - 0.5) * 0.25, 0.12, 1.0);
-  vec3 base = vColor * (0.82 + 0.36 * w.y);
-  float shadow = 0.0;
-  for (int k = 0; k < 4; k++) {
-    vec2 o = vec2(float(k & 1) - 0.5, float(k >> 1) - 0.5) * 0.0011;
-    shadow += texture(uShadow, vec3(vSun.xy + o, vSun.z));
+
+export const restingCockpit = (): CockpitPose => ({
+  yoke: { roll: 0, pitch: 0 },
+  airspeedKt: 0,
+  altitudeFt: 0,
+  climbFpm: 0,
+  heading: 0,
+  bank: 0,
+  pitch: 0,
+  turn: 0,
+  slip: 0,
+  manifoldInHg: 29.9,
+  rpm: 0,
+  exhaust: 0,
+  hour: 12,
+});
+
+const DEG = Math.PI / 180;
+/** Full turn of the yoke, and how far it comes out and goes in, m. */
+const YOKE = { turn: 72 * DEG, out: 0.085, in: 0.06 };
+/** The small aircraft leans 20 degrees in a turn of three degrees a second. */
+const TURN_GAIN = 20 / 3;
+
+const DIRECTIONS = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [-1, 0, 0],
+  [0, -1, 0],
+  [0, 0, -1],
+] as const;
+
+/** Turns about an axis through a point, then moves. */
+function turned(h: Hinge, angle: number, out = 0, target = new THREE.Matrix4()): THREE.Matrix4 {
+  target.makeRotationAxis(h.axis, angle);
+  const v = h.at.clone().applyMatrix4(target);
+  return target.setPosition(
+    h.at.x - v.x + h.axis.x * out,
+    h.at.y - v.y + h.axis.y * out,
+    h.at.z - v.z + h.axis.z * out,
+  );
+}
+
+/** Places of all moving parts for what the instruments show. */
+export function placeParts(
+  model: Pick<CockpitModel, 'parts' | 'pivots'>,
+  faces: PanelFaces,
+  p: CockpitPose,
+  parts: THREE.Matrix4[],
+): void {
+  const set = (name: string, angle: number, out = 0): THREE.Matrix4 | null => {
+    const [k, h] = [model.parts.indexOf(name), model.pivots[name]];
+    return k < 0 || !h ? null : turned(h, angle, out, parts[k]!);
+  };
+  // The axes point at the pilot, so clockwise is negative.
+  const pull = p.yoke.pitch > 0 ? p.yoke.pitch * YOKE.out : p.yoke.pitch * YOKE.in;
+  for (const side of ['yokeLeft', 'yokeRight']) set(side, -p.yoke.roll * YOKE.turn, pull);
+  set('airspeed', -pointerAngle(faces.airspeed.scale, p.airspeedKt));
+  set('climb', -pointerAngle(faces.climb.scale, p.climbFpm));
+  set('manifold', -pointerAngle(faces.manifold.scale, p.manifoldInHg));
+  set('rpm', -pointerAngle(faces.rpm.scale, p.rpm));
+  set('mixture', -pointerAngle(faces.mixture.scale, p.exhaust));
+  for (const feet of [100, 1000, 10000]) {
+    set(`altitude${feet}`, (-p.altitudeFt / (feet * 10)) * 2 * Math.PI);
   }
-  shadow *= 0.25 * uSunOnRoof;
-  vec3 h = normalize(uSunDir - dir);
-  float nl = max(dot(n, uSunDir), 0.0);
-  float nh = max(dot(n, h), 0.0);
-  float nv = max(dot(n, -dir), 0.02);
-  float r2 = rough * rough;
-  float dd = nh * nh * (r2 * r2 - 1.0) + 1.0;
-  float shine = r2 * r2 / (3.14159 * dd * dd) / (4.0 * mix(r2, 1.0, nl) * mix(r2, 1.0, nv) + 1e-3);
-  float edge = 0.04 + 0.96 * pow(1.0 - max(dot(h, -dir), 0.0), 5.0);
-  vec3 soft = ambient(n) * vSurface.y * opening(normalize(vNormalLocal));
-  vec3 r = reflect(dir, n);
-  float gloss = (0.04 + 0.5 * pow(1.0 - nv, 5.0)) * (1.0 - rough);
-  vec3 c = base * (soft + uSunColor * nl * shadow) + uSunColor * shadow * nl * shine * edge * 0.6
-    + skyColor(r) * gloss * vSurface.y * 0.7;
-  color = vec4(c, 1.0);
-}`;
+  set('clockHour', (-p.hour / 12) * 2 * Math.PI);
+  set('clockMinute', -(p.hour % 1) * 2 * Math.PI);
+  set('headingCard', p.heading);
+  set('turn', -Math.max(-40 * DEG, Math.min(40 * DEG, p.turn * TURN_GAIN)));
+  set('slip', p.slip);
+  set('horizonRing', p.bank);
+  const ball = set('horizonBall', p.bank);
+  const h = model.pivots['horizonBall'];
+  if (ball && h) {
+    // First the nose, about the wings, then the bank.
+    ball.multiply(turned({ at: h.at, axis: new THREE.Vector3(1, 0, 0) }, p.pitch));
+  }
+}
 
-const GLASS = /* glsl */ `
-in vec3 vWorld;
-in vec3 vNormal;
-in vec3 vLocal;
-out vec4 color;
-uniform sampler2D uNoise;
-uniform vec3 uSunDir;
-${GLSL_SKY}
-${GLSL_LIGHT}
-void main() {
-  vec3 dir = normalize(vWorld);
-  vec3 n = normalize(vNormal);
-  float f = pow(1.0 - abs(dot(n, dir)), 5.0);
-  vec4 dust = texture(uNoise, vLocal.xy * 3.0);
-  vec4 fine = texture(uNoise, vLocal.yx * 11.0);
-  float sun = pow(max(dot(dir, uSunDir), 0.0), 24.0);
-  float mark = smoothstep(0.62, 0.9, dust.x * 0.5 + fine.y * 0.5);
-  vec3 c = skyColor(reflect(dir, n)) * f * 0.35 + uSunColor * sun * (0.012 + mark * 0.05);
-  color = vec4(c, clamp(f * 0.35 + mark * 0.02, 0.0, 1.0));
-}`;
-
-/** The cabin around the pilot: solid parts, glass, and the shadow the sun throws inside. */
+/** The cabin around the pilot: one draw for everything solid, one for all glass. */
 export class Cockpit {
   readonly group = new THREE.Group();
-  readonly solid: THREE.Mesh[] = [];
+  readonly solid: THREE.Mesh;
   readonly glass: THREE.Mesh;
-  readonly triangles: number;
+  readonly pose = restingCockpit();
+  readonly shadow: SunShadow;
+  private readonly parts = Array.from({ length: PARTS }, () => new THREE.Matrix4());
   private readonly near = { value: new THREE.Matrix4() };
-  private readonly sunOn = { value: 1 };
-  private readonly shadow: SunShadow;
+  private readonly around = { value: DIRECTIONS.map(() => new THREE.Vector3()) };
+  private readonly sunInside = { value: new THREE.Vector3() };
+  private readonly glow = { value: new THREE.Vector3() };
   private readonly shadowScene = new THREE.Scene();
-  private readonly lastSun = new THREE.Vector3(9, 9, 9);
+  private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
+  private readonly textures: THREE.Texture[];
 
   constructor(
     private readonly shared: Shared,
+    private readonly model: CockpitModel,
+    private readonly faces: PanelFaces,
+    /** Center of mass, in the axes of the shape. */
+    center: THREE.Vector3,
+    /** Throws shadows into the cabin as well: roof, wings and doors from outside. */
+    skin: THREE.Object3D,
     reversed: boolean,
   ) {
-    this.shadow = new SunShadow(1024, 1.15, new THREE.Vector3(0.3, -0.25, -0.2), reversed);
+    this.shadow = new SunShadow(1024, 1.15, new THREE.Vector3(-0.05, 0.05, 2.3), reversed);
+    const [lightA, lightB, bounceA, bounceB] = model.light;
+    const print = drawDials(model.cells, faces);
+    const grain = grainTexture(4);
+    this.textures = [...model.light, model.panel, print, grain];
+    const part = { value: this.parts };
     const uniforms = {
-      ...pick(shared, 'uSky', 'uNoise', 'uSunDir', ...LIGHT_KEYS),
+      ...pick(shared, 'uSky', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
       uNear: this.near,
+      uPart: part,
       uSunView: this.shadow.matrix,
       uShadow: { value: this.shadow.depth },
-      uSunOnRoof: this.sunOn,
+      uLightA: { value: lightA },
+      uLightB: { value: lightB },
+      uBounceA: { value: bounceA },
+      uBounceB: { value: bounceB },
+      uPrint: { value: print },
+      uPanel: { value: model.panel },
+      uGrain: { value: grain },
+      uAround: this.around,
+      uSunInside: this.sunInside,
+      uGlow: this.glow,
     };
-    const material = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3,
-      vertexShader: VERTEX,
-      fragmentShader: FRAGMENT,
-      uniforms,
-      side: THREE.DoubleSide,
-    });
-    const parts = buildCockpit();
-    for (const g of parts) {
-      const m = new THREE.Mesh(g, material);
-      m.frustumCulled = false;
-      this.solid.push(m);
-      this.group.add(m);
-    }
-    this.triangles = parts.reduce((n, g) => n + (g.index!.count ?? 0) / 3, 0);
-
-    const pane = new THREE.PlaneGeometry(1.1, 0.62, 24, 12);
-    const p = pane.getAttribute('position');
-    for (let i = 0; i < p.count; i++) p.setZ(i, -0.35 * p.getX(i) ** 2);
-    pane.computeVertexNormals();
-    pane.rotateX(-0.75).translate(0.3, 0.06, -0.62);
-    this.glass = new THREE.Mesh(
-      pane,
+    const material = (
+      vertexShader: string,
+      fragmentShader: string,
+      more: THREE.ShaderMaterialParameters = {},
+    ) =>
       new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
-        vertexShader: VERTEX.replace('in vec3 color;\nin vec2 surface;', '')
-          .replace('vColor = color;', 'vColor = vec3(0.0);')
-          .replace('vSurface = surface;', 'vSurface = vec2(0.0);'),
-        fragmentShader: GLASS,
+        vertexShader,
+        fragmentShader,
         uniforms,
         side: THREE.DoubleSide,
+        ...more,
+      });
+    this.solid = new THREE.Mesh(model.cabin, material(CABIN_VERTEX, CABIN_FRAGMENT));
+    this.glass = new THREE.Mesh(
+      model.glass,
+      material(PANE_VERTEX, PANE_FRAGMENT, {
         transparent: true,
         depthWrite: false,
         blending: THREE.CustomBlending,
@@ -168,23 +184,16 @@ export class Cockpit {
         blendDst: THREE.OneMinusSrcAlphaFactor,
       }),
     );
-    this.glass.frustumCulled = false;
-    this.group.add(this.glass);
-
-    // Everything that throws a shadow, in one piece, plus the skin of the aircraft.
-    const cast = mergeGeometries(
-      parts.map((g) => {
-        const c = g.clone();
-        for (const k of Object.keys(c.attributes)) if (k !== 'position') c.deleteAttribute(k);
-        return c;
-      }),
-    );
+    const inner = new THREE.Group();
+    inner.position.copy(center).negate();
+    inner.add(this.solid, this.glass);
+    this.group.add(inner);
     const caster = new THREE.Mesh(
-      cast,
-      new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }),
+      model.cabin,
+      material(CABIN_DEPTH, 'void main() {}', { colorWrite: false }),
     );
-    caster.frustumCulled = false;
-    this.shadowScene.add(caster);
+    for (const m of [this.solid, this.glass, caster]) m.frustumCulled = false;
+    this.shadowScene.add(caster, skin);
   }
 
   /** The cabin uses its own near plane when depth is not reversed. */
@@ -192,18 +201,45 @@ export class Cockpit {
     this.near.value.copy(m);
   }
 
-  /** Redraws the shadow when the sun has moved inside the cabin. */
+  /** Moves pointers and yokes, and works out what shines in from each side. */
+  update(): void {
+    placeParts(this.model, this.faces, this.pose, this.parts);
+    const { uAmbientUp, uAmbientDown, uSunColor, uSunDir } = this.shared;
+    const q = this.group.quaternion;
+    const sun = uSunDir.value;
+    const ground = uSunColor.value.clone().multiplyScalar(Math.max(0, sun.y)).add(uAmbientUp.value);
+    ground.multiply(new THREE.Vector3(0.13, 0.14, 0.11));
+    ground.lerp(uAmbientDown.value, 0.4);
+    // Eyes get used to the blue of the sky, inside more than out.
+    const sky = uAmbientUp.value.clone();
+    sky.lerp(new THREE.Vector3().setScalar((sky.x + sky.y + sky.z) / 3), 0.55);
+    DIRECTIONS.forEach((d, k) => {
+      const up = new THREE.Vector3(...d).applyQuaternion(q).y;
+      // Half of the ground and half of the sky are seen straight ahead.
+      const t = Math.max(0, Math.min(1, 0.5 + 0.8 * up));
+      this.around.value[k]!.copy(ground).lerp(sky, t);
+    });
+    this.sunInside.value.copy(sun).applyQuaternion(q.clone().invert());
+    const dark = Math.max(0, Math.min(1, (0.12 - sun.y) / 0.16));
+    this.glow.value.set(1, 0.62, 0.36).multiplyScalar(0.16 * dark);
+  }
+
+  /** Redraws the shadow when the sun has moved inside the cabin, or the yoke has. */
   updateShadow(renderer: THREE.WebGLRenderer): boolean {
-    const back = this.group.quaternion.clone().invert();
-    const sun = this.shared.uSunDir.value.clone().applyQuaternion(back);
-    if (sun.angleTo(this.lastSun) < 0.012) return false;
-    this.lastSun.copy(sun);
+    const sun = this.sunInside.value;
+    const { roll, pitch } = this.pose.yoke;
+    const pose = `${Math.round(roll * 40)},${Math.round(pitch * 40)}`;
+    if (sun.angleTo(this.drawnFor.sun) < 0.006 && pose === this.drawnFor.pose) return false;
+    this.drawnFor.sun.copy(sun);
+    this.drawnFor.pose = pose;
     this.shadow.draw(renderer, this.shadowScene, sun);
     return true;
   }
 
   dispose(): void {
     this.shadow.dispose();
-    for (const m of this.solid) m.geometry.dispose();
+    for (const t of this.textures) t.dispose();
+    this.solid.geometry.dispose();
+    this.glass.geometry.dispose();
   }
 }

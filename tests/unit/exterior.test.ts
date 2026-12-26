@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PoseKeeper } from '../../src/app/aircraft-pose.ts';
 import { AIRCRAFT, LOAD } from '../../src/app/starts.ts';
-import { ChaseCamera } from '../../src/camera/shots.ts';
+import { ChaseCamera, pictureAngle } from '../../src/camera/shots.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../../src/data/aircraft/cessna-177b-paint.ts';
 import { Exterior, restingPose } from '../../src/render/aircraft/exterior.ts';
 import type { ExteriorModel } from '../../src/render/aircraft/load.ts';
@@ -158,6 +158,15 @@ describe('chase camera', () => {
     const pose = new ChaseCamera().pose(at, level, { x: 0, y: 1.2 }, () => 499, null);
     expect(pose.eye.height).toBeGreaterThan(499.3);
   });
+});
+
+it('the panel fits from side to side in every usual window', () => {
+  // From the eye its right end lies 47 degrees to the side.
+  for (const aspect of [1.4, 1.6, 1.78, 2.2]) {
+    const half = Math.tan(pictureAngle(true, aspect, 1) / 2) * aspect;
+    expect(half).toBeGreaterThan(Math.tan(46 * DEG));
+  }
+  expect(pictureAngle(false, 1.6, 2)).toBeLessThan(pictureAngle(false, 1.6, 1));
 });
 
 it('paint schemes have their own names, valid colors, and a mark that nobody can own', () => {

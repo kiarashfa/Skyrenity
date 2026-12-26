@@ -61,9 +61,11 @@ export class Exterior {
   readonly glass: THREE.Mesh;
   readonly disc: THREE.Mesh;
   readonly shadow: SunShadow;
+  /** The skin as something that only throws shadows. */
+  readonly caster: () => THREE.Mesh;
   readonly pose = restingPose();
   private readonly parts = Array.from({ length: PARTS }, () => new THREE.Matrix4());
-  private readonly wingsOnly = { value: 0 };
+  private readonly inside = { value: 0 };
   private readonly spin = { value: new THREE.Vector3(0, 1, TIP) };
   private readonly lamps = { value: new THREE.Vector2() };
   private readonly colors = {
@@ -120,7 +122,7 @@ export class Exterior {
           uSunView: this.shadow.matrix,
           uShadow: { value: this.shadow.depth },
           uShade: { value: model.shade },
-          uWingsOnly: this.wingsOnly,
+          uInside: this.inside,
           uLamps: this.lamps,
         },
         { side: THREE.FrontSide },
@@ -143,12 +145,13 @@ export class Exterior {
     this.group.add(inner);
     for (const m of [this.skin, this.glass, this.disc]) m.frustumCulled = false;
 
-    const caster = new THREE.Mesh(
-      model.skin,
-      program(DEPTH_VERTEX, 'void main() {}', { uPart: part }, { colorWrite: false }),
-    );
-    caster.frustumCulled = false;
-    this.shadowScene.add(caster);
+    const depth = program(DEPTH_VERTEX, 'void main() {}', { uPart: part }, { colorWrite: false });
+    this.caster = () => {
+      const m = new THREE.Mesh(model.skin, depth);
+      m.frustumCulled = false;
+      return m;
+    };
+    this.shadowScene.add(this.caster());
   }
 
   repaint(scheme: PaintScheme): void {
@@ -199,7 +202,7 @@ export class Exterior {
     turn('wheelLeft', -left.rolled, turn('gearLeft', -left.up / LEG));
     turn('wheelRight', -right.rolled, turn('gearRight', right.up / LEG));
     this.lamps.value.set(p.lamps.position, p.lamps.beacon);
-    this.wingsOnly.value = inside ? 1 : 0;
+    this.inside.value = inside ? 1 : 0;
     this.glass.visible = !inside;
   }
 

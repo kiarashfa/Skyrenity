@@ -19,6 +19,18 @@ export interface CameraPose {
   look: Quat;
 }
 
+/** The view from the seat points down a little, to hold the panel and the horizon, rad. */
+const SEAT_VIEW = 0.24;
+
+/**
+ * Height of the picture as an angle, rad. From the seat it depends on the shape of the window: the
+ * whole panel should fit from side to side. `zoom` above one brings things closer.
+ */
+export function pictureAngle(inside: boolean, aspect: number, zoom: number): number {
+  const half = inside ? Math.max(0.49, Math.min(0.8, 1.08 / aspect)) : 0.49;
+  return 2 * Math.atan(half / zoom);
+}
+
 /** From the pilot's seat. `eye` is where the eyes are from the center of mass, in body axes. */
 export function cockpitCamera(
   at: Geo,
@@ -26,7 +38,7 @@ export function cockpitCamera(
   eye: Vec3,
   look: { x: number; y: number },
 ): CameraPose {
-  const head = attitudeToQuat({ heading: -look.x, pitch: look.y - 0.06, bank: 0 });
+  const head = attitudeToQuat({ heading: -look.x, pitch: look.y - SEAT_VIEW, bank: 0 });
   return { eye: shifted(at, bodyToLocal(body, eye)), look: combine(body, head) };
 }
 

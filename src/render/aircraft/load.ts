@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadModel, loadPicture } from '../model-file.ts';
 
 export interface Hinge {
   at: THREE.Vector3;
@@ -17,42 +17,27 @@ export interface ExteriorModel {
   hinges: Record<string, Hinge>;
 }
 
-interface Extras {
-  parts: string[];
-  hinges: Record<string, { at: [number, number, number]; axis: [number, number, number] }>;
-}
+type Triple = [number, number, number];
+export type StoredHinges = Record<string, { at: Triple; axis: Triple }>;
+
+export const readHinges = (stored: StoredHinges): Record<string, Hinge> =>
+  Object.fromEntries(
+    Object.entries(stored).map(([name, h]) => [
+      name,
+      { at: new THREE.Vector3(...h.at), axis: new THREE.Vector3(...h.axis) },
+    ]),
+  );
 
 export async function loadExterior(address: string): Promise<ExteriorModel> {
-  const [file, shade] = await Promise.all([
-    new GLTFLoader().loadAsync(`${address}exterior.glb`),
-    new THREE.TextureLoader().loadAsync(`${address}shade.webp`),
+  const [{ shape, extras }, shade] = await Promise.all([
+    loadModel<{ parts: string[]; hinges: StoredHinges }>(`${address}exterior.glb`),
+    loadPicture(`${address}shade.webp`),
   ]);
-  shade.flipY = false;
-  shade.anisotropy = 4;
-  const shape = (name: string): THREE.BufferGeometry => {
-    const mesh = file.scene.getObjectByName(name) as THREE.Mesh | undefined;
-    if (!mesh) throw new Error(`The aircraft model has no ${name}.`);
-    const g = mesh.geometry;
-    for (const [from, to] of [
-      ['_tint', 'aTint'],
-      ['_info', 'aInfo'],
-    ] as const) {
-      g.setAttribute(to, g.getAttribute(from));
-      g.deleteAttribute(from);
-    }
-    return g;
-  };
-  const extras = (file.parser.json as { extras: Extras }).extras;
   return {
     skin: shape('skin'),
     glass: shape('glass'),
     shade,
     parts: extras.parts,
-    hinges: Object.fromEntries(
-      Object.entries(extras.hinges).map(([name, h]) => [
-        name,
-        { at: new THREE.Vector3(...h.at), axis: new THREE.Vector3(...h.axis) },
-      ]),
-    ),
+    hinges: readHinges(extras.hinges),
   };
 }

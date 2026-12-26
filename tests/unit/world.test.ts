@@ -1,7 +1,6 @@
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { frameDivider, Governor, LEVELS } from '../../src/render/quality.ts';
-import { stepGlide } from '../../src/sim/glide.ts';
 import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
 import { latToV } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
@@ -15,6 +14,7 @@ import {
   type TileInfo,
   tileKey,
   TileTree,
+  waterMask,
 } from '../../src/world/tiles.ts';
 
 const N = HEIGHT_SIDE;
@@ -123,6 +123,11 @@ describe('tile tree and ground', () => {
     const root = whole.all.get(tileKey(8, x, y)) as TileInfo;
     ground.add(root, new Float32Array(N * N).fill(42));
     expect(ground.at(at.lon, latToV(at.lat))).toBeCloseTo(42);
+    expect(ground.water(at.lon, latToV(at.lat))).toBe(false);
+    const wet = new Uint8Array(4 * CELLS * CELLS);
+    expect(waterMask(wet)).toBeNull();
+    ground.add(root, new Float32Array(N * N), waterMask(wet.fill(255)));
+    expect(ground.water(at.lon, latToV(at.lat))).toBe(true);
     ground.remove(root);
     expect(ground.at(at.lon, latToV(at.lat))).toBe(0);
   });
@@ -178,23 +183,5 @@ describe('quality control', () => {
     expect(frameDivider('smooth', 165, 14)).toBe(3);
     expect(frameDivider('rich', 60, 5)).toBe(2);
     expect(frameDivider('rich', 165, 5)).toBe(6);
-  });
-});
-
-describe('glide', () => {
-  it('sinks without lift, holds height with it, and never goes below the floor', () => {
-    const start = () => ({
-      at: geoDeg(37.6, -122.4, 300),
-      attitude: { heading: 0, pitch: 0, bank: 0 },
-      speed: 46,
-    });
-    const run = (lift: number, pitch: number, seconds: number) => {
-      const s = start();
-      for (let i = 0; i < seconds * 240; i++) stepGlide(s, { pitch, bank: 0, lift }, 10, 1 / 240);
-      return s;
-    };
-    expect(run(1, 0, 30).at.height).toBeCloseTo(300, 0);
-    expect(run(0, 0, 30).at.height).toBeLessThan(270);
-    expect(run(0, -1, 90).at.height).toBeGreaterThan(9.9);
   });
 });

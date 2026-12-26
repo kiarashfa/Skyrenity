@@ -30,6 +30,10 @@ WATER_MIN_AREA = 20000
 VOID_COLOR = (14, 32, 44)
 
 
+# The lowest dry land here lies about 8 m below the sea.
+LOWEST = -10
+
+
 def clean_heights(a):
     """Removes the half-empty samples that appear where the source has no data, next to the sea."""
     sea = ndimage.maximum_filter(a, 3) - ndimage.minimum_filter(a, 3) == 0
@@ -37,8 +41,7 @@ def clean_heights(a):
     middle = ndimage.median_filter(a, 5)
     bad = near & ((a < -3) | (np.abs(a - middle) > 25))
     a = np.where(bad, np.clip(middle, -3, 25), a)
-    # The lowest dry land here lies about 8 m below the sea.
-    return np.maximum(a, -10)
+    return np.maximum(a, LOWEST)
 
 
 def find_water(a, cell):
@@ -74,8 +77,9 @@ def settle_water(args):
     # Large roofs and aprons can be level too: land cover has to know water close by.
     level = level & ndimage.binary_dilation(wet, iterations=max(2, 2 ** (tile[0] - 13)))
     low = ndimage.minimum_filter(h, 9)
-    # Waves and stray values in the height data over the sea. Lakes are level already.
-    sea = wet & ~level & ((h < 2.5) | (low < 1))
+    # Waves and stray values in the height data over the sea. Lakes are level already, but some
+    # surveys also give the open sea one level value far below zero, which was cut off at LOWEST.
+    sea = wet & ((~level & ((h < 2.5) | (low < 1))) | (h < LOWEST + 0.5))
     h = np.where(sea, 0, h).astype(np.float32)
     water = level | sea
     w = water.astype(np.float32)

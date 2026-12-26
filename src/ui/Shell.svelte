@@ -7,9 +7,20 @@
   type Phase = 'setup' | 'loading' | 'flying' | 'report' | 'message';
 
   const places: { id: StartPlace; name: string; text: string }[] = [
+    { id: 'runway', name: 'San Francisco, runway 28R', text: 'Engine running, ready to take off' },
     { id: 'bay', name: 'Over the Bay', text: 'At 3,000 ft, with the city ahead' },
     { id: 'gate', name: 'Golden Gate', text: 'Low over the ocean, toward the strait' },
-    { id: 'final', name: 'Approach to San Francisco', text: 'Lined up with runway 28R' },
+    { id: 'final', name: 'Approach to San Francisco', text: 'Lined up with runway 28R, flaps 15' },
+  ];
+  const keyHelp = [
+    ['Up, Down', 'Nose down, nose up'],
+    ['Left, Right', 'Bank and turn'],
+    ['W, S', 'More power, less power'],
+    ['A, D', 'Rudder, steering on the ground'],
+    ['F, V', 'Flaps down, flaps up'],
+    ['Space', 'Brakes'],
+    ['C, drag', 'Change the view, look around'],
+    ['R, P', 'Start again, pause'],
   ];
   const hours = [
     { id: 13.6, name: 'Morning' },
@@ -19,7 +30,7 @@
   const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
 
   let phase = $state<Phase>('setup');
-  let place = $state<StartPlace>('bay');
+  let place = $state<StartPlace>('runway');
   let hour = $state(19.7);
   let inside = $state(false);
   let rich = $state(false);
@@ -124,9 +135,17 @@
         <label><input type="checkbox" bind:checked={rich} /> Richer picture at 30 fps</label>
       </fieldset>
       <button onclick={fly}>Start the flight</button>
+      <dl class="keys">
+        {#each keyHelp as [key, text] (key)}
+          <div>
+            <dt>{key}</dt>
+            <dd>{text}</dd>
+          </div>
+        {/each}
+      </dl>
       <p class="quiet">
-        Arrow keys steer. C changes the view, drag looks around, G switches the lift, P pauses, [
-        and ] move the sun, I shows measurements.
+        To take off, hold W until the power is at 100%, then hold Down gently at 55 knots. The
+        brackets [ and ] move the sun, I shows measurements.
       </p>
     </div>
   {:else if phase === 'loading'}
@@ -146,7 +165,21 @@
     <div class="hud">
       <span><b>{hud.speedKt.toFixed(0)}</b> kt</span>
       <span><b>{(Math.round(hud.altitudeFt / 10) * 10).toLocaleString('en-US')}</b> ft</span>
-      <span><b>{hud.headingDeg.toFixed(0).padStart(3, '0')}</b>°</span>
+      <span><b>{(Math.round(hud.headingDeg) % 360).toString().padStart(3, '0')}</b>°</span>
+      <span><b>{(Math.round(hud.climbFpm / 20) * 20 || 0).toLocaleString('en-US')}</b> ft/min</span>
+      <span><b>{(hud.power * 100).toFixed(0)}</b>% power</span>
+      <span><b>{(Math.round(hud.rpm / 10) * 10).toLocaleString('en-US')}</b> rpm</span>
+      <span><b>{hud.flapsDeg.toFixed(0)}</b>° flaps</span>
+    </div>
+    <div class="notes" role="status">
+      {#if hud.over}
+        <p><b>{hud.over}</b> Press R to start again.</p>
+      {:else if hud.paused}
+        <p>Paused. Press P to go on.</p>
+      {:else}
+        {#if hud.stall}<p class="warn">Stall: nose down, more power</p>{/if}
+        {#if hud.brake}<p>Brakes</p>{/if}
+      {/if}
     </div>
     <p class="credit">Map: U.S. Geological Survey, USDA</p>
     {#if stats}
@@ -236,7 +269,25 @@
     margin-top: 1.25rem;
     color: var(--quiet);
   }
+  .keys {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 0.25rem 1.5rem;
+    margin-top: 1.25rem;
+  }
+  .keys div {
+    display: flex;
+    gap: 0.75rem;
+  }
+  .keys dt {
+    flex: 0 0 5.5rem;
+    font-weight: 600;
+  }
+  .keys dd {
+    color: var(--quiet);
+  }
   .hud,
+  .notes,
   .stats,
   .credit {
     position: absolute;
@@ -248,8 +299,33 @@
     bottom: 1rem;
     left: 50%;
     display: flex;
-    gap: 2rem;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.25rem 1.75rem;
+    width: max-content;
+    padding: 0.2rem 1rem 0.3rem;
+    border-radius: 0.3rem;
+    background: #0a0c1099;
+    max-width: calc(100% - 1rem);
     transform: translateX(-50%);
+  }
+  .notes {
+    top: 18%;
+    left: 50%;
+    text-align: center;
+    font-size: 1.15rem;
+    transform: translateX(-50%);
+  }
+  .notes p {
+    width: fit-content;
+    margin: 0.25rem auto;
+    padding: 0.2rem 0.9rem;
+    border-radius: 0.3rem;
+    background: #0a0c1099;
+  }
+  .warn {
+    color: #ffc46b;
+    font-weight: 600;
   }
   .hud b {
     font-size: 1.4rem;

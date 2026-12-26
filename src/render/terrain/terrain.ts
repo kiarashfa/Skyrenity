@@ -4,7 +4,7 @@ import type { GroundMap } from '../../sim/math/ground-map.ts';
 import { GroundMap as Map3 } from '../../sim/math/ground-map.ts';
 import { tileSpan, tileU, tileV } from '../../sim/math/mercator.ts';
 import { TileLoader } from '../../world/tile-loader.ts';
-import { GroundHeights, type TileInfo, type TileTree } from '../../world/tiles.ts';
+import { GroundHeights, type TileInfo, type TileTree, waterMask } from '../../world/tiles.ts';
 import type { TileResult } from '../../world/tile-worker.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX } from './shaders.ts';
@@ -250,7 +250,7 @@ export class Terrain {
       }
       const { tile, result } = this.ready.shift()!;
       this.loaded.set(tile.key, { layer: this.pool.upload(result), used: this.frame });
-      this.ground.add(tile, result.heights);
+      this.ground.add(tile, result.heights, waterMask(result.surface));
       this.requested.delete(tile.key);
     }
   }

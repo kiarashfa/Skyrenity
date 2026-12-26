@@ -10,7 +10,7 @@ import { Cockpit } from './cockpit/cockpit.ts';
 import { FinalPicture } from './final.ts';
 import { DEPTH_SPLIT } from './glsl.ts';
 import type { AntiAlias, QualitySettings } from './quality.ts';
-import { SceneryLoad } from './scenery/load.ts';
+import { aircraftMesh, SceneryLoad } from './scenery/load.ts';
 import { createNoise, createShared, updateDepth } from './shared.ts';
 import { Sky } from './sky.ts';
 import { Terrain } from './terrain/terrain.ts';
@@ -79,6 +79,7 @@ export class WorldView {
   private readonly clouds: Clouds;
   private readonly cockpit: Cockpit;
   private readonly load: SceneryLoad | null;
+  private readonly aircraft: THREE.Mesh;
   private readonly final: FinalPicture;
   private target: THREE.WebGLRenderTarget | null = null;
   private settings!: QualitySettings;
@@ -127,6 +128,7 @@ export class WorldView {
     this.clouds = new Clouds(this.shared);
     this.cockpit = new Cockpit(this.shared, this.reversed);
     this.load = options.load ? new SceneryLoad(this.shared) : null;
+    this.aircraft = aircraftMesh(this.shared);
     this.final = new FinalPicture(this.shared);
     const packed = options.packed && gl.getExtension('WEBGL_compressed_texture_s3tc_srgb') !== null;
     this.terrain = new Terrain(
@@ -167,8 +169,10 @@ export class WorldView {
     // Near things first: what they hide is not shaded again.
     if (this.load) {
       for (const [name, meshes] of this.load.parts()) add(name, order++, meshes, world);
-      this.scene.add(this.load.group, this.load.aircraft);
+      this.scene.add(this.load.group);
     }
+    add('aircraft', order++, [this.aircraft], world);
+    this.scene.add(this.aircraft);
     add('terrain', 20, [this.terrain.mesh], world);
     add('sky', 30, [this.sky.mesh], world);
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.sky.mesh);
@@ -323,11 +327,11 @@ export class WorldView {
         s.buildingsM,
         s.treesM,
       );
-      const a = this.frame.toLocal(shot.aircraft.at);
-      this.load.aircraft.visible = !shot.inside;
-      this.load.aircraft.position.set(a.x - eye.x, a.y - eye.y, a.z - eye.z);
-      this.load.aircraft.quaternion.copy(attitude);
     }
+    const a = this.frame.toLocal(shot.aircraft.at);
+    this.aircraft.visible = !shot.inside;
+    this.aircraft.position.set(a.x - eye.x, a.y - eye.y, a.z - eye.z);
+    this.aircraft.quaternion.copy(attitude);
 
     this.timers.begin();
     this.timers.part('tables');
@@ -422,6 +426,7 @@ export class WorldView {
     this.clouds.dispose();
     this.cockpit.dispose();
     this.load?.dispose();
+    this.aircraft.geometry.dispose();
     this.final.dispose();
     this.target?.dispose();
     this.renderer.dispose();

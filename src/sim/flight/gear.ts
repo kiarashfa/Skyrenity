@@ -35,6 +35,13 @@ export class Wheel {
 
   constructor(readonly data: WheelData) {}
 
+  /** Clear of the ground. */
+  lift(): void {
+    this.onGround = false;
+    this.compression = this.load = this.slide = this.bendAlong = this.bendAcross = 0;
+    this.force.x = this.force.y = this.force.z = 0;
+  }
+
   /**
    * `deep` is how far the free wheel would be under the ground, `n` the normal of the ground, `v`
    * the velocity of the contact point and `ahead` the forward direction of the aircraft, all local.
@@ -50,13 +57,12 @@ export class Wheel {
     dt: number,
   ): void {
     const { data: d, force: f } = this;
-    f.x = f.y = f.z = 0;
-    this.onGround = deep > 0;
-    this.compression = Math.max(0, deep);
     if (deep <= 0) {
-      this.load = this.slide = this.bendAlong = this.bendAcross = 0;
+      this.lift();
       return;
     }
+    this.onGround = true;
+    this.compression = deep;
     const closing = -(v.x * n.x + v.y * n.y + v.z * n.z);
     // Past its travel the leg is stiff.
     const over = Math.max(0, deep - d.travel);

@@ -48,18 +48,52 @@ export class TileTree {
   }
 }
 
+interface Grid {
+  z: number;
+  heights: Float32Array;
+  water: Uint8Array | null;
+}
+
+/** The water of a surface map on its own, or null for a tile that is all land. */
+export function waterMask(surface: Uint8Array): Uint8Array | null {
+  const out = new Uint8Array(CELLS * CELLS);
+  let any = false;
+  for (let k = 0; k < out.length; k++) {
+    const w = surface[4 * k + 2]!;
+    out[k] = w;
+    any ||= w > 127;
+  }
+  return any ? out : null;
+}
+
 /** Heights of loaded tiles, kept for wheels, cameras and anything else that touches the ground. */
 export class GroundHeights {
-  private readonly grids = new Map<number, { z: number; heights: Float32Array }>();
+  private readonly grids = new Map<number, Grid>();
   private finest = 0;
 
-  add(t: TileInfo, heights: Float32Array): void {
-    this.grids.set(t.key, { z: t.z, heights });
+  add(t: TileInfo, heights: Float32Array, water: Uint8Array | null = null): void {
+    this.grids.set(t.key, { z: t.z, heights, water });
     this.finest = Math.max(this.finest, t.z);
   }
 
   remove(t: TileInfo): void {
     this.grids.delete(t.key);
+  }
+
+  /** Whether the finest loaded tile shows water. */
+  water(u: number, v: number): boolean {
+    for (let z = this.finest; z >= 0; z--) {
+      const span = tileSpan(z);
+      const x = Math.floor((u + Math.PI) / span);
+      const y = Math.floor((Math.PI - v) / span);
+      const g = this.grids.get(tileKey(z, x, y));
+      if (!g) continue;
+      if (!g.water) return false;
+      const i = Math.min(CELLS - 1, Math.floor(((u - tileU(z, x)) / span) * CELLS));
+      const j = Math.min(CELLS - 1, Math.floor(((tileV(z, y) - v) / span) * CELLS));
+      return g.water[j * CELLS + i]! > 127;
+    }
+    return false;
   }
 
   /** Height above sea level from the finest loaded tile, or 0 where nothing is loaded. */

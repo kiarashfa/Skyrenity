@@ -139,6 +139,7 @@ export const glider: AircraftData = {
       brake: null,
     },
   ],
+  eye: { x: -1.4, y: 0, z: -0.45 },
   strikePoints: [
     { name: 'left wing', at: { x: -2, y: -7.5, z: -0.69 } },
     { name: 'right wing', at: { x: -2, y: 7.5, z: -0.69 } },

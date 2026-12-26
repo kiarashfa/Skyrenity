@@ -165,6 +165,8 @@ export interface AircraftData {
   engine: EngineData | null;
   propeller: PropellerData | null;
   wheels: WheelData[];
+  /** Where the pilot's eyes are. */
+  eye: Vec3;
   /** Places that should never touch the ground. */
   strikePoints: { name: string; at: Vec3 }[];
   /** Pairs of indicated and calibrated airspeed in knots, flaps up. */

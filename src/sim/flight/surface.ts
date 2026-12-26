@@ -57,6 +57,8 @@ export class LiftingSurface {
   readonly circulation: Float64Array;
   readonly attached: Float64Array;
   readonly lift: Float64Array;
+  /** Smallest angle that is left before a strip starts to stall, rad. */
+  stallMargin = 1;
   /** Added incidence of an all-moving surface. */
   pitchAngle = 0;
 
@@ -204,6 +206,7 @@ export class LiftingSurface {
       }
       wash[j] = sum;
     }
+    this.stallMargin = 1;
     const share = this.data.flowShare;
     const root = Math.sqrt(share);
     for (let i = 0; i < n; i++) {
@@ -247,6 +250,8 @@ export class LiftingSurface {
       const zero = this.zero[i]! - shift;
       const top = this.top[i]! - shift + more / slope;
       const bottom = this.bottom[i]! - shift + more / slope;
+
+      if (top - alpha < this.stallMargin) this.stallMargin = top - alpha;
 
       // Separation needs time to grow and longer to heal, measured in chords flown.
       const chords = (speed * dt) / c;

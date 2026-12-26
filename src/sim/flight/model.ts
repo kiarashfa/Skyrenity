@@ -70,6 +70,8 @@ export interface AircraftSnapshot {
   gear: { name: string; compression: number; loadN: number; onGround: boolean; slide: number }[];
   /** Lift per area (N/m2) and attached share of each wing strip, left to right. */
   strips: Float32Array;
+  /** Angle left before the wing starts to stall, rad. */
+  stallMargin: number;
   struck: string | null;
   feel: { buffet: number; bump: number; touchdown: number; gust: number; roughness: number };
 }
@@ -182,6 +184,9 @@ export class FlightModel {
     this.velocity.z = -level * Math.cos(attitude.heading);
     this.rates.x = this.rates.y = this.rates.z = 0;
     this.struck = null;
+    this.touchdown = this.bump = this.gustFeel = 0;
+    this.wasDown = false;
+    for (const w of this.wheels) w.lift();
     this.propeller?.spin(rpm);
     if (this.propeller) this.propeller.inflow = 0;
     for (const s of [this.wing, this.tailplane, this.fin]) {
@@ -189,6 +194,15 @@ export class FlightModel {
       s.attached.fill(1);
     }
     this.wake.fill(0);
+  }
+
+  /** Turns the whole aircraft with its movement to another heading. */
+  face(heading: number): void {
+    const by = heading - this.euler.heading;
+    const { x, z } = this.velocity;
+    this.velocity.x = x * Math.cos(by) - z * Math.sin(by);
+    this.velocity.z = z * Math.cos(by) + x * Math.sin(by);
+    this.attitude = attitudeToQuat({ ...this.euler, heading });
   }
 
   /** Lets the airflow settle around an aircraft that is held in place. */
@@ -582,6 +596,7 @@ export class FlightModel {
         slide: w.slide,
       })),
       strips,
+      stallMargin: wing.stallMargin,
       struck: this.struck,
       feel: {
         buffet: Math.min(1, (3 * loose) / wing.count) * q,

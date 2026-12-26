@@ -104,3 +104,17 @@ export function quatToAttitude(q: Quat): Attitude {
     bank: Math.atan2(-r.y, -d.y),
   };
 }
+
+/** An attitude between two that lie close together. */
+export function mixQuat(a: Quat, b: Quat, t: number): Quat {
+  const s = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 ? -t : t;
+  const r = 1 - t;
+  const q = {
+    x: a.x * r + b.x * s,
+    y: a.y * r + b.y * s,
+    z: a.z * r + b.z * s,
+    w: a.w * r + b.w * s,
+  };
+  const k = 1 / Math.hypot(q.x, q.y, q.z, q.w);
+  return { x: q.x * k, y: q.y * k, z: q.z * k, w: q.w * k };
+}

@@ -229,10 +229,37 @@ export function buildAircraft(): THREE.BufferGeometry {
   return mergeGeometries(all);
 }
 
-/** Buildings, trees, airport objects and an aircraft, enough of each to weigh as much as a full scene. */
+type Kind = 'building' | 'tree' | 'object';
+
+const sceneryMaterial = (shared: Shared, kind: Kind): THREE.ShaderMaterial =>
+  new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: VERTEX,
+    fragmentShader: FRAGMENT(kind),
+    uniforms: pick(shared, 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
+  });
+
+/** The aircraft as seen from outside. Its origin is the center of mass. */
+export function aircraftMesh(shared: Shared): THREE.Mesh {
+  // The shape is built around the cabin; this puts its wheels and wing where the masses are.
+  const g = buildAircraft().translate(0, 0.12, 0.9);
+  const n = g.getAttribute('position').count;
+  const constant = (values: number[]) =>
+    new THREE.InstancedBufferAttribute(new Float32Array(values), values.length);
+  const instanced = new THREE.InstancedBufferGeometry().copy(g as THREE.InstancedBufferGeometry);
+  instanced.setAttribute('aPlace', constant([0, 0, 0, 0]));
+  instanced.setAttribute('aSize', constant([1, 1, 1, 0]));
+  instanced.setAttribute('aTint', constant([0.72, 0.73, 0.75]));
+  instanced.instanceCount = 1;
+  const mesh = new THREE.Mesh(instanced, sceneryMaterial(shared, 'object'));
+  mesh.frustumCulled = false;
+  mesh.userData['triangles'] = (g.index?.count ?? n) / 3;
+  return mesh;
+}
+
+/** Buildings, trees and airport objects, enough of each to weigh as much as a full scene. */
 export class SceneryLoad {
   readonly group = new THREE.Group();
-  readonly aircraft: THREE.Mesh;
   private readonly buildings: Field;
   private readonly trees: Field;
   private readonly objects: Field;
@@ -242,14 +269,7 @@ export class SceneryLoad {
   private rounds = 0;
 
   constructor(shared: Shared) {
-    const uniforms = pick(shared, 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS);
-    const material = (kind: 'building' | 'tree' | 'object') =>
-      new THREE.ShaderMaterial({
-        glslVersion: THREE.GLSL3,
-        vertexShader: VERTEX,
-        fragmentShader: FRAGMENT(kind),
-        uniforms,
-      });
+    const material = (kind: Kind) => sceneryMaterial(shared, kind);
     const random = randomizer(11);
     const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
     box.deleteAttribute('uv');
@@ -303,20 +323,6 @@ export class SceneryLoad {
     this.trees = new Field(treeShape(), material('tree'), trees, 0.012, 3);
     this.objects = new Field(box, material('object'), objects, 0.006, 4);
     for (const f of this.fields) for (const c of f.cells) this.group.add(c.mesh);
-
-    const g = buildAircraft();
-    const n = g.getAttribute('position').count;
-    const constant = (values: number[]) =>
-      new THREE.InstancedBufferAttribute(new Float32Array(values), values.length);
-    const instanced = new THREE.InstancedBufferGeometry().copy(g as THREE.InstancedBufferGeometry);
-    instanced.setAttribute('aPlace', constant([0, 0, 0, 0]));
-    instanced.setAttribute('aSize', constant([1, 1, 1, 0]));
-    instanced.setAttribute('aTint', constant([0.72, 0.73, 0.75]));
-    instanced.instanceCount = 1;
-    this.aircraft = new THREE.Mesh(instanced, material('object'));
-    this.aircraft.frustumCulled = false;
-    this.aircraft.renderOrder = 5;
-    this.aircraft.userData['triangles'] = (g.index?.count ?? n) / 3;
   }
 
   private get fields(): Field[] {
@@ -328,7 +334,6 @@ export class SceneryLoad {
     return [
       ['buildings and trees', [...this.buildings.cells, ...this.trees.cells].map((c) => c.mesh)],
       ['airport', this.objects.cells.map((c) => c.mesh)],
-      ['aircraft', [this.aircraft]],
     ];
   }
 
@@ -367,7 +372,6 @@ export class SceneryLoad {
 
   dispose(): void {
     for (const f of this.fields) for (const c of f.cells) c.mesh.geometry.dispose();
-    this.aircraft.geometry.dispose();
   }
 }
 

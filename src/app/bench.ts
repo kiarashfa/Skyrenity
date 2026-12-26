@@ -1,11 +1,17 @@
-import type { GlideState } from '../sim/glide.ts';
-import { DEG, geoDeg } from '../sim/math/geo.ts';
+import type { Attitude } from '../sim/math/frames.ts';
+import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
+
+/** Where an aircraft is and how it lies in the air. */
+export interface Pose {
+  at: Geo;
+  attitude: Attitude;
+}
 
 export interface BenchScene {
   timeUtc: number;
   inside: boolean;
   /** Where the aircraft is after some seconds. The same on every run. */
-  at(t: number): GlideState;
+  at(t: number): Pose;
 }
 
 const line = (
@@ -18,7 +24,7 @@ const line = (
   turnDeg = 0,
   pitchDeg = 0,
 ) => {
-  return (t: number): GlideState => {
+  return (t: number): Pose => {
     const at = geoDeg(lat, lon, height + climb * t);
     const h = (headingDeg + turnDeg * t) * DEG;
     // Position along a slow turn, from its middle direction.
@@ -26,7 +32,7 @@ const line = (
     at.lat += (speed * t * Math.cos(mid)) / 6.371e6;
     at.lon += (speed * t * Math.sin(mid)) / (6.371e6 * Math.cos(at.lat));
     const bank = Math.atan((speed * turnDeg * DEG) / 9.81);
-    return { at, attitude: { heading: h, pitch: pitchDeg * DEG, bank }, speed };
+    return { at, attitude: { heading: h, pitch: pitchDeg * DEG, bank } };
   };
 };
 

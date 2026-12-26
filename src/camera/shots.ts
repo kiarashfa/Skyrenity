@@ -1,4 +1,10 @@
-import { type Attitude, attitudeToQuat, type Quat, rotate } from '../sim/math/frames.ts';
+import {
+  type Attitude,
+  attitudeToQuat,
+  bodyToLocal,
+  type Quat,
+  rotate,
+} from '../sim/math/frames.ts';
 import { EARTH_A, type Geo, type Vec3 } from '../sim/math/geo.ts';
 
 /** A place shifted by meters in local axes. Good over the short distances cameras use. */
@@ -13,17 +19,30 @@ export interface CameraPose {
   look: Quat;
 }
 
-export function cockpitCamera(at: Geo, a: Attitude, look: { x: number; y: number }): CameraPose {
-  const body = attitudeToQuat(a);
+/** From the pilot's seat. `eye` is where the eyes are from the center of mass, in body axes. */
+export function cockpitCamera(
+  at: Geo,
+  body: Quat,
+  eye: Vec3,
+  look: { x: number; y: number },
+): CameraPose {
   const head = attitudeToQuat({ heading: -look.x, pitch: look.y - 0.06, bank: 0 });
-  return { eye: at, look: combine(body, head) };
+  return { eye: shifted(at, bodyToLocal(body, eye)), look: combine(body, head) };
 }
 
 /** Behind and above the aircraft, level with the horizon. Dragging swings it around. */
-export function chaseCamera(at: Geo, a: Attitude, look: { x: number; y: number }): CameraPose {
+export function chaseCamera(
+  at: Geo,
+  a: Attitude,
+  look: { x: number; y: number },
+  /** Height of the ground at a place: the camera stays above it. */
+  ground: (g: Geo) => number,
+): CameraPose {
   const direction = { heading: a.heading - look.x, pitch: -0.1 + look.y, bank: a.bank * 0.12 };
   const q = attitudeToQuat(direction);
-  return { eye: shifted(at, rotate(q, { x: 0, y: 1.6, z: 15 })), look: q };
+  const eye = shifted(at, rotate(q, { x: 0, y: 1.6, z: 15 }));
+  eye.height = Math.max(eye.height, ground(eye) + 1);
+  return { eye, look: q };
 }
 
 const combine = (a: Quat, b: Quat): Quat => ({

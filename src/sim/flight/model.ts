@@ -8,7 +8,7 @@ import {
 } from '../math/frames.ts';
 import { EARTH_A, EARTH_E2, type Geo, type Vec3 } from '../math/geo.ts';
 import { type AirSample, density, type FlightWorld, G, RHO0, soundSpeed } from './air.ts';
-import type { AircraftData, Controls, LoadItem } from './aircraft.ts';
+import { neutralControls, type AircraftData, type Controls, type LoadItem } from './aircraft.ts';
 import { PistonEngine } from './engine.ts';
 import { Wheel } from './gear.ts';
 import { Propeller } from './propeller.ts';
@@ -120,6 +120,8 @@ export class FlightModel {
   /** Tailplane or elevator angle, trailing edge down positive. */
   elevator = 0;
   struck: string | null = null;
+  /** What the hands did in the last step. */
+  controls: Controls = neutralControls();
 
   alpha = 0;
   beta = 0;
@@ -219,6 +221,7 @@ export class FlightModel {
   }
 
   step(controls: Controls, dt: number): void {
+    this.controls = controls;
     this.moveControls(controls, dt);
     this.forces(controls, dt);
     const { sums, mass, rates, velocity: vel, position: pos, m } = this;

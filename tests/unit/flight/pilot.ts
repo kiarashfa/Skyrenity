@@ -5,6 +5,7 @@ import {
   neutralControls,
 } from '../../../src/sim/flight/aircraft.ts';
 import { type FlightWorld, flatWorld } from '../../../src/sim/flight/air.ts';
+import { AIRCRAFT, LOAD } from '../../../src/app/starts.ts';
 import { FlightModel, indicated } from '../../../src/sim/flight/model.ts';
 import { DEG, geoDeg } from '../../../src/sim/math/geo.ts';
 
@@ -130,6 +131,20 @@ export function airborne(s: Start): { model: FlightModel; pilot: Pilot } {
   );
   model.settle(pilot.controls, 0.5);
   return { model, pilot };
+}
+
+/** Low over a runway, slow and with the power off. */
+export function landingStart(heightM: number): { model: FlightModel; pilot: Pilot } {
+  const p = airborne({
+    data: AIRCRAFT,
+    load: LOAD,
+    world: flatWorld(),
+    heightFt: (heightM + 1.2) / FT,
+    speedKt: 66,
+    rpm: 1300,
+    set: { flaps: 0.5 },
+  });
+  return p;
 }
 
 /** An aircraft on its wheels, settled, brakes on. */

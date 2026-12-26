@@ -1,17 +1,21 @@
 import { chaseCamera, cockpitCamera } from '../camera/shots.ts';
+import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
+import { Pointer } from '../input/pointer.ts';
 import { packAddress } from '../platform/packs.ts';
 import type { Switches } from '../platform/switches.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
-import { WorldView } from '../render/view.ts';
+import { FOV, WorldView } from '../render/view.ts';
 import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
 import { FlightModel, indicated } from '../sim/flight/model.ts';
+import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
 import { LiveWorld } from './live-world.ts';
+import { saveFlight } from './save-flight.ts';
 import { AIRCRAFT, LOAD, type StartPlace, STARTS } from './starts.ts';
 
 export type { StartPlace } from './starts.ts';
@@ -31,6 +35,10 @@ export interface HudState {
   paused: boolean;
   /** Why the flight is over, or null. */
   over: string | null;
+  /** Something that just happened, shown for a moment. */
+  note: string | null;
+  /** The mouse flies, but the browser waits for a click first. */
+  click: boolean;
   fps: number;
   gpuMs: number;
   mainMs: number;
@@ -47,6 +55,14 @@ export interface Progress {
 
 const STEP = 1 / 240;
 const FLAPS = [0, 0.5, 1];
+/** Power for one click of the mouse wheel. */
+const NOTCH = 0.05;
+/** How far the aim may lie from the nose. */
+const ASIDE = 38 * DEG;
+const ABOVE = 18 * DEG;
+
+const limit = (v: number, most: number) => Math.max(-most, Math.min(most, v));
+const share = (v: number) => Math.max(0, Math.min(1, v));
 
 /** One moment of the flight, for drawing between two steps. */
 interface Moment {
@@ -58,6 +74,12 @@ interface Moment {
 export class Simulator {
   private view!: WorldView;
   private keys!: Keyboard;
+  private pointer!: Pointer;
+  private pads!: Gamepads;
+  private readonly recorder = new FlightRecorder();
+  /** Where the mouse points: heading and angle of climb, rad. */
+  private readonly aim = { heading: 0, climb: 0 };
+  private note: { text: string; until: number } | null = null;
   private model!: FlightModel;
   private world!: LiveWorld;
   private readonly assist = new Assist();
@@ -89,9 +111,11 @@ export class Simulator {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly switches: Switches,
-    private readonly begin: { place: StartPlace; timeUtc: number },
+    private readonly begin: { place: StartPlace; timeUtc: number; mouse: boolean },
     private readonly on: {
       hud: (h: HudState) => void;
+      /** Place of the aim in the picture, 0 to 1 from the top left. Called for every picture. */
+      aim: (at: { x: number; y: number } | null) => void;
       progress: (p: Progress) => void;
       ready: () => void;
       report: (r: BenchReport) => void;
@@ -163,7 +187,13 @@ export class Simulator {
     this.view.setQuality(LEVELS[this.governor.level]!);
     this.view.timers.enabled = true;
     this.view.timers.onValue = (name, ms) => this.measured(name, ms);
-    this.keys = new Keyboard(this.canvas, (code) => this.key(code));
+    this.keys = new Keyboard((code) => this.key(code));
+    this.pointer = new Pointer(this.canvas);
+    this.pointer.flying = this.begin.mouse && !this.fixed;
+    this.pads = new Gamepads(
+      (action) => this.act(action),
+      (known) => this.tell(known ? 'Controller ready' : 'This controller is not recognized'),
+    );
     this.watcher.observe(this.canvas);
     this.updateSun();
     this.world = new LiveWorld(this.view.terrain.ground);
@@ -203,18 +233,74 @@ export class Simulator {
     }
   }
 
+  private static readonly KEYS: Record<string, PadAction | 'mouse' | 'save'> = {
+    KeyC: 'view',
+    KeyP: 'pause',
+    KeyR: 'restart',
+    KeyF: 'flapsDown',
+    KeyV: 'flapsUp',
+    KeyM: 'mark',
+    KeyK: 'save',
+    KeyN: 'mouse',
+  };
+
   private key(code: string): void {
-    if (this.bench) return;
-    const { wish } = this;
-    if (code === 'KeyC') {
-      this.inside = !this.inside;
-      this.cut = true;
-    } else if (code === 'KeyP') this.paused = !this.paused;
-    else if (code === 'KeyR' && !this.fixed) this.restart();
-    else if (code === 'KeyF') wish.flaps = FLAPS.find((f) => f > wish.flaps) ?? 1;
-    else if (code === 'KeyV') wish.flaps = FLAPS.findLast((f) => f < wish.flaps) ?? 0;
+    const action = Simulator.KEYS[code];
+    if (action) this.act(action);
+    else if (this.bench) return;
     else if (code === 'BracketRight') this.shiftTime(20);
     else if (code === 'BracketLeft') this.shiftTime(-20);
+  }
+
+  private act(action: PadAction | 'mouse' | 'save'): void {
+    if (this.bench) return;
+    const { wish, pointer } = this;
+    if (action === 'view') {
+      this.inside = !this.inside;
+      this.cut = true;
+    } else if (action === 'pause') this.paused = !this.paused;
+    else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
+    else if (this.fixed) return;
+    else if (action === 'restart') this.restart();
+    else if (action === 'flapsDown') wish.flaps = FLAPS.find((f) => f > wish.flaps) ?? 1;
+    else if (action === 'flapsUp') wish.flaps = FLAPS.findLast((f) => f < wish.flaps) ?? 0;
+    else if (action === 'mark') this.tell(`Moment ${this.recorder.mark()} marked`);
+    else if (action === 'save') {
+      saveFlight(this.recorder.file(AIRCRAFT.id, this.model.mass.kg));
+      this.tell('Flight saved to a file');
+    } else {
+      pointer.setFlying(!pointer.flying);
+      this.aimAhead();
+      this.tell(pointer.flying ? 'Flying with the mouse' : 'Flying with keys');
+    }
+  }
+
+  private tell(text: string): void {
+    this.note = { text, until: performance.now() + 2500 };
+  }
+
+  /** Puts the aim where the aircraft is going now. */
+  private aimAhead(): void {
+    const { velocity: v, euler } = this.model;
+    const speed = Math.hypot(v.x, v.y, v.z);
+    this.aim.heading = euler.heading;
+    this.aim.climb = speed > 5 ? Math.asin(limit(v.y / speed, 1)) : 0;
+  }
+
+  /** Moves the aim with the mouse, as far as the picture reaches. */
+  private moveAim(x: number, y: number): void {
+    const { heading, pitch, bank } = this.model.euler;
+    const perPixel = (FOV * DEG) / Math.max(1, this.canvas.clientHeight);
+    // In the cockpit the picture leans with the aircraft, outside it hardly does.
+    const lean = this.inside ? bank : bank * 0.12;
+    const [c, s] = [Math.cos(lean), Math.sin(lean)];
+    const right = (x * c - y * s) * perPixel;
+    const up = (-y * c - x * s) * perPixel;
+    const { aim } = this;
+    const off = aim.heading + right / Math.max(0.3, Math.cos(aim.climb)) - heading;
+    aim.heading = heading + limit(Math.atan2(Math.sin(off), Math.cos(off)), ASIDE);
+    aim.climb = pitch + limit(aim.climb + up - pitch, ABOVE);
+    aim.climb = limit(aim.climb, 35 * DEG);
   }
 
   /** Puts the aircraft back where the flight began, ready to go. */
@@ -244,26 +330,52 @@ export class Simulator {
       assist.reset(model);
     }
     this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
+    this.pointer.look.x = this.pointer.look.y = 0;
+    this.aimAhead();
+    this.recorder.note('start', this.begin.place);
   }
 
   private fly(dt: number): void {
-    const { model, assist, wish, keys } = this;
-    const { pitch, roll, yaw, power, brake } = keys.value;
-    Object.assign(wish, { pitch, roll, yaw, brake });
-    wish.throttle = Math.max(0, Math.min(1, wish.throttle + power * 0.45 * dt));
+    const { model, assist, wish, keys, pointer, aim } = this;
+    const k = keys.value;
+    const pad = this.pads.state;
+    const both = (a: number, b = 0) => limit(a + b, 1);
+    wish.pitch = both(k.pitch, pad?.pitch);
+    wish.roll = both(k.roll, pad?.roll);
+    wish.yaw = both(k.yaw, pad?.yaw);
+    wish.brake = both(k.brake, pad?.brake);
+    wish.trim = pad?.trim ?? 0;
+    // A key let go brings the wings level, a stick let go leaves the bank as it is.
+    if (Math.abs(k.roll) > 0.03) wish.level = true;
+    else if (pad && Math.abs(pad.roll) > 0.03) wish.level = false;
+    const moved = pointer.take();
+    const power = both(k.power, pad?.power) * 0.45 * dt + moved.wheel * NOTCH;
+    wish.throttle = share(wish.throttle + power);
+    wish.aim = null;
+    if (pointer.flying) {
+      const hands = Math.abs(wish.pitch) + Math.abs(wish.roll) > 0.03;
+      // Keys and sticks go first; the aim then starts again from where they left the aircraft.
+      if (hands) this.aimAhead();
+      else this.moveAim(moved.x, moved.y);
+      wish.aim = aim;
+    }
     this.owed += dt;
     while (this.owed >= STEP && !this.over) {
       this.owed -= STEP;
       this.before = this.now;
       assist.update(model, wish, STEP);
       model.step(assist.controls, STEP);
+      this.recorder.step(model, wish, STEP);
       this.now = { at: { ...model.position }, attitude: model.attitude };
       const wet = model.heightOverGround < 3 && this.world.surface(model.position) === 'water';
       if (wet && (model.struck || model.wheels.some((w) => w.onGround))) {
         this.over = 'You came down in the water.';
       } else if (model.struck) this.over = `The ${model.struck} hit the ground.`;
     }
-    if (this.over) this.owed = 0;
+    if (this.over) {
+      this.owed = 0;
+      this.recorder.note('end', this.over);
+    }
   }
 
   private shiftTime(minutes: number): void {
@@ -289,7 +401,9 @@ export class Simulator {
       height: mix(a.at.height, b.at.height),
     };
     const attitude = mixQuat(a.attitude, b.attitude, blend);
-    const look = this.keys?.look ?? { x: 0, y: 0 };
+    const own = this.pointer?.look ?? { x: 0, y: 0 };
+    const pad = this.pads?.state?.look ?? { x: 0, y: 0 };
+    const look = { x: own.x + pad.x, y: limit(own.y + pad.y, 1.3) };
     const { cg } = this.model.mass;
     const { eye } = AIRCRAFT;
     const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
@@ -324,6 +438,7 @@ export class Simulator {
       this.now = this.before = moment(this.bench.scene.at(Math.min(t, this.switches.seconds)));
     } else {
       this.keys.update(dt);
+      this.pads.update(dt);
       if (!this.paused && !this.fixed && !this.over) this.fly(dt);
       blend = this.owed / STEP;
     }
@@ -331,6 +446,7 @@ export class Simulator {
     this.world.beforeTiles(this.now.at);
     this.view.draw(this.shot(still ? 0 : dt, blend));
     this.world.afterTiles(this.now.at, dt);
+    this.showAim();
     const main = performance.now() - begin;
     this.mainMs += (main - this.mainMs) * 0.1;
     this.frames.push(real);
@@ -341,6 +457,19 @@ export class Simulator {
       this.publish();
     }
   };
+
+  private showAim(): void {
+    if (!this.pointer.flying || this.over) return this.on.aim(null);
+    const { heading, climb } = this.aim;
+    const level = Math.cos(climb);
+    this.on.aim(
+      this.view.project({
+        x: Math.sin(heading) * level,
+        y: Math.sin(climb),
+        z: -Math.cos(heading) * level,
+      }),
+    );
+  }
 
   /** Finds the refresh rate of the screen from the time between callbacks. */
   private watchRefresh(now: number): void {
@@ -427,6 +556,8 @@ export class Simulator {
       stall: model.airspeed > 15 && model.wing.stallMargin < 4 * DEG,
       paused: this.paused,
       over: this.over,
+      note: this.note && performance.now() < this.note.until ? this.note.text : null,
+      click: this.pointer.flying && !this.pointer.steering,
       fps: 1000 / mean,
       gpuMs: this.smoothed.get('frame') ?? 0,
       mainMs: this.mainMs,
@@ -441,6 +572,7 @@ export class Simulator {
     cancelAnimationFrame(this.raf);
     this.watcher.disconnect();
     this.keys?.dispose();
+    this.pointer?.dispose();
     this.view?.dispose();
   }
 }

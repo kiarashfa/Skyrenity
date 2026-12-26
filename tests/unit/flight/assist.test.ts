@@ -1,55 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { AIRCRAFT, LOAD, STARTS } from '../../../src/app/starts.ts';
-import { Assist, noWishes, settleInAir, type Wishes } from '../../../src/sim/flight/assist.ts';
+import { Assist, noWishes, settleInAir } from '../../../src/sim/flight/assist.ts';
 import { flatWorld } from '../../../src/sim/flight/air.ts';
 import { FlightModel, weigh } from '../../../src/sim/flight/model.ts';
 import { DEG, geoDeg } from '../../../src/sim/math/geo.ts';
+import { flying, play, standing } from './player.ts';
 import { landingKeys } from './key-pilot.ts';
 import { FT, kias, KT, STEP } from './pilot.ts';
-
-/** Someone with a keyboard: `keys` says each moment what is held down. */
-function play(
-  model: FlightModel,
-  assist: Assist,
-  wish: Wishes,
-  seconds: number,
-  keys: (t: number) => Partial<Wishes> | false,
-): number {
-  const held = { pitch: 0, roll: 0, yaw: 0, brake: 0 };
-  for (let t = 0; t < seconds; t += STEP) {
-    const k = keys(t);
-    if (k === false) return t;
-    for (const name of ['pitch', 'roll', 'yaw', 'brake'] as const) {
-      held[name] += ((k[name] ?? 0) - held[name]) * Math.min(1, 5 * STEP);
-    }
-    Object.assign(wish, held);
-    if (k.throttle !== undefined) wish.throttle = k.throttle;
-    if (k.flaps !== undefined) wish.flaps = k.flaps;
-    assist.update(model, wish, STEP);
-    model.step(assist.controls, STEP);
-  }
-  return seconds;
-}
-
-function standing() {
-  const model = new FlightModel(AIRCRAFT, flatWorld(), LOAD);
-  model.place(geoDeg(37.6, -122.3, 1.25), { heading: 298 * DEG, pitch: 0, bank: 0 }, 0, 0, 700);
-  const assist = new Assist();
-  assist.reset(model);
-  const wish = noWishes();
-  play(model, assist, wish, 4, () => ({ brake: 1 }));
-  return { model, assist, wish };
-}
-
-function flying(place: 'bay' | 'gate' | 'final') {
-  const { at, heading, flying: aim } = STARTS[place];
-  const model = new FlightModel(AIRCRAFT, flatWorld({ height: -3000 }), LOAD);
-  model.place(at, { heading, pitch: 0, bank: 0 }, aim!.calibrated * 1.03, aim!.climb, 2300);
-  const assist = new Assist();
-  const wish = { ...noWishes(), flaps: aim!.flaps };
-  wish.throttle = settleInAir(model, assist, aim!);
-  return { model, assist, wish, aim: aim! };
-}
 
 describe('flying with keys', () => {
   it('is loaded within its limits', () => {
@@ -185,6 +142,17 @@ describe('flying with keys', () => {
       expect(most / DEG).toBeLessThan(24);
       expect(Math.abs(model.euler.bank) / DEG).toBeLessThan(2);
     }
+  });
+
+  it('keeps the bank of a stick that is let go', () => {
+    const { model, assist, wish } = flying('bay');
+    wish.level = false;
+    play(model, assist, wish, 1.6, () => ({ roll: 0.8 }));
+    play(model, assist, wish, 2, () => ({}));
+    const { bank } = model.euler;
+    expect(bank).toBeGreaterThan(15 * DEG);
+    play(model, assist, wish, 10, () => ({}));
+    expect(Math.abs(model.euler.bank - bank)).toBeLessThan(3 * DEG);
   });
 
   it('recovers by itself when the pilot pulls too far and lets go', () => {

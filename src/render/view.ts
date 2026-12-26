@@ -48,7 +48,7 @@ export interface FrameStats {
   memoryMB: number;
 }
 
-const FOV = 52;
+export const FOV = 52;
 const FAR = 900_000;
 const REANCHOR = 4000;
 
@@ -240,6 +240,16 @@ export class WorldView {
   }
 
   /** Directions given at a place, turned into the axes of the anchor. */
+  /** Where a direction (local axes) lies in the last picture: 0 to 1 from the top left, or null. */
+  project(v: Vec3): { x: number; y: number } | null {
+    const p = new THREE.Vector3(v.x, v.y, v.z).applyQuaternion(
+      this.camera.quaternion.clone().invert(),
+    );
+    if (p.z > -0.05) return null;
+    const half = Math.tan((FOV * Math.PI) / 360) * -p.z;
+    return { x: 0.5 + p.x / half / this.camera.aspect / 2, y: 0.5 - p.y / half / 2 };
+  }
+
   private lean(p: Vec3, q: Quat): THREE.Quaternion {
     const up = new THREE.Vector3(p.x / 6.371e6, 1, p.z / 6.371e6).normalize();
     const tilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);

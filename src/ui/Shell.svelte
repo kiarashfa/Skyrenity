@@ -21,6 +21,23 @@
     ['Space', 'Brakes'],
     ['C, drag', 'Change the view, look around'],
     ['R, P', 'Start again, pause'],
+    ['M, K', 'Mark a moment, save the flight'],
+  ];
+  const mouseHelp = [
+    ['Move', 'Point where you want to fly'],
+    ['Wheel', 'More power, less power'],
+    ['Right button', 'Look around'],
+    ['N', 'Mouse on, mouse off'],
+  ];
+  const padHelp = [
+    ['Left stick', 'Nose and bank'],
+    ['Right stick', 'Look around'],
+    ['Triggers', 'Right for more power, left for less'],
+    ['Shoulders', 'Rudder, steering on the ground'],
+    ['Pad up, down', 'Trim the nose'],
+    ['Pad left, right', 'Flaps up, flaps down'],
+    ['Bottom button', 'Brakes'],
+    ['Top, left button', 'Change the view, mark a moment'],
   ];
   const hours = [
     { id: 13.6, name: 'Morning' },
@@ -34,6 +51,8 @@
   let hour = $state(19.7);
   let inside = $state(false);
   let rich = $state(false);
+  let mouse = $state(false);
+  let ring = $state<HTMLElement>();
   let message = $state('');
   let progress = $state<Progress>({ loadedMB: 0, tiles: 0, waiting: 0 });
   let hud = $state<HudState | null>(null);
@@ -52,9 +71,15 @@
       simulator = new Simulator(
         canvas,
         switches,
-        { place, timeUtc: day },
+        { place, timeUtc: day, mouse },
         {
           hud: (h) => (hud = h),
+          // Moved directly: this happens for every picture.
+          aim: (at) => {
+            if (!ring) return;
+            ring.style.opacity = at ? '1' : '0';
+            if (at) ring.style.translate = `${at.x * 100}cqw ${at.y * 100}cqh`;
+          },
           progress: (p) => (progress = p),
           ready: () => (phase = 'flying'),
           report: (r) => {
@@ -130,22 +155,36 @@
         {/each}
       </fieldset>
       <fieldset class="row">
+        <legend>Fly with</legend>
+        <label><input type="radio" name="hands" value={false} bind:group={mouse} /> Keys</label>
+        <label><input type="radio" name="hands" value={true} bind:group={mouse} /> Mouse</label>
+        <span class="aside">A controller joins in as soon as it is used.</span>
+      </fieldset>
+      <fieldset class="row">
         <legend>Picture</legend>
         <label><input type="checkbox" bind:checked={inside} /> Start in the cockpit</label>
         <label><input type="checkbox" bind:checked={rich} /> Richer picture at 30 fps</label>
       </fieldset>
       <button onclick={fly}>Start the flight</button>
-      <dl class="keys">
-        {#each keyHelp as [key, text] (key)}
-          <div>
-            <dt>{key}</dt>
-            <dd>{text}</dd>
-          </div>
-        {/each}
-      </dl>
+      {#each [{ name: 'Mouse', rows: mouseHelp }, { name: 'Keys', rows: keyHelp }, { name: 'Controller', rows: padHelp }].filter((h) => mouse || h.name !== 'Mouse') as h (h.name)}
+        <h3>{h.name}</h3>
+        <dl class="keys">
+          {#each h.rows as [key, text] (key)}
+            <div>
+              <dt>{key}</dt>
+              <dd>{text}</dd>
+            </div>
+          {/each}
+        </dl>
+      {/each}
       <p class="quiet">
-        To take off, hold W until the power is at 100%, then hold Down gently at 55 knots. The
-        brackets [ and ] move the sun, I shows measurements.
+        {#if mouse}
+          To take off, turn the wheel up to 100% power, and at 55 knots point a little above the
+          horizon.
+        {:else}
+          To take off, hold W until the power is at 100%, then hold Down gently at 55 knots.
+        {/if}
+        The brackets [ and ] move the sun, I shows measurements.
       </p>
     </div>
   {:else if phase === 'loading'}
@@ -160,6 +199,10 @@
       <p><a href={base}>Back to the start</a></p>
     </div>
   {/if}
+
+  <div class="glass" aria-hidden="true">
+    <div class="ring" bind:this={ring} hidden={phase !== 'flying'}></div>
+  </div>
 
   {#if phase === 'flying' && hud}
     <div class="hud">
@@ -179,7 +222,9 @@
       {:else}
         {#if hud.stall}<p class="warn">Stall: nose down, more power</p>{/if}
         {#if hud.brake}<p>Brakes</p>{/if}
+        {#if hud.click}<p>Click to steer with the mouse</p>{/if}
       {/if}
+      {#if hud.note}<p>{hud.note}</p>{/if}
     </div>
     <p class="credit">Map: U.S. Geological Survey, USDA</p>
     {#if stats}
@@ -265,9 +310,39 @@
     font-weight: 600;
     cursor: pointer;
   }
+  .aside {
+    color: var(--quiet);
+  }
   .quiet {
     margin-top: 1.25rem;
     color: var(--quiet);
+  }
+  h3 {
+    margin-top: 1.25rem;
+    font-weight: 600;
+  }
+  h3 + .keys {
+    margin-top: 0.25rem;
+  }
+  .glass {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    container-type: size;
+    pointer-events: none;
+  }
+  .ring {
+    position: absolute;
+    top: -16px;
+    left: -16px;
+    width: 32px;
+    height: 32px;
+    border: 3px solid #fff;
+    border-radius: 50%;
+    box-shadow:
+      0 0 0 1px #0008,
+      inset 0 0 0 1px #0008;
+    opacity: 0;
   }
   .keys {
     display: grid;
@@ -280,7 +355,7 @@
     gap: 0.75rem;
   }
   .keys dt {
-    flex: 0 0 5.5rem;
+    flex: 0 0 7.5rem;
     font-weight: 600;
   }
   .keys dd {

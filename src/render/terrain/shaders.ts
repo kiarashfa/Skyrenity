@@ -1,6 +1,7 @@
 import { GLSL_AIRPORT } from './airport-paint.ts';
 import { GRIT_METERS } from './grit.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_AIRCRAFT_SHADOW } from './aircraft-shadow.ts';
 
 export const GRID = 64;
 
@@ -75,6 +76,7 @@ ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LIGHT}
 ${GLSL_AIRPORT}
+${GLSL_AIRCRAFT_SHADOW}
 
 vec3 water(vec3 dir, float dist, vec3 photo, float sun) {
   // Two sets of waves that fade out before they get smaller than a pixel.
@@ -123,7 +125,7 @@ void main() {
   if (uAirport == 1) {
     paved = groundPaint(photo, field, fieldX, fieldY, dist, (b.y - 0.5) * near, (a.x - 0.5) * near);
   }
-  float sun = cloudShadow(vPos);
+  float sun = cloudShadow(vPos) * aircraftShadow(vPos);
   float wet = smoothstep(0.35, 0.65, s.b);
   vec3 c = vec3(0.0);
   if (wet < 1.0) {
@@ -147,7 +149,7 @@ void main() {
       tilt += (a.yz - 0.5) * 0.35 * near * (1.0 - 0.75 * paved);
     }
     vec3 n = normalize(vec3(tilt.x, sqrt(max(0.05, 1.0 - dot(tilt, tilt))), -tilt.y));
-    c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n));
+    c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * aircraftCover(vPos));
   }
   if (wet > 0.0) c = mix(c, water(dir, dist, photo, sun), wet);
   color = vec4(c, 1.0);

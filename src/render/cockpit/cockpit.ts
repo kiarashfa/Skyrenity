@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { LIGHT_KEYS, pick, type Shared } from '../shared.ts';
+import { SunShadow } from '../sun-shadow.ts';
 import { buildCockpit } from './build.ts';
 
 const VERTEX = /* glsl */ `
@@ -24,7 +25,7 @@ void main() {
   vNormal = mat3(modelMatrix) * normal;
   vColor = color;
   vSurface = surface;
-  vSun = (uSunView * vec4(position + normal * 0.004, 1.0)).xyz * 0.5 + 0.5;
+  vSun = (uSunView * vec4(position + normal * 0.004, 1.0)).xyz;
   gl_Position = uNear * viewMatrix * w;
 }`;
 
@@ -105,8 +106,6 @@ void main() {
   color = vec4(c, clamp(f * 0.35 + mark * 0.02, 0.0, 1.0));
 }`;
 
-const SHADOW_SIZE = 1024;
-
 /** The cabin around the pilot: solid parts, glass, and the shadow the sun throws inside. */
 export class Cockpit {
   readonly group = new THREE.Group();
@@ -114,26 +113,21 @@ export class Cockpit {
   readonly glass: THREE.Mesh;
   readonly triangles: number;
   private readonly near = { value: new THREE.Matrix4() };
-  private readonly sunView = { value: new THREE.Matrix4() };
   private readonly sunOn = { value: 1 };
-  private readonly shadow: THREE.WebGLRenderTarget;
+  private readonly shadow: SunShadow;
   private readonly shadowScene = new THREE.Scene();
-  private readonly shadowCamera = new THREE.OrthographicCamera(-1.15, 1.15, 1.15, -1.15, 0.1, 6);
   private readonly lastSun = new THREE.Vector3(9, 9, 9);
 
   constructor(
     private readonly shared: Shared,
-    private readonly reversed: boolean,
+    reversed: boolean,
   ) {
-    const depth = new THREE.DepthTexture(SHADOW_SIZE, SHADOW_SIZE, THREE.FloatType);
-    depth.compareFunction = reversed ? THREE.GreaterEqualCompare : THREE.LessEqualCompare;
-    depth.minFilter = depth.magFilter = THREE.LinearFilter;
-    this.shadow = new THREE.WebGLRenderTarget(SHADOW_SIZE, SHADOW_SIZE, { depthTexture: depth });
+    this.shadow = new SunShadow(1024, 1.15, new THREE.Vector3(0.3, -0.25, -0.2), reversed);
     const uniforms = {
       ...pick(shared, 'uSky', 'uNoise', 'uSunDir', ...LIGHT_KEYS),
       uNear: this.near,
-      uSunView: this.sunView,
-      uShadow: { value: depth },
+      uSunView: this.shadow.matrix,
+      uShadow: { value: this.shadow.depth },
       uSunOnRoof: this.sunOn,
     };
     const material = new THREE.ShaderMaterial({
@@ -204,20 +198,7 @@ export class Cockpit {
     const sun = this.shared.uSunDir.value.clone().applyQuaternion(back);
     if (sun.angleTo(this.lastSun) < 0.012) return false;
     this.lastSun.copy(sun);
-    const c = this.shadowCamera;
-    c.position.set(0.3, -0.25, -0.2).addScaledVector(sun, 3);
-    c.up.set(0, Math.abs(sun.y) > 0.95 ? 0 : 1, Math.abs(sun.y) > 0.95 ? 1 : 0);
-    c.lookAt(0.3, -0.25, -0.2);
-    c.updateMatrixWorld();
-    renderer.setRenderTarget(this.shadow);
-    renderer.clear(true, true, false);
-    renderer.render(this.shadowScene, c);
-    this.sunView.value.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse);
-    if (this.reversed) {
-      // Depth already runs from 0 to 1 here, so undo the shift that the shader adds.
-      const m = new THREE.Matrix4().set(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, -1, 0, 0, 0, 1);
-      this.sunView.value.premultiply(m);
-    }
+    this.shadow.draw(renderer, this.shadowScene, sun);
     return true;
   }
 

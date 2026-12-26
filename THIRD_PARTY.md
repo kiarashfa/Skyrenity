@@ -21,6 +21,11 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | FAA airport data | Position, size and markings of runways | U.S. public domain |
 | OpenStreetMap | Taxiways and aprons | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors; turned into distance maps, which are offered under the same license |
 
+## Models
+
+| Name | Used for | Terms |
+| --- | --- | --- |
+| ["Cessna 177 Cardinal"](https://sketchfab.com/3d-models/rainy-night-cessna-177-cardinal-0e04e712643041c3be6cdae51d1e3bba) by Escou | The aircraft from outside | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); modified: scene removed, simplified, resized, split into moving parts, repainted |
 
 ## License texts
 

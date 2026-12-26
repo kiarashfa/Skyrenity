@@ -179,56 +179,6 @@ function treeShape(): THREE.BufferGeometry {
   return mergeGeometries([crown, trunk.toNonIndexed()]);
 }
 
-/** An aircraft of smooth simple shapes, about 60,000 triangles. */
-export function buildAircraft(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const body = [
-    [0.05, -4.1],
-    [0.42, -3.9],
-    [0.55, -3.2],
-    [0.62, -2.2],
-    [0.66, -1.0],
-    [0.62, 0.4],
-    [0.4, 2.0],
-    [0.22, 3.4],
-    [0.08, 4.1],
-  ].map(([r, z]) => new THREE.Vector2(r!, z!));
-  const smooth = new THREE.SplineCurve(body).getPoints(110);
-  parts.push(new THREE.LatheGeometry(smooth, 128).rotateX(Math.PI / 2));
-  const wing = (w: number, chord: number, thick: number) =>
-    new THREE.SphereGeometry(0.5, 128, 64).scale(w, thick, chord);
-  parts.push(wing(11, 1.5, 0.19).translate(0, 0.72, -1.2));
-  parts.push(wing(3.4, 0.9, 0.09).translate(0, 0.1, 3.6));
-  parts.push(
-    wing(1.7, 1.1, 0.09)
-      .rotateZ(Math.PI / 2)
-      .translate(0, 0.75, 3.6),
-  );
-  for (const x of [-1.2, 1.2]) {
-    parts.push(
-      new THREE.TorusGeometry(0.17, 0.08, 24, 48).rotateY(Math.PI / 2).translate(x, -1.05, -0.6),
-    );
-    parts.push(
-      new THREE.CylinderGeometry(0.03, 0.04, 1.2, 16, 4)
-        .rotateZ(x > 0 ? 0.75 : -0.75)
-        .translate(x * 0.72, -0.72, -0.6),
-    );
-    parts.push(
-      new THREE.CylinderGeometry(0.025, 0.03, 2.2, 16, 4)
-        .rotateZ(x > 0 ? -1.0 : 1.0)
-        .translate(x * 1.15, 0.12, -1.3),
-    );
-  }
-  parts.push(
-    new THREE.TorusGeometry(0.15, 0.07, 24, 48).rotateY(Math.PI / 2).translate(0, -1.05, -3.1),
-  );
-  const all = parts.map((g) => {
-    g.deleteAttribute('uv');
-    return g;
-  });
-  return mergeGeometries(all);
-}
-
 type Kind = 'building' | 'tree' | 'object';
 
 const sceneryMaterial = (shared: Shared, kind: Kind): THREE.ShaderMaterial =>
@@ -238,24 +188,6 @@ const sceneryMaterial = (shared: Shared, kind: Kind): THREE.ShaderMaterial =>
     fragmentShader: FRAGMENT(kind),
     uniforms: pick(shared, 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
   });
-
-/** The aircraft as seen from outside. Its origin is the center of mass. */
-export function aircraftMesh(shared: Shared): THREE.Mesh {
-  // The shape is built around the cabin; this puts its wheels and wing where the masses are.
-  const g = buildAircraft().translate(0, 0.12, 0.9);
-  const n = g.getAttribute('position').count;
-  const constant = (values: number[]) =>
-    new THREE.InstancedBufferAttribute(new Float32Array(values), values.length);
-  const instanced = new THREE.InstancedBufferGeometry().copy(g as THREE.InstancedBufferGeometry);
-  instanced.setAttribute('aPlace', constant([0, 0, 0, 0]));
-  instanced.setAttribute('aSize', constant([1, 1, 1, 0]));
-  instanced.setAttribute('aTint', constant([0.72, 0.73, 0.75]));
-  instanced.instanceCount = 1;
-  const mesh = new THREE.Mesh(instanced, sceneryMaterial(shared, 'object'));
-  mesh.frustumCulled = false;
-  mesh.userData['triangles'] = (g.index?.count ?? n) / 3;
-  return mesh;
-}
 
 /** Buildings, trees and airport objects, enough of each to weigh as much as a full scene. */
 export class SceneryLoad {

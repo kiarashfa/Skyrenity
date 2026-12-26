@@ -1,22 +1,25 @@
-import { chaseCamera, cockpitCamera } from '../camera/shots.ts';
+import { ChaseCamera, cockpitCamera } from '../camera/shots.ts';
 import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { Pointer } from '../input/pointer.ts';
+import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
 import { packAddress } from '../platform/packs.ts';
 import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
+import { loadExterior } from '../render/aircraft/load.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
 import { FOV, WorldView } from '../render/view.ts';
 import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
 import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/help.ts';
-import { FlightModel, indicated } from '../sim/flight/model.ts';
+import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import { loadAirports } from '../world/airports.ts';
 import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
+import { PoseKeeper } from './aircraft-pose.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
 import { LiveWorld } from './live-world.ts';
 import { saveFlight } from './save-flight.ts';
@@ -104,6 +107,8 @@ export class Simulator {
   private note: { text: string; until: number } | null = null;
   private model!: FlightModel;
   private world!: LiveWorld;
+  private readonly chase = new ChaseCamera();
+  private readonly keeper = new PoseKeeper();
   private readonly assist = new Assist();
   private readonly wish = noWishes();
   private now: Moment;
@@ -186,8 +191,16 @@ export class Simulator {
     if (!reply.ok) throw new Error('The map data could not be loaded.');
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
-    const airports = await loadAirports(address, index.airports);
-    this.view = new WorldView(this.canvas, { index, address }, airports, {
+    const [airports, exterior] = await Promise.all([
+      loadAirports(address, index.airports),
+      loadExterior(`${packAddress('assets-core')}${AIRCRAFT.id}/`),
+    ]);
+    const craft = {
+      model: exterior,
+      lines: CARDINAL_LINES,
+      center: weigh(AIRCRAFT, LOAD).cg,
+    };
+    this.view = new WorldView(this.canvas, { index, address }, airports, craft, {
       order: s.order,
       aa: s.aa ?? 'msaa2',
       packed: s.tiles === 'bc1',
@@ -198,6 +211,7 @@ export class Simulator {
       wide: s.color === 'wide',
       sky: s.sky,
     });
+    this.view.aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === s.paint) ?? CARDINAL_PAINT[0]!);
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       if (this.disposed) return;
@@ -486,15 +500,21 @@ export class Simulator {
     const { cg } = this.model.mass;
     const { eye } = AIRCRAFT;
     const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
+    const { cut } = this;
     // Measured flights keep the eye on the stated path.
     const pose = this.inside
       ? cockpitCamera(at, attitude, this.fixed ? { x: 0, y: 0, z: 0 } : seat, look)
-      : chaseCamera(at, quatToAttitude(attitude), look, (g) => this.world.groundHeight(g));
-    const { cut } = this;
+      : this.chase.pose(
+          at,
+          quatToAttitude(attitude),
+          look,
+          (g) => this.world.groundHeight(g),
+          cut ? null : dt,
+        );
     this.cut = false;
     return {
       ...pose,
-      aircraft: { at, attitude },
+      aircraft: { at, attitude, over: at.height - this.world.groundHeight(at) },
       inside: this.inside,
       dt,
       cut,
@@ -524,6 +544,7 @@ export class Simulator {
     }
     const still = this.paused || this.over !== null;
     this.world.beforeTiles(this.now.at);
+    this.keeper.update(this.model, this.view.aircraft.pose, still ? 0 : dt);
     this.view.draw(this.shot(still ? 0 : dt, blend));
     this.world.afterTiles(this.now.at, dt);
     this.showAim();

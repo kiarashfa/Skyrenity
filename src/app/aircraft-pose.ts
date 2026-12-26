@@ -1,0 +1,45 @@
+import type { AircraftPose } from '../render/aircraft/exterior.ts';
+import type { FlightModel } from '../sim/flight/model.ts';
+
+/** Tire radius, and how far the drawn wheel stands below the one of the flight model, m. */
+const WHEELS = [
+  { radius: 0.176, lower: 0.036 },
+  { radius: 0.2065, lower: 0.016 },
+  { radius: 0.2065, lower: 0.016 },
+];
+const FULL = Math.PI * 2;
+
+/** Copies the controls, the propeller and the wheels of the flight model to the drawn aircraft. */
+export class PoseKeeper {
+  private time = 0;
+  private readonly turning = [0, 0, 0];
+
+  update(model: FlightModel, pose: AircraftPose, dt: number): void {
+    const { controls: c, data } = model;
+    this.time = (this.time + dt) % 60;
+    pose.aileronLeft = model.aileronLeft;
+    pose.aileronRight = model.aileronRight;
+    pose.flaps = model.flaps;
+    pose.rudder = model.rudder;
+    pose.tailplane = model.elevator + data.tailplane.rootIncidence;
+    pose.steer = Math.max(-1, Math.min(1, c.yaw)) * (data.wheels[0]?.steer ?? 0);
+    const speed = model.propeller?.speed ?? 0;
+    pose.propeller.speed = speed;
+    pose.propeller.angle = (pose.propeller.angle + speed * dt) % FULL;
+    const { velocity: v } = model;
+    const ground = Math.hypot(v.x, v.z);
+    model.wheels.forEach((w, k) => {
+      const [shape, seen] = [WHEELS[k], pose.wheels[k]];
+      if (!shape || !seen) return;
+      // In the air a wheel goes on turning for a while.
+      if (w.onGround) this.turning[k] = ground / shape.radius;
+      else this.turning[k]! *= Math.exp(-dt / 4);
+      seen.rolled = (seen.rolled + this.turning[k]! * dt) % FULL;
+      seen.up += (w.compression + shape.lower - seen.up) * Math.min(1, dt * 30);
+      if (dt === 0) seen.up = w.compression + shape.lower;
+    });
+    // One flash a second, fading like a lamp.
+    const t = this.time % 1;
+    pose.lamps.beacon = t < 0.28 ? Math.sin((t / 0.28) * Math.PI) * 5 : 0;
+  }
+}

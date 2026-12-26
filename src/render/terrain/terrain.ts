@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../../sim/math/geo.ts';
 import type { Airport } from '../../world/airports.ts';
-import { AirportPaint } from './airport-paint.ts';
 import type { GroundMap } from '../../sim/math/ground-map.ts';
 import { GroundMap as Map3 } from '../../sim/math/ground-map.ts';
 import { tileSpan, tileU, tileV } from '../../sim/math/mercator.ts';
@@ -9,6 +8,9 @@ import { TileLoader } from '../../world/tile-loader.ts';
 import { GroundHeights, type TileInfo, type TileTree, waterMask } from '../../world/tiles.ts';
 import type { TileResult } from '../../world/tile-worker.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import type { SunShadow } from '../sun-shadow.ts';
+import { AircraftShadow } from './aircraft-shadow.ts';
+import { AirportPaint } from './airport-paint.ts';
 import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX } from './shaders.ts';
 import { gritTexture } from './grit.ts';
 import { TilePool } from './tile-pool.ts';
@@ -57,6 +59,8 @@ export class Terrain {
   /** Above 1 when the view needs more tiles than fit: every level then ends closer to the camera. */
   private strain = 1;
 
+  readonly craft: AircraftShadow;
+
   constructor(
     renderer: THREE.WebGLRenderer,
     shared: Shared,
@@ -65,7 +69,9 @@ export class Terrain {
     layers: number,
     packed: boolean,
     airports: Airport[],
+    shadow: SunShadow,
   ) {
+    this.craft = new AircraftShadow(shadow);
     this.airports = new AirportPaint(airports, 8);
     this.airports.warm(renderer);
     this.pool = new TilePool(renderer, layers, packed);
@@ -96,6 +102,7 @@ export class Terrain {
         uNoiseOrigin: { value: new THREE.Vector2() },
         uGrit: { value: gritTexture(4) },
         ...this.airports.uniforms,
+        ...this.craft.uniforms,
       },
     });
     this.mesh = new THREE.Mesh(g, material);

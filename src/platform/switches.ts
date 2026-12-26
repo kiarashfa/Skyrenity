@@ -25,6 +25,8 @@ export interface Switches {
   color: 'small' | 'wide';
   view: 'cockpit' | 'outside' | null;
   pack: string;
+  /** Name of a paint scheme of the aircraft. */
+  paint: string | null;
 }
 
 function numbers(text: string | null): number[] | null {
@@ -59,5 +61,6 @@ export function readSwitches(search: string): Switches {
     color: one('color', ['small', 'wide']) ?? 'small',
     view: one('view', ['cockpit', 'outside']),
     pack: q.get('pack') ?? 'bay-sample',
+    paint: q.get('paint'),
   };
 }

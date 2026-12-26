@@ -30,19 +30,39 @@ export function cockpitCamera(
   return { eye: shifted(at, bodyToLocal(body, eye)), look: combine(body, head) };
 }
 
-/** Behind and above the aircraft, level with the horizon. Dragging swings it around. */
-export function chaseCamera(
-  at: Geo,
-  a: Attitude,
-  look: { x: number; y: number },
-  /** Height of the ground at a place: the camera stays above it. */
-  ground: (g: Geo) => number,
-): CameraPose {
-  const direction = { heading: a.heading - look.x, pitch: -0.1 + look.y, bank: a.bank * 0.12 };
-  const q = attitudeToQuat(direction);
-  const eye = shifted(at, rotate(q, { x: 0, y: 1.6, z: 15 }));
-  eye.height = Math.max(eye.height, ground(eye) + 1);
-  return { eye, look: q };
+/** Seconds until the camera has mostly followed a turn, and a change of the nose. */
+const FOLLOW = { heading: 0.32, pitch: 0.5 };
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+/**
+ * Behind and above the aircraft, nearly level with the horizon. It follows a little late, so that
+ * the aircraft is seen to turn and to raise its nose. Dragging swings it around.
+ */
+export class ChaseCamera {
+  private heading = 0;
+  private pitch = 0;
+
+  /** `dt` is the time since the last picture, or null when the camera jumps. */
+  pose(
+    at: Geo,
+    a: Attitude,
+    look: { x: number; y: number },
+    /** Height of the ground at a place: the camera stays above it. */
+    ground: (g: Geo) => number,
+    dt: number | null,
+  ): CameraPose {
+    const share = (time: number) => (dt === null ? 1 : 1 - Math.exp(-dt / time));
+    this.heading += wrap(a.heading - this.heading) * share(FOLLOW.heading);
+    this.pitch += (a.pitch - this.pitch) * share(FOLLOW.pitch);
+    const q = attitudeToQuat({
+      heading: this.heading - look.x,
+      pitch: -0.1 + this.pitch * 0.35 + look.y,
+      bank: a.bank * 0.12,
+    });
+    const eye = shifted(at, rotate(q, { x: 0, y: 1.5, z: 12.5 }));
+    eye.height = Math.max(eye.height, ground(eye) + 0.6);
+    return { eye, look: q };
+  }
 }
 
 const combine = (a: Quat, b: Quat): Quat => ({

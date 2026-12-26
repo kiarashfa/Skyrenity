@@ -1,6 +1,7 @@
-/** Where each pack of world data lives. A new pack is one more line here. */
+/** Where each pack of world data and models lives. A new pack is one more line here. */
 const PUBLISHED: Record<string, string> = {
   'bay-sample': '/Skyrenity-region-bay/bay-sample/',
+  'assets-core': '/Skyrenity-assets-core/',
 };
 
 /** During development packs come from a folder on this computer, see scripts/pipeline. */

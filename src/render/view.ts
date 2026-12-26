@@ -5,15 +5,19 @@ import { GroundMap } from '../sim/math/ground-map.ts';
 import { latToV } from '../sim/math/mercator.ts';
 import type { Airport } from '../world/airports.ts';
 import { type PackIndex, TileTree } from '../world/tiles.ts';
+import { Exterior } from './aircraft/exterior.ts';
+import type { ExteriorModel } from './aircraft/load.ts';
+import type { SheetLines } from './aircraft/paint.ts';
 import { Clouds } from './clouds/clouds.ts';
 import { CELL, CHARACTERS, type CloudCharacter, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
 import { FinalPicture } from './final.ts';
 import { DEPTH_SPLIT } from './glsl.ts';
 import type { AntiAlias, QualitySettings } from './quality.ts';
-import { aircraftMesh, SceneryLoad } from './scenery/load.ts';
+import { SceneryLoad } from './scenery/load.ts';
 import { createNoise, createShared, updateDepth } from './shared.ts';
 import { Sky } from './sky.ts';
+import { AircraftShadow } from './terrain/aircraft-shadow.ts';
 import { Terrain } from './terrain/terrain.ts';
 import { GpuTimers } from './timers.ts';
 
@@ -32,7 +36,8 @@ export interface ViewOptions {
 export interface Shot {
   eye: Geo;
   look: Quat;
-  aircraft: { at: Geo; attitude: Quat };
+  /** `over` is the height over the ground, m. */
+  aircraft: { at: Geo; attitude: Quat; over: number };
   inside: boolean;
   dt: number;
   /** The camera jumped: nothing from earlier frames may be reused. */
@@ -80,7 +85,7 @@ export class WorldView {
   private readonly clouds: Clouds;
   private readonly cockpit: Cockpit;
   private readonly load: SceneryLoad | null;
-  private readonly aircraft: THREE.Mesh;
+  readonly aircraft: Exterior;
   private readonly final: FinalPicture;
   private target: THREE.WebGLRenderTarget | null = null;
   private settings!: QualitySettings;
@@ -96,6 +101,7 @@ export class WorldView {
     readonly canvas: HTMLCanvasElement,
     pack: { index: PackIndex; address: string },
     airports: Airport[],
+    craft: { model: ExteriorModel; lines: SheetLines; center: Vec3 },
     readonly options: ViewOptions,
   ) {
     const gl = canvas.getContext('webgl2', {
@@ -130,7 +136,14 @@ export class WorldView {
     this.clouds = new Clouds(this.shared);
     this.cockpit = new Cockpit(this.shared, this.reversed);
     this.load = options.load ? new SceneryLoad(this.shared) : null;
-    this.aircraft = aircraftMesh(this.shared);
+    const { x, y, z } = craft.center;
+    this.aircraft = new Exterior(
+      this.shared,
+      craft.model,
+      craft.lines,
+      new THREE.Vector3(y, -z, -x),
+      this.reversed,
+    );
     this.final = new FinalPicture(this.shared);
     const packed = options.packed && gl.getExtension('WEBGL_compressed_texture_s3tc_srgb') !== null;
     this.terrain = new Terrain(
@@ -141,6 +154,7 @@ export class WorldView {
       packed ? 420 : 260,
       packed,
       airports,
+      this.aircraft.shadow,
     );
     this.compose();
   }
@@ -174,13 +188,17 @@ export class WorldView {
       for (const [name, meshes] of this.load.parts()) add(name, order++, meshes, world);
       this.scene.add(this.load.group);
     }
-    add('aircraft', order++, [this.aircraft], world);
-    this.scene.add(this.aircraft);
+    add('aircraft', order++, [this.aircraft.skin], world);
+    this.scene.add(this.aircraft.group);
     add('terrain', 20, [this.terrain.mesh], world);
     add('sky', 30, [this.sky.mesh], world);
+    // See-through parts come last: the world behind them is there by then.
+    add('aircraft', 40, [this.aircraft.glass], world);
+    add('aircraft', 41, [this.aircraft.disc], world);
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.sky.mesh);
     // After the last draw the samples of each pixel are joined; that time gets its own name.
-    for (const m of [this.sky.mesh, this.cockpit.glass]) {
+    const { glass, disc } = this.aircraft;
+    for (const m of [this.sky.mesh, glass, disc, this.cockpit.glass]) {
       m.onAfterRender = () => this.timers.part('join samples');
     }
   }
@@ -342,9 +360,11 @@ export class WorldView {
       );
     }
     const a = this.frame.toLocal(shot.aircraft.at);
-    this.aircraft.visible = !shot.inside;
-    this.aircraft.position.set(a.x - eye.x, a.y - eye.y, a.z - eye.z);
-    this.aircraft.quaternion.copy(attitude);
+    const { aircraft } = this;
+    aircraft.group.position.set(a.x - eye.x, a.y - eye.y, a.z - eye.z);
+    aircraft.group.quaternion.copy(attitude);
+    aircraft.group.updateMatrixWorld();
+    aircraft.update(shot.inside);
 
     this.timers.begin();
     this.timers.part('tables');
@@ -354,6 +374,13 @@ export class WorldView {
       this.timers.part('cabin shadow');
       this.cockpit.updateShadow(renderer);
     }
+    const sunHeight = shared.uSunDir.value.y;
+    const { over } = shot.aircraft;
+    if (!shot.inside || AircraftShadow.shows(over, sunHeight)) {
+      this.timers.part('aircraft shadow');
+      aircraft.updateShadow(renderer);
+    }
+    this.terrain.craft.update(aircraft.group, over, sunHeight);
 
     // Unshifted, for looking up earlier frames.
     const view = new THREE.Matrix4().multiplyMatrices(
@@ -439,7 +466,7 @@ export class WorldView {
     this.clouds.dispose();
     this.cockpit.dispose();
     this.load?.dispose();
-    this.aircraft.geometry.dispose();
+    this.aircraft.dispose();
     this.final.dispose();
     this.target?.dispose();
     this.renderer.dispose();

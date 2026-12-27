@@ -357,6 +357,11 @@ def read_part(job):
     if small.sum() > 8:
         t = cKDTree(middle[small])
         beside[small] = [len(v) - 1 for v in t.query_ball_point(middle[small], 32)]
+    # Large houses far from homes are offices, not flats.
+    homes = np.full(len(out), 99)
+    is_home = (size < 330) & (height < 10)
+    if (~is_home).any():
+        homes[~is_home] = [len(v) for v in cKDTree(middle[is_home]).query_ball_point(middle[~is_home], 110)] if is_home.any() else 0
     chance = np.random.default_rng(x * 65536 + y).integers(0, 8, len(out))
     done = []
     for n, b in enumerate(out):
@@ -376,7 +381,9 @@ def read_part(job):
             elif area > 700 and tall < 8:
                 style = SHOP
             else:
-                style = FLATS
+                style = OFFICE if homes[n] < 9 and area > 260 else FLATS
+        if style == SHOP and tall > 8.5:
+            style = OFFICE
         if style in (OFFICE, SHOP, FLATS) and tall > 60:
             style = TOWER if chance[n] < 5 else OFFICE
         kind = b[6]

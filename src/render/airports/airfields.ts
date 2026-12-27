@@ -1,10 +1,17 @@
 import * as THREE from 'three';
 import { DEG, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
-import { type Airfield, PARKED, readAirfield } from '../../world/airfields.ts';
+import {
+  type Airfield,
+  fillPlaces,
+  type ParkedKind,
+  PLACES,
+  readAirfield,
+} from '../../world/airfields.ts';
 import type { AirportEntry } from '../../world/airports.ts';
 import { markMaterial } from '../city/landmarks.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { layOut, passing, type Square } from '../squares.ts';
+import { liveriesOf, liveryUniforms } from './liveries.ts';
 import { LAMP_FRAGMENT, LAMP_VERTEX, PARKED_FRAGMENT, PARKED_VERTEX } from './shaders.ts';
 
 /** Airports are loaded this close to the aircraft and let go beyond the second distance, m. */
@@ -13,13 +20,13 @@ const LEAVE = 16_000;
 /** Way at which thin parts are left out, and all that stands there except aircraft, m. */
 const THIN = 1600;
 const FAR = 9000;
-/** How far the kinds of aircraft are seen, m. */
-const SEEN = [3200, 3200, 3800, 4500, 8500, 9500];
+/** How far aircraft of each class are seen, m. */
+const SEEN = [3200, 3800, 4500, 8500, 9500];
 const AGAIN = 10_000;
 
 /** Aircraft that stand on the airports, see scripts/pipeline/parked.py. */
 export interface ParkedShapes {
-  index: { corners: number; kinds: { name: string; from: number; triangles: number }[] };
+  index: { corners: number; kinds: ParkedKind[] };
   mesh: ArrayBuffer;
 }
 
@@ -58,7 +65,7 @@ export class Airfields {
   private readonly lamps: THREE.ShaderMaterial;
   private readonly corners: Record<'position' | 'normal' | 'aColor', THREE.BufferAttribute>;
   private readonly faces: THREE.BufferAttribute;
-  private readonly kinds: ParkedShapes['index']['kinds'];
+  private readonly kinds: ParkedKind[];
   private frame: LocalFrame | null = null;
   private count = 0;
 
@@ -71,16 +78,23 @@ export class Airfields {
   ) {
     this.solid = markMaterial(shared, ground);
     const uniforms = { ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground };
-    this.parked = PARKED.map(
-      (_, k) =>
-        new THREE.ShaderMaterial({
-          glslVersion: THREE.GLSL3,
-          vertexShader: PARKED_VERTEX,
-          fragmentShader: PARKED_FRAGMENT,
-          uniforms: { ...uniforms, uFar: { value: SEEN[k]! }, uSmall: { value: k < 3 ? 1 : 0 } },
-          side: THREE.DoubleSide,
-        }),
-    );
+    this.kinds = shapes.index.kinds;
+    this.parked = this.kinds.map((k) => {
+      const place = PLACES.indexOf(k.class as (typeof PLACES)[number]);
+      return new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3,
+        vertexShader: PARKED_VERTEX,
+        fragmentShader: PARKED_FRAGMENT,
+        uniforms: {
+          ...uniforms,
+          ...liveryUniforms(liveriesOf(k.class)),
+          uFar: { value: SEEN[place] ?? 4000 },
+          uShape: { value: new THREE.Vector3(k.body[0], k.body[1], k.length) },
+          uFin: { value: new THREE.Vector4(...k.fin) },
+        },
+        side: THREE.DoubleSide,
+      });
+    });
     this.lamps = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: LAMP_VERTEX,
@@ -88,7 +102,6 @@ export class Airfields {
       uniforms: { uPixels: { value: 1000 } },
     });
     const n = shapes.index.corners;
-    this.kinds = shapes.index.kinds;
     this.faces = new THREE.BufferAttribute(new Uint32Array(shapes.mesh, 16 * n), 1);
     const whole = new THREE.BufferGeometry();
     const places = new THREE.BufferAttribute(new Float32Array(shapes.mesh, 0, 3 * n), 3);
@@ -144,7 +157,7 @@ export class Airfields {
       }
       group.quaternion.copy(p.turn);
       const near = way - p.reach;
-      group.visible = near < SEEN[5]!;
+      group.visible = near < SEEN[4]!;
       const { header, things } = p;
       things!.visible = near < FAR;
       things!.geometry.setDrawRange(0, 3 * (near < THIN ? header!.triangles : header!.thick));
@@ -180,21 +193,22 @@ export class Airfields {
     p.things = new THREE.Mesh(g, this.solid);
     p.header = header;
     add(p.things);
-    PARKED.forEach((_, k) => {
-      const those = header.aircraft.filter((a) => a[0] === k);
-      const kind = this.kinds[k]!;
+    const all = fillPlaces(header, this.kinds);
+    this.kinds.forEach((kind, k) => {
+      const those = all.filter((a) => a.kind === k);
       if (!those.length) return;
       const i = new THREE.InstancedBufferGeometry();
       for (const [name, a] of Object.entries(this.corners)) i.setAttribute(name, a);
       i.setIndex(this.faces);
       i.setDrawRange(3 * kind.from, 3 * kind.triangles);
-      const spots = Float32Array.from(those.flatMap((a) => a.slice(1, 5)));
+      const spots = Float32Array.from(those.flatMap((a) => a.spot));
       i.setAttribute('aSpot', new THREE.InstancedBufferAttribute(spots, 4));
-      const paint = Float32Array.from(those, (a) => a[5]);
+      const schemes = liveriesOf(kind.class).length;
+      const paint = Float32Array.from(those, (a) => a.chance % schemes);
       i.setAttribute('aPaint', new THREE.InstancedBufferAttribute(paint, 1));
       i.instanceCount = those.length;
       const around = new THREE.Box3();
-      for (const a of those) around.expandByPoint(new THREE.Vector3(a[1], a[2], a[3]));
+      for (const a of those) around.expandByPoint(new THREE.Vector3(...a.spot.slice(0, 3)));
       i.boundingSphere = around.expandByScalar(40).getBoundingSphere(new THREE.Sphere());
       add(new THREE.Mesh(i, this.parked[k]!));
     });

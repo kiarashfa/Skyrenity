@@ -2,7 +2,7 @@ import { DASH, ROAD_HALF } from '../../world/roads.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT } from '../glsl.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
 
-const HALF = `const float ROAD_HALF[10] = float[10](${ROAD_HALF.map((v) => v.toFixed(2)).join(', ')});`;
+const HALF = `const float ROAD_HALF[${ROAD_HALF.length}] = float[${ROAD_HALF.length}](${ROAD_HALF.map((v) => v.toFixed(2)).join(', ')});`;
 /** Largest way from the middle of a road that the map can hold, m. */
 const FAR = 16;
 
@@ -66,6 +66,14 @@ float roadLine(float off, float at, float half_, float w) {
 vec3 roadPaint(int kind, float off, float row, float w, float grain) {
   const vec3 WHITE = vec3(0.52);
   const vec3 YELLOW = vec3(0.50, 0.30, 0.035);
+  if (kind == 10) {
+    // Parking lot: places with white lines between them, twice in each half of a dash and its gap.
+    vec3 c = vec3(0.118, 0.115, 0.111) * (0.84 + 0.32 * grain);
+    float side = abs(fract(row * 2.0 + 0.5) - 0.5) * ${(DASH / 4).toFixed(2)};
+    float place = smoothstep(3.2, 3.35, off) * (1.0 - smoothstep(8.2, 8.35, off));
+    float line = clamp((0.055 + 0.5 * w - side) / w, 0.0, 1.0) * min(1.0, 0.11 / w);
+    return mix(c, WHITE * 0.85, place * line);
+  }
   if (kind == 9) {
     // Railway: rails on brown gravel.
     vec3 c = vec3(0.135, 0.115, 0.095) * (0.8 + 0.5 * grain);
@@ -116,7 +124,7 @@ float groundRoads(inout vec3 color, vec3 pos, float dist, float grain) {
   float off = r.r * ${FAR.toFixed(1)};
   if (off > 11.0) return 0.0;
   int kind = int(texelFetch(uRoads, ivec3(ivec2(q * 2048.0), int(layer)), 0).b * 16.0);
-  if (kind > 9) return 0.0;
+  if (kind > 10) return 0.0;
   // Width of the pixel on the ground, across the line of sight.
   float w = max(dist * 0.0011, texel * 0.35);
   float cover = clamp((ROAD_HALF[kind] - off) / max(w, texel * 0.5) + 0.5, 0.0, 1.0);

@@ -42,7 +42,7 @@ CELLS, EDGE = 768, 24
 GROWTH = 1.0353
 OAK, ROUND, STREET, GUM, REDWOOD, PINE, CYPRESS, PALM = range(8)
 # Half the width of roads that no trunk stands on, by kind (roads.py), m.
-ROAD = (8.5, 4.5, 8, 7.5, 7, 6, 5, 3, 1.5, 3)
+ROAD = (8.5, 4.5, 8, 7.5, 7, 6, 5, 3, 1.5, 3, 3)
 
 SOURCES = """# Trees
 

@@ -7,7 +7,7 @@ import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
 import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
 import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
-import { readAirfield } from '../../src/world/airfields.ts';
+import { type AirfieldHeader, fillPlaces, readAirfield } from '../../src/world/airfields.ts';
 import { plantTrees, readTrees } from '../../src/world/trees.ts';
 import { readLand, readSea } from '../../src/world/land.ts';
 import { waveField } from '../../src/render/terrain/waves.ts';
@@ -298,7 +298,7 @@ describe('buildings', () => {
 });
 
 describe('airfields', () => {
-  const header = {
+  const header: AirfieldHeader = {
     corners: 3,
     triangles: 1,
     thick: 0,
@@ -326,6 +326,44 @@ describe('airfields', () => {
     expect([...f.places]).toEqual(places);
     expect([...f.colors.subarray(0, 4)]).toEqual([200, 100, 50, 0]);
     expect([...f.faces]).toEqual([0, 1, 2]);
+  });
+
+  it('put the nose wheel of any aircraft on the mark', () => {
+    const kind = (name: string, often: number, wheel: number) => ({
+      name,
+      class: 'jet',
+      often,
+      wheel,
+      length: 30,
+      body: [3, 2] as [number, number],
+      fin: [-15, -10, 4, 9] as [number, number, number, number],
+      from: 0,
+      triangles: 1,
+    });
+    const kinds = [
+      { ...kind('heavy', 1, 20), class: 'heavy' },
+      kind('jet', 3, 12.8),
+      kind('prop', 1, 10),
+    ];
+    const place = (chance: number): [number, number, number, number, number, number] => [
+      3,
+      100,
+      5,
+      50,
+      90,
+      chance,
+    ];
+    const all = {
+      ...header,
+      aircraft: [place(0), place(255), place(3 * 256 + 255), [0, 0, 0, 0, 0, 0]],
+    };
+    const parked = fillPlaces(all as AirfieldHeader, kinds);
+    // Nothing fits on the small place. One in four on the others is the smaller aircraft.
+    expect(parked.map((p) => p.kind)).toEqual([1, 2, 2]);
+    expect(parked[0]!.spot).toEqual([100, 5, 50, 90]);
+    expect(parked[1]!.spot[0]).toBeCloseTo(102.8);
+    expect(parked[1]!.spot[2]).toBeCloseTo(50);
+    expect(parked[2]!.chance).toBe(3);
   });
 
   it('refuse other files', async () => {

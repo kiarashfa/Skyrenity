@@ -1,5 +1,8 @@
-/** Kinds of ways in the order of scripts/pipeline/roads.py, with half the width of their pavement, m. */
-export const ROAD_HALF = [7.75, 3.5, 7, 6.5, 6, 5.25, 4.5, 2.5, 1.5, 1.6];
+/**
+ * Kinds of ways in the order of scripts/pipeline/roads.py, with half the width of their pavement, m.
+ * The last one is a way through a parking lot, with the places on both sides.
+ */
+export const ROAD_HALF = [7.75, 3.5, 7, 6.5, 6, 5.25, 4.5, 2.5, 1.5, 1.6, 8.7];
 /** A dash and the gap after it, m. */
 export const DASH = 12.2;
 

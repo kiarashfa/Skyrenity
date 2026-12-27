@@ -1,12 +1,31 @@
-/** Kinds of parked aircraft in the order of scripts/pipeline/parked.py. */
-export const PARKED = ['high', 'low', 'twin', 'business', 'jet', 'heavy'] as const;
+/** Classes of places for aircraft in the order of scripts/pipeline/airfield.py. */
+export const PLACES = ['small', 'twin', 'business', 'jet', 'heavy'] as const;
+/** Where the nose wheel stands on such a place, m ahead of its middle. */
+const WHEEL = [1.75, 3.7, 5.0, 12.8, 22.3];
+
+/** A kind of aircraft, see scripts/pipeline/parked.py. */
+export interface ParkedKind {
+  name: string;
+  class: string;
+  /** How often it stands on a place of its class, against the others. */
+  often: number;
+  length: number;
+  wheel: number;
+  body: [number, number];
+  fin: [number, number, number, number];
+  from: number;
+  triangles: number;
+}
 
 export interface AirfieldHeader {
   corners: number;
   triangles: number;
   /** Triangles without the thin parts, which come last. */
   thick: number;
-  /** Kind, east, up and south of the airport's origin (m), heading (degrees), number for the paint. */
+  /**
+   * Class of place, east, up and south of the airport's origin (m), heading (degrees), a number by
+   * chance from 0 to 65535. Which aircraft stands there in which colors is decided here, not in the file.
+   */
   aircraft: [number, number, number, number, number, number][];
   /** East, up, south, heading of a landing aircraft, angle at which red turns to white (degrees). */
   lamps: [number, number, number, number, number][];
@@ -38,4 +57,28 @@ export async function readAirfield(buffer: ArrayBuffer): Promise<Airfield> {
     colors: new Uint8Array(raw, 12 * n, 4 * n),
     faces: new Uint32Array(raw, 16 * n),
   };
+}
+
+export interface Parked {
+  kind: number;
+  /** East, up, south and heading. */
+  spot: [number, number, number, number];
+  chance: number;
+}
+
+/** Chooses an aircraft for each place, always the same one. */
+export function fillPlaces(header: AirfieldHeader, kinds: ParkedKind[]): Parked[] {
+  const out: Parked[] = [];
+  for (const [place, e, up, s, heading, chance] of header.aircraft) {
+    const fitting = kinds.map((k, i) => ({ k, i })).filter(({ k }) => k.class === PLACES[place]);
+    let left = ((chance & 255) / 256) * fitting.reduce((sum, { k }) => sum + k.often, 0);
+    const one = fitting.find(({ k }) => (left -= k.often) < 0);
+    if (!one) continue;
+    // Whatever its size, its nose wheel stands on the mark.
+    const on = WHEEL[place]! - one.k.wheel;
+    const a = (heading * Math.PI) / 180;
+    const spot: Parked['spot'] = [e + Math.sin(a) * on, up, s - Math.cos(a) * on, heading];
+    out.push({ kind: one.i, spot, chance: chance >> 8 });
+  }
+  return out;
 }

@@ -113,7 +113,23 @@ void main() {
   // The pictures are warm. Pavement and roofs are gray.
   vec4 kinds = texture(uKinds, vUvLayer);
   float town = kinds.b;
+  /** Gardens and other soft ground between houses. */
+  float yards = 0.0;
   photo = mix(photo, dot(photo, vec3(0.2126, 0.7152, 0.0722)) * vec3(0.96, 0.95, 0.93), 0.75 * town);
+  // The pictures of yards and parking lots are full of cars, shadows and roofs that lean over. There the
+  // ground takes the even color of its surroundings, and pavement never leaves the range of asphalt.
+  float even = smoothstep(0.25, 0.7, town) * (1.0 - smoothstep(2200.0, 5200.0, dist));
+  if (even > 0.0) {
+    vec2 step_ = max(abs(dFdx(vUvLayer.xy)), abs(dFdy(vUvLayer.xy)));
+    float meters = length(fwidth(vPos)) / max(length(step_) * 512.0, 1.0e-6);
+    vec3 soft = fromPhoto(textureLod(uPicture, vUvLayer, clamp(log2(26.0 / meters), 2.0, 7.0)).rgb);
+    float light = max(dot(soft, vec3(0.2126, 0.7152, 0.0722)), 0.002);
+    float tint = (max(soft.r, max(soft.g, soft.b)) - min(soft.r, min(soft.g, soft.b))) / max(max(soft.r, soft.g), 0.002);
+    yards = smoothstep(0.16, 0.34, tint) * even;
+    vec3 lot = mix(vec3(light), soft, 0.25) * clamp(light * 0.7, 0.092, 0.126) / light;
+    vec3 yard = soft * clamp(light, 0.07, 0.15) / light;
+    photo = mix(photo, mix(lot, yard, yards), even * 0.92);
+  }
   vec4 a = texture(uNoise, vGround * 0.13);
   vec4 b = texture(uNoise, vGround * 0.011);
   float near = 1.0 - smoothstep(600.0, 3000.0, dist);
@@ -143,7 +159,7 @@ void main() {
     photo *= mix(1.0 + (b.y - 0.5) * 0.35 * near, 1.0, paved);
     tilt += (a.yz - 0.5) * 0.2 * near * (1.0 - 0.75 * paved);
     scannedGround(photo, tilt, vUvLayer, vScan, scanX, scanY, dist, vHeight,
-      length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved, fieldEdge);
+      length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved, max(fieldEdge, yards * 0.8));
   }
   // Under trees little light arrives.
   photo *= 1.0 - 0.6 * smoothstep(0.35, 0.9, kinds.g) * (1.0 - paved) * (1.0 - smoothstep(2600.0, 4400.0, dist));

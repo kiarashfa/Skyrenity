@@ -1,24 +1,23 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
+import { GLSL_LIVERY } from './liveries.ts';
 
 export const PARKED_VERTEX = /* glsl */ `
 in vec4 aColor;
 /** Place from the origin of the airport and heading. */
 in vec4 aSpot;
+/** Number of the paint scheme. */
 in float aPaint;
 uniform vec2 uLandEye;
 uniform vec2 uLandMeter;
 /** Beyond this way aircraft of this kind are not drawn, m. */
 uniform float uFar;
-/** Whether this is a small aircraft: those have more colors. */
-uniform float uSmall;
 out vec3 vPos;
 out vec3 vNormal;
-out vec3 vColor;
-out float vGloss;
+out vec4 vColor;
+out vec2 vAt;
 out vec2 vLand;
-const vec3 TRIM[8] = vec3[8](vec3(0.30, 0.03, 0.025), vec3(0.02, 0.06, 0.24), vec3(0.015, 0.17, 0.13), vec3(0.02, 0.025, 0.05),
-  vec3(0.42, 0.13, 0.02), vec3(0.06, 0.20, 0.42), vec3(0.16, 0.16, 0.17), vec3(0.36, 0.25, 0.03));
+flat out int vPaint;
 void main() {
   float a = radians(aSpot.w);
   // The model looks along x; heading 0 is north, which is the negative z axis.
@@ -28,23 +27,9 @@ void main() {
   vPos = (modelMatrix * vec4(p, 1.0)).xyz;
   vec3 n = ahead * normal.x + vec3(0.0, normal.y, 0.0) + right * normal.z;
   vNormal = mat3(modelMatrix) * n;
-  int paint = int(aPaint + 0.5);
-  float code = aColor.a;
-  vec3 c = pow(aColor.rgb / 255.0, vec3(2.2)) * 0.9;
-  vec3 trim = TRIM[paint & 7];
-  if (code > 1.5) c = trim;
-  else if (code > 0.5) {
-    int body = paint >> 3;
-    if (uSmall > 0.5) {
-      if (body == 1 || body == 2) c *= vec3(0.80, 0.68, 0.46);
-      else if (body == 3) c = trim * 1.1 + 0.02;
-      else if (body == 4) c = vec3(0.50, 0.33, 0.03);
-      else if (body < 8) c *= 0.72;
-    } else if (body < 4) c = mix(c, trim, 0.75);
-    else if (body < 10) c *= vec3(0.62, 0.64, 0.67);
-  }
-  vColor = c;
-  vGloss = dot(aColor.rgb, vec3(1.0)) < 100.0 && code < 0.5 ? 0.09 : 0.045;
+  vColor = vec4(pow(aColor.rgb / 255.0, vec3(2.2)) * 0.9, aColor.a);
+  vAt = position.xy;
+  vPaint = int(aPaint + 0.5);
   vLand = uLandEye + vPos.xz * uLandMeter;
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
   if (length(vPos) > uFar) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
@@ -53,27 +38,32 @@ void main() {
 export const PARKED_FRAGMENT = /* glsl */ `
 in vec3 vPos;
 in vec3 vNormal;
-in vec3 vColor;
-in float vGloss;
+in vec4 vColor;
+in vec2 vAt;
 in vec2 vLand;
+flat in int vPaint;
 out vec4 color;
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LIGHT}
 ${GLSL_LAND}
+${GLSL_LIVERY}
 void main() {
   vec3 dir = normalize(vPos);
   vec3 n = normalize(vNormal);
   if (dot(n, dir) > 0.0) n = -n;
+  int part = int(vColor.a + 0.5);
+  vec3 base = part == 0 ? vColor.rgb : livery(vPaint, part, vAt);
+  float gloss = part == 0 && dot(vColor.rgb, vec3(1.0)) < 0.1 ? 0.09 : 0.045;
   vec2 land = landLight(vLand);
   float sun = land.x * cloudShadow(vPos);
-  vec3 c = vColor * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y);
+  vec3 c = base * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y);
   // Light from the pavement below.
   vec3 floor_ = vec3(0.22) * (uSunColor * max(uSunDir.y, 0.0) * sun + uAmbientUp * 0.5);
-  c += vColor * floor_ * 0.35 * max(-n.y, 0.0);
+  c += base * floor_ * 0.35 * max(-n.y, 0.0);
   vec3 ray = reflect(dir, n);
   vec3 seen = mix(floor_, skyColor(normalize(vec3(ray.x, max(ray.y, 0.0) + 0.02, ray.z))), smoothstep(-0.08, 0.06, ray.y));
-  c += seen * (vGloss + (0.9 - vGloss) * pow(1.0 - max(dot(-dir, n), 0.0), 5.0));
+  c += seen * (gloss + (0.9 - gloss) * pow(1.0 - max(dot(-dir, n), 0.0), 5.0));
   c += uSunColor * sun * 0.7 * pow(max(dot(ray, uSunDir), 0.0), 180.0);
   color = vec4(c, 1.0);
 }`;

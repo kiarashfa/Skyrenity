@@ -9,8 +9,8 @@ Airliners stand on the mapped stands, as many as fit side by side. Runs after bu
 
 File "SKO1": length of the header, header (JSON), then packed with deflate, for all corners east, up and
 south from the airport's origin at sea level (three 32 bit numbers), then their colors (sRGB and a spare byte), then the
-triangles (32 bit numbers), thin parts last. The header lists the aircraft (kind of parked.py, east, up,
-south, heading in degrees, number for the paint) and the glide path lights (east, up, south, heading of
+triangles (32 bit numbers), thin parts last. The header lists the places of aircraft (class of PLACES, east,
+up, south, heading in degrees, a number by chance: which aircraft it is, the simulator decides) and the glide path lights (east, up, south, heading of
 the landing aircraft, angle at which red turns to white).
 """
 
@@ -37,7 +37,7 @@ from landmarks import Shape
 from tilemath import HALF
 from trees import places, unpack
 
-KINDS = ("high", "low", "twin", "business", "jet", "heavy")
+PLACES = ("small", "twin", "business", "jet", "heavy")
 # Length, span, way from the middle of the wing to the nose wheel.
 SIZES = {"small": (7.6, 11.0), "twin": (10.9, 14.8), "business": (16.6, 16.0), "jet": (39.8, 35.6), "heavy": (67.3, 62.0)}
 WHEEL = {"jet": 12.8, "heavy": 22.3}
@@ -46,9 +46,19 @@ WHITE, GRAY, STEEL, DARK = (226, 226, 222), (150, 152, 152), (128, 132, 136), (4
 YELLOW, ORANGE, RED, BLACK = (222, 170, 30), (222, 98, 30), (176, 34, 30), (22, 22, 24)
 EARTH = 6.371e6
 
+# Large aircraft away from the gates, as they stood in the aerial pictures: class, place, direction.
+SFO_PARKED = [
+    ("heavy", -872, 958, 164), ("heavy", -898, 878, 180), ("heavy", -748, 892, 180), ("heavy", -748, 818, 180), ("heavy", -698, 855, 180), ("heavy", -698, 782, 180), ("heavy", -698, 710, 180), ("heavy", -698, 638, 180), ("heavy", -620, 848, -90), ("jet", -318, 922, -110), ("jet", -282, 902, 200), ("jet", -280, 852, 180), ("jet", -298, 678, 180), ("business", -1101, 645, 0), ("business", -1101, 575, 180), ("business", -1046, 598, 180), ("business", -1046, 570, 180),
+    ("heavy", -2128, 1355, -60), ("heavy", -1965, 1290, -120), ("heavy", -1860, 1230, -120), ("heavy", -2372, 898, 30), ("heavy", -2315, 855, 40), ("heavy", -2225, 728, 0), ("heavy", -2182, 685, -90), ("jet", -2160, 1072, -65), ("jet", -2146, 1038, -90), ("jet", -2115, 1068, 235), ("jet", -2095, 1050, 205), ("jet", -2198, 1050, 0), ("jet", -2198, 1008, 0), ("jet", -2148, 985, 90), ("jet", -2105, 992, 205), ("jet", -2188, 968, 150), ("jet", -2094, 950, 180), ("jet", -2111, 735, -100), ("jet", -2085, 682, 205), ("jet", -2148, 720, 115), ("jet", -2095, 655, -20),
+]
+OAK_PARKED = [
+    ("jet", 859, -1222, -90), ("jet", 942, -1222, -90), ("jet", 1018, -1222, -90), ("jet", 1079, -1228, -90), ("jet", 870, -1278, -90), ("jet", 904, -1252, -90), ("jet", 942, -1278, -90), ("jet", 988, -1252, -90), ("jet", 1048, -1250, -90), ("jet", 1026, -1281, -90), ("jet", 1068, -1281, -90), ("jet", 1129, -1268, -90), ("jet", 1214, -1275, -90), ("jet", 1255, -1275, -90), ("jet", 1302, -1274, -90), ("jet", 1343, -1275, -90), ("jet", 960, -1065, -90), ("jet", 1004, -1065, -90), ("jet", 1045, -1065, -90), ("jet", 928, -1072, -45), ("jet", 999, -970, 90), ("business", 1040, -970, 90), ("heavy", 798, -935, 12),
+]
+
 # What the open data does not tell. Places in the space of each airport, m.
 HAND = {
-    "KSFO": {"wide": ("A", "G"), "socks": [(330, -160), (1500, 170), (-1500, 175)]},
+    "KSFO": {"wide": ("A", "G"), "socks": [(330, -160), (1500, 170), (-1500, 175)], "parked": SFO_PARKED},
+    "KOAK": {"parked": OAK_PARKED},
     "KSQL": {"socks": [(-5, 100)]},
     # Rows of tie-downs that were empty on the day of the picture: middle, direction, places on each side.
     "KHAF": {"socks": [(30, 113)], "rows": [(249, 356, 98, 3), (287, 367, 98, 3), (321, 374, 98, 3), (100, 396, 98, 3), (131, 405, 98, 3), (163, 412, 98, 3)]},
@@ -322,7 +332,22 @@ class Field:
             if min(ends) < around - 4 or sorted(ends)[1] < around + 7 or sum(e > around + 13 for e in ends) < 2 or (self.large and weak):
                 continue
             count += self.park(kind, self.low[0] + (i0 + a + 0.5) * STEP, self.low[1] + (j0 + b + 0.5) * STEP, turn, 0.2, 0.55)
+        # Rows were not full on that day: some gaps beside an aircraft get another one.
+        for kind, px, py, turn in list(self.aircraft):
+            if kind != "small":
+                continue
+            for side in (-1, 1):
+                if self.random.random() < 0.35:
+                    qx, qy = px - side * 12.2 * math.sin(turn), py + side * 12.2 * math.cos(turn)
+                    b, a = int((qy - self.low[1]) / STEP) - j0, int((qx - self.low[0]) / STEP) - i0
+                    cells = self.covers(kind, qx, qy, turn)
+                    if 0 <= b < free.shape[0] and 0 <= a < free.shape[1] and free[b, a] and cells and self.rolled[cells].mean() < 0.12:
+                        count += self.park(kind, qx, qy, turn, 0.6, 0.55)
         return count
+
+    def park_large(self):
+        for kind, x, y, turn in HAND.get(self.ident, {}).get("parked", ()):
+            self.park(kind, x, y, math.radians(turn), 0.3, 0.3)
 
     def fill_rows(self):
         for x, y, turn, count in HAND.get(self.ident, {}).get("rows", ()):
@@ -355,9 +380,9 @@ class Field:
             stands.append((near > 30, self.random.random(), tags.get("ref", ""), p[-1], math.atan2(way[k][1], way[k][0]), near))
         wide = HAND.get(self.ident, {}).get("wide", ())
         for apart, chance, ref, stop, a, _ in sorted(stands, key=lambda s: s[:2]):
-            if chance > (0.86 if not apart else 0.5):
+            if chance > (0.93 if not apart else 0.6):
                 continue
-            large = ref[:1] in wide and chance < 0.75 if ref and wide else chance < 0.06
+            large = ref[:1] in wide and chance < 0.8 if ref and wide else chance < 0.08
             for kind in ("heavy", "jet") if large else ("jet",):
                 back = WHEEL[kind]
                 if self.park(kind, stop[0] - back * math.cos(a), stop[1] - back * math.sin(a), a, 2.0, 0.9):
@@ -756,11 +781,9 @@ class Field:
         z = self.height([a[1:3] for a in self.aircraft]) if self.aircraft else []
         craft = []
         for (kind, x, y, a), h in zip(self.aircraft, z):
-            if kind == "small":
-                kind = "high" if self.random.random() < 0.58 else "low"
             e = self.place([(x, y, h)])[0]
             heading = (self.head["headingDeg"] - math.degrees(a)) % 360
-            craft.append([KINDS.index(kind), *(round(float(v), 2) for v in e), round(heading, 1), int(self.random.integers(0, 256))])
+            craft.append([PLACES.index(kind), *(round(float(v), 2) for v in e), round(heading, 1), int(self.random.integers(0, 65536))])
         lamps = [[*(round(float(v), 2) for v in self.place([(x, y, z)])[0]), round((self.head["headingDeg"] - math.degrees(a)) % 360, 2), round(t, 2)] for x, y, z, a, t in self.lamps]
         head = json.dumps({"corners": len(points), "triangles": len(faces), "thick": int((~thin).sum()), "aircraft": craft, "lamps": lamps}, separators=(",", ":")).encode()
         c = zlib.compressobj(9, zlib.DEFLATED, -15)
@@ -793,6 +816,7 @@ def furnish(entry):
     pack, raw, ground, lists, facts = state
     start = time.time()
     f = Field(entry, pack, raw, ground, lists)
+    f.park_large()
     f.find_stands()
     liners = len(f.aircraft)
     f.fill_rows()

@@ -184,7 +184,10 @@ void scannedGround(inout vec3 color, inout vec2 tilt, vec3 uvLayer, vec2 at, vec
   float mine = max(dot(own, vec3(0.2126, 0.7152, 0.0722)), 0.01);
   vec3 hue = own * pow(max(light, 0.004) / mine, 0.45);
   float lift = mix(0.92, 0.55, smoothstep(0.02, 0.09, light));
-  vec3 c = mix(color, hue, lift) * pow(max(a.ratio, 0.02), vec3(1.35));
+  // Pavement is smoother than any wild ground.
+  float calm = smoothstep(0.3, 0.75, man);
+  vec3 c = mix(color, hue, lift) * pow(max(a.ratio, 0.02), vec3(mix(1.35, 0.42, calm)));
+  a.tilt *= 1.0 - 0.7 * calm;
   // Farther away the same slopes would repeat side by side, which a low sun shows.
   tilt += a.tilt * 1.4 * fade * (1.0 - smoothstep(50.0, 320.0, dist));
   color = mix(color, max(c, 0.0), fade);

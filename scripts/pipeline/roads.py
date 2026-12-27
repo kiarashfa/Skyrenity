@@ -35,8 +35,8 @@ ZOOM = 15
 BRIDGE_ZOOM = 12
 STEP = 0.25
 # Width of the pavement in meters. Large roads are drawn once for each direction.
-KINDS = ("motorway", "ramp", "trunk", "primary", "secondary", "tertiary", "residential", "service", "track", "rail")
-WIDTHS = (15.5, 7.0, 14.0, 13.0, 12.0, 10.5, 9.0, 5.0, 3.0, 3.2)
+KINDS = ("motorway", "ramp", "trunk", "primary", "secondary", "tertiary", "residential", "service", "track", "rail", "aisle")
+WIDTHS = (15.5, 7.0, 14.0, 13.0, 12.0, 10.5, 9.0, 5.0, 3.0, 3.2, 6.6)
 CLASSES = {
     "motorway": 0, "trunk": 2, "primary": 3, "secondary": 4, "tertiary": 5, "residential": 6, "unclassified": 6,
     "living_street": 6, "service": 7, "unknown": 7, "track": 8,
@@ -102,13 +102,13 @@ def read_ways(raw):
     """All ways that are drawn: kind, points on the map, whether they are bridges, level."""
     import pyarrow.parquet as pq
 
-    t = pq.read_table(raw / "shapes" / "ways.parquet", columns=["subtype", "class", "road_flags", "rail_flags", "level_rules", "geometry"])
-    for sub, name, flags, rail, levels, shape in zip(*(t[c].to_pylist() for c in t.column_names)):
+    t = pq.read_table(raw / "shapes" / "ways.parquet", columns=["subtype", "class", "subclass", "road_flags", "rail_flags", "level_rules", "geometry"])
+    for sub, name, detail, flags, rail, levels, shape in zip(*(t[c].to_pylist() for c in t.column_names)):
         if sub == "rail":
             kind = 9 if name in ("standard_gauge", "light_rail", "unknown") else None
             flags = rail
         else:
-            kind = CLASSES.get(name)
+            kind = 10 if detail == "parking_aisle" else CLASSES.get(name)
         if kind is None:
             continue
         every = {v for r in flags or [] for v in r["values"]}
@@ -121,7 +121,8 @@ def read_ways(raw):
             continue
         level = max([r["value"] for r in levels or []] or [0])
         for part, bridge in pieces(to_map(p), flags, "is_bridge"):
-            yield kind, part, bridge, level
+            # Places to park are not drawn on decks.
+            yield 7 if bridge and kind == 10 else kind, part, bridge, level
 
 
 def thin(p, slack):

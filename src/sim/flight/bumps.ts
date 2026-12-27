@@ -5,14 +5,14 @@ import type { Surface } from './air.ts';
 type Waves = readonly (readonly [height: number, length: number])[];
 
 const PAVED: Waves = [
-  [0.011, 17],
-  [0.006, 5],
-  [0.0025, 1.7],
+  [0.008, 17],
+  [0.004, 5],
+  [0.0017, 1.7],
 ];
 const GRASS: Waves = [
-  [0.036, 9],
-  [0.026, 3.1],
-  [0.012, 1.2],
+  [0.026, 9],
+  [0.018, 3.1],
+  [0.008, 1.2],
 ];
 const WAVES: Record<Surface, Waves> = {
   asphalt: PAVED,

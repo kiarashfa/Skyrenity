@@ -181,6 +181,7 @@ export const cessna177b: AircraftData = {
       maxRpm: 2700,
     },
   },
+  // The main legs are plain steel springs that give back most of a blow; the nose leg has a damper.
   wheels: [
     {
       name: 'nose',
@@ -196,7 +197,7 @@ export const cessna177b: AircraftData = {
       name: 'left',
       at: { x: -123.5 * INCH, y: -1.264, z: 1.27 },
       stiffness: 46000,
-      damping: 3700,
+      damping: 800,
       travel: 0.25,
       steer: 0,
       castering: false,
@@ -206,7 +207,7 @@ export const cessna177b: AircraftData = {
       name: 'right',
       at: { x: -123.5 * INCH, y: 1.264, z: 1.27 },
       stiffness: 46000,
-      damping: 3700,
+      damping: 800,
       travel: 0.25,
       steer: 0,
       castering: false,

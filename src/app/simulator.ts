@@ -29,7 +29,7 @@ import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
 import { PoseKeeper } from './aircraft-pose.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
-import { Ears } from './ears.ts';
+import { Ears, WARN } from './ears.ts';
 import { LiveWorld } from './live-world.ts';
 import { saveFlight } from './save-flight.ts';
 import { AIRCRAFT, LOAD, type StartPlace, STARTS } from './starts.ts';
@@ -768,7 +768,8 @@ export class Simulator {
       rpm: ((model.propeller?.speed ?? 0) * 30) / Math.PI,
       flapsDeg: model.flaps / DEG,
       brake: this.wish.brake > 0.1,
-      stall: model.airspeed > 15 && model.wing.stallMargin < 4 * DEG,
+      // With the horn, but not in the last moments of a landing, where the horn belongs.
+      stall: model.airspeed > 15 && model.wing.stallMargin < WARN && model.heightOverGround > 15,
       tooFast: model.calibrated > 0.97 * model.data.neverExceed,
       help: helpName(this.assist.help),
       trim: this.assist.help.hold ? null : this.assist.controls.trim,

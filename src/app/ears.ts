@@ -7,9 +7,9 @@ import { DEG, EARTH_A, type Geo, type Vec3 } from '../sim/math/geo.ts';
 /** Pressure in the intake that counts as full, inches of mercury. */
 const FULL = 29.92;
 /** The warning starts at this angle before the stall: 5 to 10 knots early in level flight. */
-const WARN = 8 * DEG;
+export const WARN = 8 * DEG;
 /** Seconds a standing wheel needs to reach the speed of the ground. */
-const SPIN_UP = 0.07;
+const SPIN_UP = 0.11;
 
 /** Somebody outside: the place, its height above the ground, and the way to the right. */
 export interface Listener {
@@ -71,6 +71,7 @@ export class Ears {
     c.slip = flying * (Math.abs(s.sideslip) + 0.4 * Math.abs(s.angleOfAttack));
     c.buffet = s.feel.buffet;
     c.jolt = s.feel.bump;
+    c.brake = Math.max(model.controls.brakeLeft, model.controls.brakeRight);
     const close = (WARN - s.stallMargin) / WARN;
     c.warning = s.trueAirspeed > 12 ? Math.max(0, Math.min(1, close)) : 0;
 

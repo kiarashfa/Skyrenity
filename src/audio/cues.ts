@@ -29,6 +29,8 @@ export interface Cues {
   rough: number;
   /** Jolts from uneven ground, in units of weight. */
   jolt: number;
+  /** How hard the wheels are braked, 0 to 1. */
+  brake: number;
   /** Speed at which rubber slides over the ground, m/s. */
   slide: number;
   /** Sink speed of a wheel that has just met the ground, m/s; 0 at all other times. */
@@ -62,6 +64,7 @@ export const restingCues = (): Cues => ({
   weight: 0,
   rough: 0,
   jolt: 0,
+  brake: 0,
   slide: 0,
   impact: 0,
   inside: 0,
@@ -84,8 +87,8 @@ export interface VoiceData {
   blades: number;
   /** What the cabin answers to: frequency in Hz, sharpness, strength. */
   cabin: [hz: number, sharp: number, gain: number][];
-  /** Pitch of the stall warning when it starts and when it blows hardest, Hz. */
-  warningHz: [number, number];
+  /** Pitch of the stall warning, Hz. */
+  warningHz: number;
 }
 
 /** Taste: every value is a factor, and 1 leaves the sound as it was built. */
@@ -108,6 +111,8 @@ export interface Tone {
   windPitch: number;
   /** How much quiet moments are brought up, as the ear does after a while. */
   lift: number;
+  /** How much a steady noise in the cabin fades, as it does once one is used to it. */
+  calm: number;
   warningPitch: number;
 }
 
@@ -129,6 +134,7 @@ export const plainTone = (): Tone => ({
   cabin: 1,
   windPitch: 1,
   lift: 1,
+  calm: 1,
   warningPitch: 1,
 });
 

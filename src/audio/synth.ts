@@ -12,6 +12,8 @@ const FARTHEST = 900;
 const NEAR = 12;
 /** Loudness of the cabin against the view from outside. */
 const CABIN = 0.72;
+/** Seconds until the ear is mostly used to a steady noise. */
+const USED = 22;
 /** Seconds until a value has mostly followed, for those that must not follow at once. */
 const FOLLOW: Partial<Record<keyof Cues, number>> = {
   distance: 0.05,
@@ -52,6 +54,8 @@ export class Synth {
   private jump = false;
   private loud = 0;
   private lift = 1;
+  /** How loud the cabin has been lately, 0 to 1. */
+  private used = 0;
 
   constructor(
     private readonly rate: number,
@@ -107,6 +111,8 @@ export class Synth {
     // The ear gets used to a quiet cabin; without that, idling could hardly be heard.
     const busy = Math.min(1, Math.max(now.rpm / 2400, now.speed / 62));
     this.lift += (1 + 3.4 * tone.lift * (1 - busy) ** 2 - this.lift) * (1 - Math.exp(-time / 0.7));
+    this.used += (busy * now.inside - this.used) * (1 - Math.exp(-time / USED));
+    const steady = 1 / (1 + 0.8 * tone.calm * this.used);
     const loudAtEnd = this.volume * now.awake * this.lift;
     if (loudAtEnd < 1e-5 && this.loud < 1e-5) {
       this.loud = 0;
@@ -118,7 +124,7 @@ export class Synth {
     propeller.set(now);
     air.set(now, tone);
     ground.set(now, tone);
-    for (const w of this.wall) w.set(1700 * tone.cabin);
+    for (const w of this.wall) w.set(1250 * tone.cabin);
     if (this.ways?.block !== n) {
       const way = () => new Way(this.rate, n, SOUND_SPEED, FARTHEST);
       this.ways = { block: n, straight: way(), byGround: way() };
@@ -166,7 +172,7 @@ export class Synth {
         0.05 * engine.clatter * tone.machinery +
         0.45 * air.outside * tone.wind +
         0.1 * air.shaking * tone.buffet +
-        0.04 * air.reed * tone.warning +
+        0.07 * air.reed * tone.warning +
         0.3 * ground.roll +
         0.3 * squeal +
         0.35 * thump;
@@ -190,17 +196,15 @@ export class Synth {
         aside += i & 1 ? note : -note;
       }
       const dull =
-        sung +
-        0.15 * propeller.rush * tone.propeller +
-        0.4 * ground.roll +
-        0.16 * squeal +
+        (sung + 0.09 * propeller.rush * tone.propeller) * steady +
+        0.5 * ground.roll +
         0.3 * air.shaking * tone.buffet;
-      const wallLeft = this.wall[0]!.run(dull + 0.3 * aside);
-      const wallRight = this.wall[1]!.run(dull - 0.3 * aside);
-      const boom = 0.85 * this.boom.run(drive) * tone.boom;
-      const middle = boom + 0.02 * engine.clatter * tone.machinery + 0.5 * thump;
-      const wind = 0.8 * tone.wind;
-      const reed = 0.11 * air.reed * tone.warning;
+      const wallLeft = this.wall[0]!.run(dull + 0.3 * steady * aside);
+      const wallRight = this.wall[1]!.run(dull - 0.3 * steady * aside);
+      const boom = 0.7 * this.boom.run(drive) * tone.boom * steady;
+      const middle = boom + 0.02 * engine.clatter * tone.machinery + 0.6 * thump + 0.3 * squeal;
+      const wind = 0.3 * tone.wind * steady;
+      const reed = 0.2 * air.reed * tone.warning;
 
       const cabin = CABIN * inside;
       const l =

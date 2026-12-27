@@ -371,7 +371,7 @@
       {:else if hud.paused}
         <p>Paused. Press P to go on.</p>
       {:else}
-        {#if hud.stall}<p class="warn">Stall: nose down, more power</p>{/if}
+        {#if hud.stall}<p class="warn">Stall horn: nose down, more power</p>{/if}
         {#if hud.tooFast}<p class="warn">Too fast: less power, nose up gently</p>{/if}
         {#if hud.brake}<p>Brakes</p>{/if}
         {#if hud.click}<p>Click to steer with the mouse</p>{/if}

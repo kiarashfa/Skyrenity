@@ -19,7 +19,6 @@ export class AirVoice {
   private readonly gust: Soft;
   private readonly shiver: Soft;
   private readonly rumble: Resonance;
-  private readonly flutter: Soft;
   private readonly throat: Resonance;
   private readonly bell: Resonance;
   private rush = 0;
@@ -43,9 +42,8 @@ export class AirVoice {
     this.gust = new Soft(rate).set(1.3);
     this.shiver = new Soft(rate).set(11);
     this.rumble = new Resonance(rate).set(95, 0.9);
-    this.flutter = new Soft(rate).set(9);
-    this.throat = new Resonance(rate).set(1150, 2.2);
-    this.bell = new Resonance(rate).set(2500, 3);
+    this.throat = new Resonance(rate);
+    this.bell = new Resonance(rate);
   }
 
   set(c: Cues, tone: Tone): void {
@@ -61,9 +59,12 @@ export class AirVoice {
     this.high[0]!.set(tone.windPitch * (1500 + 900 * v), 0.7);
     this.high[1]!.set(tone.windPitch * (1700 + 900 * v), 0.7);
     this.buffet = c.buffet;
-    this.blow = c.warning <= 0 ? 0 : 0.25 + 0.75 * c.warning;
-    const [from, to] = this.data.warningHz;
-    this.pitch = tone.warningPitch * (from + (to - from) * c.warning);
+    // An alarm: there at once, loud from the start, and on one note. Only the last bit of suction
+    // presses it up a little.
+    this.blow = c.warning <= 0 ? 0 : 0.75 + 0.25 * Math.min(1, 2 * c.warning);
+    this.pitch = tone.warningPitch * this.data.warningHz * (1 + 0.03 * c.warning);
+    this.throat.set(3 * this.pitch, 0.9);
+    this.bell.set(6 * this.pitch, 1.2);
   }
 
   run(): void {
@@ -87,16 +88,14 @@ export class AirVoice {
       this.shaking = this.rumble.run(noise.next()) * blows * this.buffet;
     } else this.shaking = 0;
 
-    this.body += (this.blow - this.body) * (30 / this.rate);
+    this.body += (this.blow - this.body) * (90 / this.rate);
     if (this.body > 0.001) {
-      const waver = 1 + 0.35 * this.flutter.run(noise.next());
-      this.phase += (this.pitch * waver) / this.rate;
+      this.phase += this.pitch / this.rate;
       if (this.phase >= 1) this.phase -= 1;
-      // The reed opens for a part of each swing and lets a puff of air through.
-      const open = this.phase < 0.42 ? Math.sin((this.phase / 0.42) * Math.PI) : 0;
-      const puff = (open * open - 0.21) * (1 + 0.15 * noise.next());
-      this.throat.run(puff);
-      this.reed = (0.35 * puff + this.throat.band + 0.5 * this.bell.run(puff)) * this.body;
+      // The reed snaps open for a short part of each swing: a hard buzz, rich in overtones.
+      const open = this.phase < 0.2 ? Math.sin((this.phase / 0.2) * Math.PI) : 0;
+      const puff = (open - 0.127) * (1 + 0.08 * noise.next());
+      this.reed = (0.5 * puff + this.throat.run(puff) + 0.8 * this.bell.run(puff)) * this.body;
     } else this.reed = 0;
   }
 }

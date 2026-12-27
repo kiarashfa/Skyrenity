@@ -85,6 +85,26 @@ describe('the sound itself', () => {
     expect(fast - slow).toBeGreaterThan(6);
   });
 
+  it('warns on one steady note', () => {
+    const { warningHz } = CARDINAL_VOICE;
+    const at = (warning: number) =>
+      play(() => ({ ...scene('glide'), rpm: 0, burning: 0, tipMach: 0, speed: 25, warning }));
+    const [first, full] = [at(0.05), at(1)];
+    // Loud from the beginning, and hardly higher at the end.
+    expect(loudness(full) - loudness(first)).toBeLessThan(4);
+    expect(tone(first, warningHz * 1.0015) - tone(first, warningHz * 1.1)).toBeGreaterThan(20);
+    expect(tone(full, warningHz * 1.03) - tone(full, warningHz * 1.1)).toBeGreaterThan(20);
+    expect(loudness(at(0))).toBeLessThan(loudness(first) - 10);
+  });
+
+  it('lets a steady cabin noise fade, but not an alarm', () => {
+    const synth = new Synth(RATE, CARDINAL_VOICE);
+    const fresh = loudness(play(() => scene('cruise'), 1, synth));
+    const later = loudness(play(() => scene('cruise'), 1, synth, 50));
+    expect(fresh - later).toBeGreaterThan(2);
+    expect(fresh - later).toBeLessThan(6);
+  });
+
   it('is silent while the flight stands still', () => {
     const synth = new Synth(RATE, CARDINAL_VOICE);
     play(() => scene('cruise'), 0.2, synth);

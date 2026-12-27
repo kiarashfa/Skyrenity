@@ -131,7 +131,8 @@ export const SCENES: Scene[] = [
       c.warning = down ? 0 : 0.5 * ramp(t, 1.4, 2.4);
       c.weight = down ? 0.35 + 0.65 * ramp(t, 2.5, 6) : 0;
       c.roll = down ? Math.max(3, v) : 0;
-      c.slide = down ? 27 * Math.exp(-(t - 2.5) / 0.07) : 0;
+      c.slide = down ? 27 * Math.exp(-(t - 2.5) / 0.11) : 0;
+      c.brake = 0.4 * ramp(t, 5, 6);
       c.rpm = 950 - 200 * ramp(t, 3, 6);
       c.echo = 12.4;
     },

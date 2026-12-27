@@ -20,7 +20,7 @@ export const CARDINAL_VOICE: VoiceData = {
     [680, 4, 1],
     [1040, 3, 1],
   ],
-  warningHz: [430, 560],
+  warningHz: 520,
 };
 
 /** How loud and how bright each part is, where it differs from the plain setting of 1. */

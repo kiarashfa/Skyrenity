@@ -48,6 +48,8 @@ export const HANDS = { firm: 7, trim: 7, calm: 1.6 };
 const STEEPEST_BANK = 45 * DEG;
 /** Limits for a relaxed flight. */
 const EASY = { bank: 30 * DEG, up: 15 * DEG, down: -12 * DEG };
+/** Seconds in which the pull of a landing is mostly given up. */
+const FLARE = 1.6;
 /** Margin to the stall below which the nose is eased down. */
 const CAREFUL = 3.5 * DEG;
 
@@ -74,6 +76,8 @@ export class Assist {
   private margin = 0.2;
   private closing = 0;
   private wasDown = true;
+  /** Pull that the hands had at touchdown, given up slowly. */
+  private flare = 0;
 
   /** Takes over an aircraft as it is. */
   reset(m: FlightModel): void {
@@ -81,7 +85,7 @@ export class Assist {
     this.pitch = a.pitch;
     this.bank = a.bank;
     this.heading = a.heading;
-    this.pull = this.pedal = this.lean = this.closing = 0;
+    this.pull = this.pedal = this.lean = this.closing = this.flare = 0;
     this.margin = m.wing.stallMargin;
     this.wasDown = m.wheels.some((w) => w.onGround);
   }
@@ -270,7 +274,11 @@ export class Assist {
     // The stick follows the hand; what it holds at lift-off carries over into the air.
     // It gives way as the nose comes up, so that the aircraft rotates and does not leap.
     const ease = 4 * m.rates.y + 2.5 * Math.max(0, a.pitch - 5 * DEG);
-    const goal = pull > 0.03 ? Math.max(0, 0.7 * pull - ease) : 0.7 * pull;
+    const hand = pull > 0.03 ? Math.max(0, 0.7 * pull - ease) : 0.7 * pull;
+    // Nobody lets go of the yoke at touchdown: the nose wheel comes down by and by.
+    if (!this.wasDown) this.flare = Math.max(0, c.pitch);
+    this.flare *= Math.exp(-dt / FLARE);
+    const goal = pull < -0.03 ? hand : Math.max(hand, this.flare);
     c.pitch += limit(goal - c.pitch, 2.5 * dt);
     this.pull = c.pitch;
     this.pitch = a.pitch;

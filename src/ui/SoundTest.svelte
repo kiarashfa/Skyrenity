@@ -29,6 +29,11 @@
       rows: [
         { id: 'boom', name: 'Low drone', ask: 'Deep part, felt more than heard' },
         { id: 'cabin', name: 'Cabin walls', ask: 'Left muffled, right thin and open' },
+        {
+          id: 'calm',
+          name: 'Getting used to it',
+          ask: 'How much a steady noise fades in a minute',
+        },
         { id: 'lift', name: 'Quiet moments', ask: 'How much idling and gliding are brought up' },
       ],
     },

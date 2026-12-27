@@ -128,3 +128,43 @@ it('shakes before and in the stall, not in normal flight', () => {
   }));
   expect(turn.model.buffet).toBe(0);
 });
+
+describe('landing', () => {
+  /** Comes down over a runway with half flaps; the nose is raised below this height, m. */
+  function land(flareAt: number) {
+    const model = new FlightModel(AIRCRAFT, flatWorld({ bumps }), LOAD);
+    model.flaps = model.data.controls.flapsMax * 0.5;
+    model.place({ ...HERE, height: 16 }, { heading: 5, pitch: 0, bank: 0 }, 32, -1.8, 1200);
+    const assist = new Assist();
+    assist.reset(model);
+    let [down, floating, hop, nose] = [0, 0, 0, 0];
+    play(model, assist, { ...noWishes(), flaps: 0.5 }, 25, () => {
+      const on = model.wheels.some((w) => w.onGround);
+      if (on && !down) down = model.position.height;
+      if (down) nose = Math.max(nose, -model.rates.y);
+      if (down && !on) {
+        floating += STEP;
+        hop = Math.max(hop, model.position.height - down);
+      }
+      const high = model.heightOverGround - 1.2;
+      const flare = !down && high < flareAt;
+      return { pitch: flare ? (model.euler.pitch < 9 * DEG ? 0.8 : 0.2) : 0 };
+    });
+    return { model, floating, hop, nose };
+  }
+
+  it('bounces after a late flare, less after a good one, and then stays down', () => {
+    const [good, late] = [land(3.5), land(1.6)];
+    expect(late.hop).toBeGreaterThan(0.15);
+    expect(late.hop).toBeLessThan(1);
+    expect(late.floating).toBeGreaterThan(0.4);
+    expect(good.hop).toBeLessThan(late.hop);
+    for (const { model, nose } of [good, late]) {
+      expect(model.struck).toBeNull();
+      expect(model.wheels.every((w) => w.onGround)).toBe(true);
+      expect(Math.abs(model.euler.bank)).toBeLessThan(2 * DEG);
+      // The nose wheel comes down by and by.
+      expect(nose).toBeLessThan(20 * DEG);
+    }
+  });
+});

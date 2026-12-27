@@ -252,6 +252,36 @@ export class Terrain {
     return view.frustum.intersectsSphere(this.sphere);
   }
 
+  /**
+   * The finest loaded tiles within `reach` meters of a place, coarse ones first, as the vertex shader
+   * takes them. Returns how many.
+   */
+  under(u: number, v: number, reach: number, out: Float32Array): number {
+    const r = reach / this.map.frame.q0;
+    const found: TileInfo[] = [];
+    const look = (t: TileInfo): void => {
+      const [span, west, north] = [tileSpan(t.z), tileU(t.z, t.x), tileV(t.z, t.y)];
+      if (u + r < west || u - r > west + span || v - r > north || v + r < north - span) return;
+      if (t.children?.every((c) => this.loaded.has(c.key))) t.children.forEach(look);
+      else found.push(t);
+    };
+    for (const t of this.tree.roots) if (this.loaded.has(t.key)) look(t);
+    found.sort((a, b) => a.z - b.z);
+    const some = found.slice(-out.length / 4);
+    some.forEach((t, k) =>
+      out.set(
+        [
+          tileU(t.z, t.x) - this.map.u0,
+          tileV(t.z, t.y) - this.map.v0,
+          tileSpan(t.z),
+          this.loaded.get(t.key)!.layer,
+        ],
+        k * 4,
+      ),
+    );
+    return some.length;
+  }
+
   private want(t: TileInfo, priority: number): void {
     this.wanted.set(t.key, priority);
   }

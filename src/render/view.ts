@@ -8,6 +8,9 @@ import { City } from './city/city.ts';
 import type { CityIndex } from '../world/city.ts';
 import type { Listed } from '../world/lists.ts';
 import type { RoadIndex } from '../world/roads.ts';
+import { Grass } from './trees/grass.ts';
+import { type TreeShapes, Trees } from './trees/trees.ts';
+import type { TreeIndex } from '../world/trees.ts';
 import { Landmarks } from './city/landmarks.ts';
 import { Roads } from './roads/roads.ts';
 import type { GroundScans } from './terrain/ground.ts';
@@ -81,6 +84,8 @@ export class WorldView {
   readonly city: City;
   readonly roads: Roads;
   readonly marks: Landmarks;
+  readonly trees: Trees;
+  readonly grass: Grass;
   readonly stats: FrameStats = {
     draws: 0,
     triangles: 0,
@@ -129,6 +134,8 @@ export class WorldView {
       city: Listed<CityIndex> | null;
       roads: Listed<RoadIndex> | null;
       marks: { index: LandmarkIndex; data: ArrayBuffer } | null;
+      trees: Listed<TreeIndex> | null;
+      leaves: TreeShapes;
     },
     readonly options: ViewOptions,
   ) {
@@ -178,10 +185,11 @@ export class WorldView {
     this.cockpit.shadow.prepare(this.renderer);
     this.final = new FinalPicture(this.shared);
     const packed = options.packed && gl.getExtension('WEBGL_compressed_texture_s3tc_srgb') !== null;
+    const tiles = new TileTree(pack.index);
     this.terrain = new Terrain(
       this.renderer,
       this.shared,
-      new TileTree(pack.index),
+      tiles,
       pack.address,
       packed ? 420 : 260,
       packed,
@@ -206,6 +214,17 @@ export class WorldView {
     );
     Object.assign(mesh.material.uniforms, this.roads.uniforms);
     this.marks = new Landmarks(this.shared, lit, ground.marks);
+    this.trees = new Trees(
+      this.renderer,
+      this.shared,
+      { uPhotoLook: mesh.material.uniforms['uPhotoLook']!, ...lit },
+      ground.trees?.index ?? null,
+      ground.trees?.address ?? '',
+      tiles,
+      pack.address,
+      ground.leaves,
+    );
+    this.grass = new Grass(this.shared, lit, this.terrain);
     this.compose();
   }
 
@@ -244,6 +263,12 @@ export class WorldView {
     };
     this.roads.onDraw = this.marks.onDraw = this.city.onDraw;
     this.scene.add(this.city.group, this.roads.group, this.marks.group);
+    add('trees', 13, [...this.trees.models, this.trees.mesh], world);
+    this.grass.onDraw = () => {
+      this.timers.part('grass');
+      world();
+    };
+    this.scene.add(...this.trees.models, this.trees.mesh, this.grass.group);
     add('aircraft', order++, [this.aircraft.skin], world);
     this.scene.add(this.aircraft.group);
     add('terrain', 20, [this.terrain.mesh], world);
@@ -347,7 +372,8 @@ export class WorldView {
       this.canvas.clientWidth > 1 &&
       this.terrain.settled &&
       this.city.settled &&
-      this.roads.settled;
+      this.roads.settled &&
+      this.trees.settled;
     this.terrain.uploadsPerFrame = 2;
     return done;
   }
@@ -394,6 +420,7 @@ export class WorldView {
     this.marks.update(this.frame, eye);
     this.roads.update(this.renderer, this.frame, eye, 2 * uploads);
     this.city.update(this.frame, eye, Math.min(1.4, this.settings.buildingsM / 14_000), uploads);
+    this.trees.update(this.frame, eye, this.frustum, this.settings.treesM, uploads);
   }
 
   private updateTerrain(eye: Geo): void {
@@ -432,18 +459,7 @@ export class WorldView {
       (eye.z + this.drift.y) % wide,
     );
     const attitude = this.lean(this.frame.toLocal(shot.aircraft.at), shot.aircraft.attitude);
-    if (this.load) {
-      const s = this.settings;
-      this.load.update(
-        this.frame,
-        eye,
-        this.terrain.ground,
-        this.terrain.stats.loaded,
-        // Real buildings take the place of the stand-ins.
-        this.city.stats.squares ? 0 : s.buildingsM,
-        s.treesM,
-      );
-    }
+    this.load?.update(this.frame, eye, this.terrain.ground, this.terrain.stats.loaded);
     const a = this.frame.toLocal(shot.aircraft.at);
     const { aircraft } = this;
     aircraft.group.position.set(a.x - eye.x, a.y - eye.y, a.z - eye.z);
@@ -475,6 +491,10 @@ export class WorldView {
       aircraft.updateShadow(renderer);
     }
     this.terrain.craft.update(aircraft.group, over, sunHeight);
+    this.timers.part('grass');
+    const [u, v] = [shot.eye.lon, latToV(shot.eye.lat)];
+    const above = shot.eye.height - this.terrain.ground.at(u, v);
+    this.grass.update(renderer, eye, u, v, above, this.frustum);
 
     // Unshifted, for looking up earlier frames.
     const view = new THREE.Matrix4().multiplyMatrices(
@@ -560,6 +580,8 @@ export class WorldView {
     this.city.dispose();
     this.roads.dispose();
     this.marks.dispose();
+    this.trees.dispose();
+    this.grass.dispose();
     this.clouds.dispose();
     this.cockpit.dispose();
     this.load?.dispose();

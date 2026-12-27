@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEG, geoDeg, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
 import { latToV } from '../../sim/math/mercator.ts';
 import type { GroundHeights } from '../../world/tiles.ts';
@@ -27,7 +26,7 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
 }`;
 
-const FRAGMENT = (kind: 'building' | 'tree' | 'object') => /* glsl */ `
+const FRAGMENT = /* glsl */ `
 in vec3 vPos;
 in vec3 vNormal;
 in vec3 vTint;
@@ -38,23 +37,7 @@ ${GLSL_CLOUD_SHADOW}
 ${GLSL_LIGHT}
 void main() {
   vec3 n = normalize(vNormal);
-  vec3 base = vTint;
-  ${
-    kind === 'building'
-      ? `if (vBox.z < 0.5) {
-    // Windows from the position on the wall; they blur into an even tone when they get small.
-    vec2 q = vBox.xy / vec2(3.2, 3.4);
-    vec2 w = max(fwidth(q), 1e-4);
-    vec2 f = abs(fract(q) - 0.5);
-    vec2 inside = clamp((0.30 - f) / w + 0.5, 0.0, 1.0);
-    float pane = mix(inside.x * inside.y, 0.36, clamp(max(w.x, w.y) * 1.6 - 0.4, 0.0, 1.0));
-    base = mix(base, vec3(0.045, 0.06, 0.075), pane * 0.8);
-    base *= 0.62 + 0.38 * smoothstep(0.0, 9.0, vBox.y);
-  } else base *= 0.75 + 0.5 * texture(uNoise, vBox.xy * 0.03).x;`
-      : kind === 'tree'
-        ? 'base *= 0.55 + 0.9 * texture(uNoise, vPos.xz * 0.11 + vPos.y * 0.07).y; n = normalize(n + vec3(0.0, 0.35, 0.0));'
-        : 'base *= 0.85 + 0.3 * texture(uNoise, vBox.xy * 0.2).x;'
-  }
+  vec3 base = vTint * (0.85 + 0.3 * texture(uNoise, vBox.xy * 0.2).x);
   float sun = cloudShadow(vPos);
   color = vec4(base * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n)), 1.0);
 }`;
@@ -172,28 +155,9 @@ function scatter(
   }));
 }
 
-function treeShape(): THREE.BufferGeometry {
-  const crown = new THREE.IcosahedronGeometry(0.5, 1).scale(1, 0.8, 1).translate(0, 0.62, 0);
-  const trunk = new THREE.CylinderGeometry(0.04, 0.06, 0.35, 5, 1, true).translate(0, 0.17, 0);
-  for (const g of [crown, trunk]) g.deleteAttribute('uv');
-  return mergeGeometries([crown, trunk.toNonIndexed()]);
-}
-
-type Kind = 'building' | 'tree' | 'object';
-
-const sceneryMaterial = (shared: Shared, kind: Kind): THREE.ShaderMaterial =>
-  new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: VERTEX,
-    fragmentShader: FRAGMENT(kind),
-    uniforms: pick(shared, 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
-  });
-
-/** Buildings, trees and airport objects, enough of each to weigh as much as a full scene. */
+/** Objects on an airport, enough of them to weigh as much as real ones. */
 export class SceneryLoad {
   readonly group = new THREE.Group();
-  private readonly buildings: Field;
-  private readonly trees: Field;
   private readonly objects: Field;
   private frame: LocalFrame | null = null;
   private next = 0;
@@ -201,47 +165,15 @@ export class SceneryLoad {
   private rounds = 0;
 
   constructor(shared: Shared) {
-    const material = (kind: Kind) => sceneryMaterial(shared, kind);
-    const random = randomizer(11);
+    const material = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: VERTEX,
+      fragmentShader: FRAGMENT,
+      uniforms: pick(shared, 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
+    });
     const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
     box.deleteAttribute('uv');
-    const house = (r: () => number, tall: number) => {
-      const shade = 0.32 + r() * 0.34;
-      const warm = r() * 0.08;
-      const up = r() ** 9 * tall;
-      return {
-        size: [9 + r() * 14 + up * 0.12, 6 + r() * 6 + up, 9 + r() * 18 + up * 0.1] as [
-          number,
-          number,
-          number,
-        ],
-        turn: 0.16 + Math.floor(r() * 2) * 1.5708,
-        tint: [shade + warm, shade, shade - warm] as [number, number, number],
-        lift: -1.5,
-      };
-    };
-    const buildings = [
-      ...scatter(3000, random, [37.782, -122.415, 37.8, -122.391], (r) => house(r, 230)),
-      ...scatter(8000, random, [37.735, -122.45, 37.785, -122.392], (r) => house(r, 25)),
-      ...scatter(6000, random, [37.6, -122.435, 37.665, -122.402], (r) => house(r, 12)),
-      ...scatter(3000, random, [37.565, -122.37, 37.592, -122.33], (r) => house(r, 12)),
-    ];
-    const tree = (r: () => number) => {
-      const s = 6 + r() * 9;
-      const g = 0.06 + r() * 0.05;
-      return {
-        size: [s * 0.8, s, s * 0.8] as [number, number, number],
-        turn: r() * 6.28,
-        tint: [g * 0.75, g, g * 0.42] as [number, number, number],
-        lift: -0.2,
-      };
-    };
-    const trees = [
-      ...scatter(8000, random, [37.764, -122.51, 37.774, -122.455], tree),
-      ...scatter(12000, random, [37.565, -122.445, 37.67, -122.4], tree),
-      ...scatter(10000, random, [37.555, -122.4, 37.6, -122.33], tree),
-    ];
-    const objects = scatter(5200, random, [37.6095, -122.394, 37.6205, -122.378], (r) => {
+    const objects = scatter(5200, randomizer(11), [37.6095, -122.394, 37.6205, -122.378], (r) => {
       const beam = r() > 0.5;
       const c = 0.2 + r() * 0.5;
       return {
@@ -251,59 +183,41 @@ export class SceneryLoad {
         lift: 0,
       };
     });
-    this.buildings = new Field(box, material('building'), buildings, 0.012, 2);
-    this.trees = new Field(treeShape(), material('tree'), trees, 0.012, 3);
-    this.objects = new Field(box, material('object'), objects, 0.006, 4);
-    for (const f of this.fields) for (const c of f.cells) this.group.add(c.mesh);
-  }
-
-  private get fields(): Field[] {
-    return [this.buildings, this.trees, this.objects];
+    this.objects = new Field(box, material, objects, 0.006, 4);
+    for (const c of this.objects.cells) this.group.add(c.mesh);
   }
 
   /** What each part is called in the measurements. */
   parts(): [string, THREE.Mesh[]][] {
-    return [
-      ['buildings and trees', [...this.buildings.cells, ...this.trees.cells].map((c) => c.mesh)],
-      ['airport', this.objects.cells.map((c) => c.mesh)],
-    ];
+    return [['airport', this.objects.cells.map((c) => c.mesh)]];
   }
 
-  update(
-    frame: LocalFrame,
-    camera: Vec3,
-    ground: GroundHeights,
-    tiles: number,
-    buildingsM: number,
-    treesM: number,
-    everything = false,
-  ): void {
-    const cells = this.fields.flatMap((f) => f.cells.map((c) => ({ f, c })));
+  update(frame: LocalFrame, camera: Vec3, ground: GroundHeights, tiles: number): void {
+    const { cells } = this.objects;
+    let everything = false;
     if (frame !== this.frame || tiles !== this.lastTiles) {
       if (!this.frame) everything = true;
-      else if (frame !== this.frame) for (const f of this.fields) f.move(frame);
+      else if (frame !== this.frame) this.objects.move(frame);
       this.frame = frame;
       this.lastTiles = tiles;
       this.rounds = cells.length;
     }
     // Finer ground may have arrived: a few groups per frame are placed again.
     for (let n = 0; this.rounds > 0 && (everything || n < 2); n++, this.rounds--) {
-      const { f, c } = cells[this.next++ % cells.length]!;
-      f.settle(c, frame, ground);
+      this.objects.settle(cells[this.next++ % cells.length]!, frame, ground);
     }
-    for (const { f, c } of cells) {
+    for (const c of cells) {
       const p = c.mesh.position.set(
         c.origin.x - camera.x,
         c.origin.y - camera.y,
         c.origin.z - camera.z,
       );
-      const reach = f === this.trees ? treesM : f === this.buildings ? buildingsM : 6000;
-      c.mesh.visible = p.length() - 900 < reach;
+      c.mesh.visible = p.length() - 900 < 6000;
     }
   }
 
   dispose(): void {
-    for (const f of this.fields) for (const c of f.cells) c.mesh.geometry.dispose();
+    for (const c of this.objects.cells) c.mesh.geometry.dispose();
   }
 }
 

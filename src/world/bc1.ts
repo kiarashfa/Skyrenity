@@ -119,9 +119,10 @@ export function pictureLevels(
   px: Uint8ClampedArray,
   size: number,
   packed: boolean,
+  most = Infinity,
 ): Uint8Array<ArrayBuffer>[] {
   const levels: Uint8Array<ArrayBuffer>[] = [];
-  for (let s = size, p = px; s >= 4; s >>= 1) {
+  for (let s = size, p = px; s >= 4 && levels.length < most; s >>= 1) {
     if (packed) {
       const n = s >> 2;
       const out = new Uint16Array(n * n * 4);
@@ -132,7 +133,7 @@ export function pictureLevels(
     } else {
       levels.push(new Uint8Array(p));
     }
-    if (s > 4) p = halve(p, s);
+    if (s > 4 && levels.length < most) p = halve(p, s);
   }
   return levels;
 }

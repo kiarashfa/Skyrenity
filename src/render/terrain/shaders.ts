@@ -111,7 +111,8 @@ void main() {
   vec3 photo = texture(uPicture, vUvLayer).rgb;
   photo = fromPhoto(photo);
   // The pictures are warm. Pavement and roofs are gray.
-  float town = texture(uKinds, vUvLayer).b;
+  vec4 kinds = texture(uKinds, vUvLayer);
+  float town = kinds.b;
   photo = mix(photo, dot(photo, vec3(0.2126, 0.7152, 0.0722)) * vec3(0.96, 0.95, 0.93), 0.75 * town);
   vec4 a = texture(uNoise, vGround * 0.13);
   vec4 b = texture(uNoise, vGround * 0.011);
@@ -143,6 +144,8 @@ void main() {
     scannedGround(photo, tilt, vUvLayer, vScan, scanX, scanY, dist, vHeight,
       length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved);
   }
+  // Under trees little light arrives.
+  photo *= 1.0 - 0.6 * smoothstep(0.35, 0.9, kinds.g) * (1.0 - paved) * (1.0 - smoothstep(2600.0, 4400.0, dist));
   // Ground that the water has just left is darker.
   photo *= 1.0 - 0.45 * smoothstep(0.02, 0.35, s.b) * (1.0 - paved);
   vec3 n = normalize(vec3(tilt.x, sqrt(max(0.05, 1.0 - dot(tilt, tilt))), -tilt.y));

@@ -49,6 +49,8 @@ export interface PackIndex {
   /** List of the roads and bridges. */
   roads?: string;
   landmarks?: LandmarkIndex;
+  /** List of the trees. */
+  trees?: string;
   /** The coarse map of the whole region. */
   land?: LandEntry;
   tiles: [number, number, number, string, number, number, number][];

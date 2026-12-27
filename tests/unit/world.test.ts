@@ -7,6 +7,7 @@ import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
 import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
 import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
+import { plantTrees, readTrees } from '../../src/world/trees.ts';
 import { readLand, readSea } from '../../src/world/land.ts';
 import { waveField } from '../../src/render/terrain/waves.ts';
 import { sunDirection } from '../../src/world/sun.ts';
@@ -293,6 +294,69 @@ describe('buildings', () => {
       expect(m.low).toBe(20);
     });
   }
+});
+
+describe('trees', () => {
+  // Three trees in the second field, one in the last.
+  const place = [5, 5 + 64 * 3, 4095, 0];
+  const size = [10, 40, 20, 0];
+  const look = [4 | (4 << 3), 0 | (12 << 3), 7, 1 | (2 << 3)];
+  const file = () => {
+    const [n, fields] = [4, 256];
+    const raw = new Uint8Array(2 * fields + 4 * n);
+    raw[1] = 3;
+    raw[255] = 1;
+    place.forEach((p, k) => {
+      const d = k === 0 || k === 3 ? p : p - place[k - 1]!;
+      raw[2 * fields + k] = d & 255;
+      raw[2 * fields + n + k] = d >> 8;
+      raw[2 * fields + 2 * n + k] = size[k]!;
+      raw[2 * fields + 3 * n + k] = look[k]!;
+    });
+    const body = deflateRawSync(raw);
+    const out = new Uint8Array(8 + body.length);
+    out.set([0x53, 0x4b, 0x46, 0x31, n]);
+    out.set(body, 8);
+    return out.buffer;
+  };
+
+  it('are unpacked field by field, large ones first', async () => {
+    const t = await readTrees(file());
+    expect([t.count[0], t.count[1], t.count[255]]).toEqual([0, 3, 1]);
+    expect([...t.kind]).toEqual([0, 4, 7, 1]);
+    expect(t.height[0]).toBeCloseTo(3 * 1.0353 ** 40, 3);
+    expect([...t.radius]).toEqual([4, 2, 1, 1.5]);
+    // The second field lies east of the first one.
+    expect([t.east[0], t.south[0]]).toEqual([64 + 5, 3]);
+    expect([t.east[2], t.south[2]]).toEqual([64 + 63, 63]);
+    expect([t.east[3], t.south[3]]).toEqual([15 * 64, 15 * 64]);
+  });
+
+  it('stand on the ground tile below them and take its color', async () => {
+    const heights = new Float32Array(131 * 131);
+    // Rises by 1 m from column to column.
+    for (let k = 0; k < heights.length; k++) heights[k] = (k % 131) - 1;
+    const pixels = new Uint8ClampedArray(256 * 256 * 4);
+    for (let k = 0; k < pixels.length; k += 4) pixels.set([10, 20, 30, 255], k);
+    const at = { z: 14, x: 2620, y: 6330 };
+    const list = await readTrees(file());
+    const { data, low, high } = plantTrees(list, at, [{ ...at, heights, pixels }]);
+    const foot = (data[1]! & 0xffff) * 0.1 - 100;
+    const east = (data[0]! & 0xffff) / 32768;
+    expect(foot).toBeCloseTo(east * 128, 0);
+    expect(east * 1024).toBeGreaterThanOrEqual(69);
+    expect(east * 1024).toBeLessThan(70);
+    expect(data[2]! & 0xffffff).toBe(10 | (20 << 8) | (30 << 16));
+    expect(data[2]! >>> 24).toBe(80);
+    // Places are rounded to 1/32768 of the side.
+    expect(low[1]).toBeCloseTo(east * 128, 0);
+    expect(high[1]! - foot).toBeGreaterThan(list.height[0]! - 1);
+    expect(low[0]).toBeGreaterThan(high[0]!);
+  });
+
+  it('refuse other files', async () => {
+    await expect(readTrees(new ArrayBuffer(16))).rejects.toThrow('Not a tree file');
+  });
 });
 
 describe('roads', () => {

@@ -50,6 +50,10 @@ export const SCENES: Record<string, BenchScene> = {
   'water-low': { timeUtc: NOON, inside: false, at: line(37.785, -122.57, 60, 62, 45, 0) },
   // Nine hundred feet above San Francisco, toward downtown.
   'city-low': { timeUtc: NOON, inside: false, at: line(37.7735, -122.455, 275, 62, 55, 0, 0.4) },
+  // Twenty feet above the grass beside the runway of Half Moon Bay.
+  'grass-low': { timeUtc: NOON, inside: false, at: line(37.5092, -122.4965, 27, 318, 40, 0) },
+  // Four hundred feet above the redwoods west of Woodside.
+  'woods-low': { timeUtc: NOON, inside: false, at: line(37.43, -122.33, 700, 130, 50, 0) },
   'cockpit-final': {
     timeUtc: NOON,
     inside: true,

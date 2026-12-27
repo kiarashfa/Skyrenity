@@ -61,6 +61,8 @@ export class LandShadow {
     uLand: { value: null as THREE.Texture | null },
     /** From map radians around the anchor to the picture: scale, then offset. */
     uLandAt: { value: new THREE.Vector4(0, 0, -1, -1) },
+    /** The camera on the map, from the northwestern corner. */
+    uLandEye: { value: new THREE.Vector2(-1, -1) },
   };
   /** Heights of the region with coarser levels, in meters above `LAND_LOW`. */
   readonly heights: THREE.Texture | null = null;
@@ -134,6 +136,13 @@ export class LandShadow {
       (map.u0 - west) / (east - west),
       (map.v0 - south) / (north - south),
     );
+  }
+
+  /** `u` and `v` are the camera in map radians. */
+  setEye(u: number, v: number): void {
+    if (!this.entry) return;
+    const { west, east, south, north } = this.entry;
+    this.uniforms.uLandEye.value.set((u - west) / (east - west), (north - v) / (north - south));
   }
 
   /** Does the next part of the work. `sun` points to it in local axes; `all` does everything at once. */

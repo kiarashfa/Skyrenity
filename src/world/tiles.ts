@@ -19,12 +19,36 @@ export interface TileInfo {
   parent: TileInfo | null;
 }
 
+/** Where each landmark begins in their common file, and its size. */
+export interface LandmarkIndex {
+  file: string;
+  bytes: number;
+  list: {
+    name: string;
+    lat: number;
+    lon: number;
+    at: number;
+    corners: number;
+    triangles: number;
+    /** Triangles without the thin parts, which come last. */
+    thick: number;
+    radius: number;
+    low: number;
+    high: number;
+  }[];
+}
+
 export interface PackIndex {
   title: string;
   credits: string[];
   rootZoom: number;
   /** List of the airports in this pack. */
   airports?: string;
+  /** List of the buildings. */
+  city?: string;
+  /** List of the roads and bridges. */
+  roads?: string;
+  landmarks?: LandmarkIndex;
   /** The coarse map of the whole region. */
   land?: LandEntry;
   tiles: [number, number, number, string, number, number, number][];

@@ -1,0 +1,148 @@
+import * as THREE from 'three';
+import { DEG, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
+import type { LandmarkIndex } from '../../world/tiles.ts';
+import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { layOut, passing, type Square } from '../squares.ts';
+import { GLSL_LAND } from '../terrain/land-shadow.ts';
+
+/** Way at which thin parts such as the hangers of bridges are left out, m. */
+const THIN = 3500;
+
+const VERTEX = /* glsl */ `
+in vec4 aColor;
+uniform vec2 uLandEye;
+uniform vec2 uLandMeter;
+out vec3 vPos;
+out float vHigh;
+out vec2 vLand;
+flat out vec4 vColor;
+void main() {
+  vPos = (modelMatrix * vec4(position, 1.0)).xyz;
+  vHigh = position.y;
+  vColor = aColor;
+  vLand = uLandEye + vPos.xz * uLandMeter;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
+}`;
+
+const FRAGMENT = /* glsl */ `
+in vec3 vPos;
+in float vHigh;
+in vec2 vLand;
+flat in vec4 vColor;
+out vec4 color;
+${GLSL_SKY}
+${GLSL_CLOUD_SHADOW}
+${GLSL_LIGHT}
+${GLSL_LAND}
+void main() {
+  vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+  if (dot(n, vPos) > 0.0) n = -n;
+  float dist = length(vPos);
+  vec3 dir = vPos / dist;
+  vec2 land = landLight(vLand);
+  float sun = land.x * cloudShadow(vPos);
+  vec3 c = pow(vColor.rgb / 255.0, vec3(2.2)) * 0.82;
+  vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y;
+  lit += uSunColor * max(uSunDir.y, 0.0) * sun * 0.10 * (1.0 - n.y);
+  vec3 shown = c * lit;
+  if (vColor.a > 0.5 && abs(n.y) < 0.6) {
+    // Bands of windows, one for each floor. Far away they are a mean gray.
+    float high = vColor.a * 0.05;
+    float w = max(fwidth(vHigh) / high, 0.002);
+    float f = fract(vHigh / high);
+    float band = clamp((0.29 - abs(f - 0.55)) / w + 0.5, 0.0, 1.0);
+    band = mix(band, 0.58, smoothstep(0.35, 0.9, w));
+    vec3 ray = reflect(dir, n);
+    float down = smoothstep(0.02, -0.14, ray.y);
+    ray.y = max(ray.y, 0.0) + 0.02;
+    float mirror = 0.22 + 0.7 * pow(1.0 - max(dot(-dir, n), 0.0), 5.0);
+    vec3 street = vec3(0.09) * (uSunColor * max(uSunDir.y, 0.0) * sun * 0.7 + uAmbientUp * 0.5);
+    vec3 glass = vec3(0.03, 0.036, 0.042) * lit + mix(skyColor(normalize(ray)), street, down) * mirror;
+    shown = mix(shown, glass, band);
+  }
+  color = vec4(shown, 1.0);
+}`;
+
+interface Landmark extends Square {
+  mesh: THREE.Mesh;
+  all: number;
+  thick: number;
+}
+
+/** Bridges and buildings that everybody knows, made by scripts/pipeline/landmarks.py. */
+export class Landmarks {
+  readonly group = new THREE.Group();
+  onDraw: () => void = () => {};
+  private readonly marks: Landmark[] = [];
+  private readonly material: THREE.ShaderMaterial;
+  private frame: LocalFrame | null = null;
+
+  constructor(
+    shared: Shared,
+    ground: Record<string, THREE.IUniform>,
+    file: { index: LandmarkIndex; data: ArrayBuffer } | null,
+  ) {
+    this.material = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: VERTEX,
+      fragmentShader: FRAGMENT,
+      uniforms: { ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground },
+      side: THREE.DoubleSide,
+    });
+    if (!file) return;
+    for (const m of file.index.list) {
+      const g = new THREE.BufferGeometry();
+      const n = m.corners;
+      const [colors, faces] = [m.at + 12 * n, m.at + 16 * n];
+      const cut = (from: number, bytes: number) => file.data.slice(from, from + bytes);
+      g.setAttribute('position', passing(new Float32Array(cut(m.at, 12 * n)), 3));
+      g.setAttribute('aColor', passing(new Uint8Array(cut(colors, 4 * n)), 4));
+      const index = new Uint32Array(cut(faces, 12 * m.triangles));
+      g.setIndex(new THREE.BufferAttribute(index, 1));
+      const middle = (m.low + m.high) / 2;
+      const radius = Math.hypot(m.radius, (m.high - m.low) / 2);
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, middle, 0), radius);
+      const mesh = new THREE.Mesh(g, this.material);
+      mesh.renderOrder = 11;
+      mesh.onBeforeRender = () => this.onDraw();
+      this.group.add(mesh);
+      this.marks.push({
+        middle: { lat: m.lat * DEG, lon: m.lon * DEG, height: 0 },
+        side: m.radius * 2,
+        place: new THREE.Vector3(),
+        turn: new THREE.Quaternion(),
+        mesh,
+        all: m.triangles * 3,
+        thick: m.thick * 3,
+      });
+    }
+  }
+
+  /** `at` is the camera in the local frame. */
+  update(frame: LocalFrame, at: Vec3): void {
+    if (frame !== this.frame) {
+      this.frame = frame;
+      for (const m of this.marks) layOut(m, frame);
+    }
+    for (const m of this.marks) {
+      m.mesh.position.set(m.place.x - at.x, m.place.y - at.y, m.place.z - at.z);
+      m.mesh.quaternion.copy(m.turn);
+      m.mesh.updateMatrixWorld();
+      const way = m.mesh.position.length() - m.side / 2;
+      m.mesh.geometry.setDrawRange(0, way < THIN ? m.all : m.thick);
+    }
+  }
+
+  dispose(): void {
+    for (const m of this.marks) m.mesh.geometry.dispose();
+    this.material.dispose();
+  }
+}
+
+export async function loadLandmarks(address: string, index: LandmarkIndex | undefined) {
+  if (!index) return null;
+  const reply = await fetch(address + index.file);
+  if (!reply.ok) throw new Error('A part of the map could not be loaded.');
+  return { index, data: await reply.arrayBuffer() };
+}

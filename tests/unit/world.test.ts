@@ -5,6 +5,8 @@ import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
 import { latToV } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
+import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
+import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
 import { readLand, readSea } from '../../src/world/land.ts';
 import { waveField } from '../../src/render/terrain/waves.ts';
 import { sunDirection } from '../../src/world/sun.ts';
@@ -196,6 +198,171 @@ describe('waves', () => {
     for (const [d, s] of pairs) [wrong, all] = [wrong + (d - (up / down) * s) ** 2, all + d * d];
     expect(up).toBeGreaterThan(0);
     expect(wrong / all).toBeLessThan(0.08);
+  });
+});
+
+describe('buildings', () => {
+  /** Outlines counterclockwise, in meters east and north. */
+  const house = [10, 10, 22, 10, 22, 18, 10, 18];
+  const corner = [30, 30, 50, 30, 50, 40, 40, 40, 40, 50, 30, 50];
+  const part = (kind: number) => ({
+    count: Uint8Array.of(4, 6),
+    height: Float32Array.of(9, 6),
+    base: Float32Array.of(20, 25),
+    look: Uint8Array.of(200, 100, 50, kind, 10, 20, 30, 0),
+    corners: Float32Array.from([...house, ...corner]),
+  });
+
+  it('are unpacked from differences', async () => {
+    const steps = [house, corner].map((o) => o.map((v) => v * 4));
+    const n = 2;
+    const m = 10;
+    const raw = new Uint8Array(9 * n + 6 * m);
+    raw.set([4, 6, 90, 60, 0, 0, 1200 & 255, 1250 & 255, 1200 >> 8, 1250 >> 8]);
+    raw.set([200, 10, 100, 20, 50, 30, 8, 0], 5 * n);
+    for (let axis = 0, at = 9 * n; axis < 2; axis++, at += 3 * m) {
+      let c = 0;
+      for (const o of steps) {
+        for (let i = axis; i < o.length; i += 2, c++) {
+          const d = o[i]! - (i > 1 ? o[i - 2]! : 0);
+          const f = d >= 0 ? 2 * d : -2 * d - 1;
+          raw[at + c] = f & 255;
+          raw[at + m + c] = f >> 8;
+        }
+      }
+    }
+    const body = deflateRawSync(raw);
+    const file = new Uint8Array(12 + body.length);
+    file.set([0x53, 0x4b, 0x43, 0x31, n, 0, 0, 0, m, 0, 0, 0]);
+    file.set(body, 12);
+    const city = await readCity(file.buffer);
+    expect([...city.corners]).toEqual([...house, ...corner]);
+    expect([...city.height]).toEqual([9, 6]);
+    expect([...city.base]).toEqual([20, 25]);
+    expect([...city.look]).toEqual([200, 100, 50, 8, 10, 20, 30, 0]);
+  });
+
+  it('cut roofs with an inner corner into triangles that cover them once', () => {
+    const t = triangulate(corner, 0, 6);
+    let area = 0;
+    for (let k = 0; k < t.length; k += 3) {
+      const [a, b, c] = [t[k]! * 2, t[k + 1]! * 2, t[k + 2]! * 2];
+      const one =
+        ((corner[b]! - corner[a]!) * (corner[c + 1]! - corner[a + 1]!) -
+          (corner[b + 1]! - corner[a + 1]!) * (corner[c]! - corner[a]!)) /
+        2;
+      expect(one).toBeGreaterThan(0);
+      area += one;
+    }
+    expect(t).toHaveLength(12);
+    expect(area).toBeCloseTo(300);
+  });
+
+  for (const [name, kind] of [
+    ['flat', 0],
+    ['hipped', 1 << 3],
+    ['gabled', 2 << 3],
+  ] as const) {
+    it(`close ${name} houses, with every side facing outward`, () => {
+      const m = buildCity(part(kind), 100);
+      const at = (v: number) => [
+        m.place[4 * v]! / 4,
+        m.place[4 * v + 2]! / 10 - 20,
+        m.place[4 * v + 1]! / 4,
+      ];
+      let volume = 0;
+      let top = 0;
+      for (let k = 0; k < m.ends[0]!; k += 3) {
+        const [a, b, c] = [0, 1, 2].map((i) => at(m.index[k + i]!)) as [
+          number[],
+          number[],
+          number[],
+        ];
+        top = Math.max(top, a[1]!, b[1]!, c[1]!);
+        // Around a point on the floor: only the missing floor adds nothing.
+        volume +=
+          (a[0]! * (b[1]! * c[2]! - b[2]! * c[1]!) -
+            a[1]! * (b[0]! * c[2]! - b[2]! * c[0]!) +
+            a[2]! * (b[0]! * c[1]! - b[1]! * c[0]!)) /
+          6;
+      }
+      expect(volume).toBeGreaterThan(12 * 8 * 7);
+      expect(volume).toBeLessThan(12 * 8 * 9.01);
+      expect(top).toBeGreaterThan(8.9);
+      expect(top).toBeLessThan(10.6);
+      expect(m.low).toBe(20);
+    });
+  }
+});
+
+describe('roads', () => {
+  const ways = [
+    [
+      [10, 20],
+      [40, 20],
+      [40, 60],
+    ],
+    [
+      [100, 100],
+      [300, 100],
+    ],
+  ];
+  const flat = ways.flat();
+
+  it('are unpacked with the heights of their bridges', async () => {
+    const [n, m] = [2, 5];
+    const columns = [
+      flat.map((p) => p[0]! * 4),
+      flat.map((p) => p[1]! * 4),
+      [50, 80, 50, 700, 705],
+      [0, 0, 0, -20, -30],
+    ];
+    const raw = new Uint8Array(2 * n + 12 * m);
+    raw.set([3, 2, 0, 6]);
+    columns.forEach((c, k) =>
+      c.forEach((v, i) => {
+        const d = v - (i === 0 || i === 3 ? 0 : c[i - 1]!);
+        const f = d >= 0 ? 2 * d : -2 * d - 1;
+        for (const s of [0, 1, 2]) raw[2 * n + (3 * k + s) * m + i] = (f >> (8 * s)) & 255;
+      }),
+    );
+    const body = deflateRawSync(raw);
+    const file = new Uint8Array(12 + body.length);
+    file.set([0x53, 0x4b, 0x52, 0x31, n, 0, 0, 0, m, 0, 0, 0]);
+    file.set(body, 12);
+    const r = await readRoads(file.buffer);
+    expect([...r.points]).toEqual(flat.flat());
+    expect([...r.kind]).toEqual([0, 6]);
+    expect([...r.deck!].map((v) => Math.round(v * 10))).toEqual(columns[2]);
+    expect([...r.ground!].map((v) => Math.round(v * 10))).toEqual(columns[3]);
+  });
+
+  const part = {
+    count: Uint8Array.of(3, 2),
+    kind: Uint8Array.of(0, 6),
+    points: Float32Array.from(flat.flat()),
+    deck: Float32Array.of(5, 8, 5, 20, 20),
+    ground: Float32Array.of(4.9, 0, 4.9, 0, 0),
+  };
+
+  it('become pieces that keep the row of dashes going', () => {
+    const r = buildRoads(part, 400);
+    expect([...r.ends.slice(0, 8)]).toEqual([-760, 720, -640, 720, -640, 720, -640, 560]);
+    // 30 m of road are two dashes with their gaps and 5.6 m.
+    expect([r.look[1], r.look[5], r.look[8], r.look[9]]).toEqual([0, 56, 6, 0]);
+  });
+
+  it('get decks at their height, and piers only where there is room below', () => {
+    const b = buildBridges(part, 400);
+    const deck = [];
+    let foot = Infinity;
+    for (let k = 0; k < b.place.length; k += 3) {
+      if (b.look[k + 2]! >= 0) deck.push(b.place[k + 1]!);
+      else foot = Math.min(foot, b.place[k + 1]!);
+    }
+    expect(new Set(deck)).toEqual(new Set([5, 8, 20]));
+    expect(foot).toBeCloseTo(-3);
+    expect(Math.max(...b.index)).toBe(b.place.length / 3 - 1);
   });
 });
 

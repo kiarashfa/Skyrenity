@@ -4,9 +4,15 @@ import { type Geo, LocalFrame, type Vec3 } from '../sim/math/geo.ts';
 import { GroundMap } from '../sim/math/ground-map.ts';
 import { latToV } from '../sim/math/mercator.ts';
 import type { Land } from '../world/land.ts';
+import { City } from './city/city.ts';
+import type { CityIndex } from '../world/city.ts';
+import type { Listed } from '../world/lists.ts';
+import type { RoadIndex } from '../world/roads.ts';
+import { Landmarks } from './city/landmarks.ts';
+import { Roads } from './roads/roads.ts';
 import type { GroundScans } from './terrain/ground.ts';
 import type { Airport } from '../world/airports.ts';
-import { type PackIndex, TileTree } from '../world/tiles.ts';
+import { type LandmarkIndex, type PackIndex, TileTree } from '../world/tiles.ts';
 import { Exterior } from './aircraft/exterior.ts';
 import type { ExteriorModel } from './aircraft/load.ts';
 import type { SheetLines } from './aircraft/paint.ts';
@@ -72,6 +78,9 @@ export class WorldView {
   readonly shared = createShared();
   readonly chip: string;
   readonly terrain: Terrain;
+  readonly city: City;
+  readonly roads: Roads;
+  readonly marks: Landmarks;
   readonly stats: FrameStats = {
     draws: 0,
     triangles: 0,
@@ -114,7 +123,13 @@ export class WorldView {
       center: Vec3;
     },
     /** Not kept: most of it lives on the graphics chip afterwards. */
-    ground: { scans: GroundScans; land: Land | null },
+    ground: {
+      scans: GroundScans;
+      land: Land | null;
+      city: Listed<CityIndex> | null;
+      roads: Listed<RoadIndex> | null;
+      marks: { index: LandmarkIndex; data: ArrayBuffer } | null;
+    },
     readonly options: ViewOptions,
   ) {
     const gl = canvas.getContext('webgl2', {
@@ -175,6 +190,22 @@ export class WorldView {
       ground.scans,
       ground.land,
     );
+    const { mesh, land, water } = this.terrain;
+    const lit = { ...land.uniforms, uLandMeter: water.uniforms.uLandMeter };
+    this.city = new City(
+      this.shared,
+      { uPhotoLook: mesh.material.uniforms['uPhotoLook']!, ...lit },
+      ground.city?.index ?? null,
+      ground.city?.address ?? '',
+    );
+    this.roads = new Roads(
+      this.shared,
+      lit,
+      ground.roads?.index ?? null,
+      ground.roads?.address ?? '',
+    );
+    Object.assign(mesh.material.uniforms, this.roads.uniforms);
+    this.marks = new Landmarks(this.shared, lit, ground.marks);
     this.compose();
   }
 
@@ -207,6 +238,12 @@ export class WorldView {
       for (const [name, meshes] of this.load.parts()) add(name, order++, meshes, world);
       this.scene.add(this.load.group);
     }
+    this.city.onDraw = () => {
+      this.timers.part('city');
+      world();
+    };
+    this.roads.onDraw = this.marks.onDraw = this.city.onDraw;
+    this.scene.add(this.city.group, this.roads.group, this.marks.group);
     add('aircraft', order++, [this.aircraft.skin], world);
     this.scene.add(this.aircraft.group);
     add('terrain', 20, [this.terrain.mesh], world);
@@ -305,7 +342,12 @@ export class WorldView {
     this.terrain.uploadsPerFrame = 24;
     this.updateTerrain(shot.eye);
     // Without a size there is no way to tell which tiles the first picture needs.
-    const done = this.canvas.clientWidth > 1 && this.terrain.settled;
+    this.updateCity(this.frame.toLocal(shot.eye), 8);
+    const done =
+      this.canvas.clientWidth > 1 &&
+      this.terrain.settled &&
+      this.city.settled &&
+      this.roads.settled;
     this.terrain.uploadsPerFrame = 2;
     return done;
   }
@@ -348,7 +390,14 @@ export class WorldView {
     return new THREE.Vector3(eye.x, eye.y, eye.z);
   }
 
+  private updateCity(eye: Vec3, uploads = 1): void {
+    this.marks.update(this.frame, eye);
+    this.roads.update(this.renderer, this.frame, eye, 2 * uploads);
+    this.city.update(this.frame, eye, Math.min(1.4, this.settings.buildingsM / 14_000), uploads);
+  }
+
   private updateTerrain(eye: Geo): void {
+    this.terrain.land.setEye(eye.lon, latToV(eye.lat));
     this.terrain.update({
       u: eye.lon,
       v: latToV(eye.lat),
@@ -373,6 +422,7 @@ export class WorldView {
       this.lastEye.copy(eye);
     }
     this.updateTerrain(shot.eye);
+    this.updateCity(eye);
     updateDepth(shared, camera.near, camera.far, this.reversed);
     shared.uHaze.value.z = Math.exp(-shot.eye.height / shared.uHaze.value.y);
     const wide = WIDE * CELL;
@@ -389,7 +439,8 @@ export class WorldView {
         eye,
         this.terrain.ground,
         this.terrain.stats.loaded,
-        s.buildingsM,
+        // Real buildings take the place of the stand-ins.
+        this.city.stats.squares ? 0 : s.buildingsM,
         s.treesM,
       );
     }
@@ -506,6 +557,9 @@ export class WorldView {
   dispose(): void {
     this.terrain.dispose();
     this.volume.dispose();
+    this.city.dispose();
+    this.roads.dispose();
+    this.marks.dispose();
     this.clouds.dispose();
     this.cockpit.dispose();
     this.load?.dispose();

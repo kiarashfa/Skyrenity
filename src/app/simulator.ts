@@ -24,6 +24,10 @@ import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
+import type { CityIndex } from '../world/city.ts';
+import { loadLandmarks } from '../render/city/landmarks.ts';
+import { loadList } from '../world/lists.ts';
+import type { RoadIndex } from '../world/roads.ts';
 import { loadLand } from '../world/land.ts';
 import { canPackGround, loadGround } from '../render/terrain/ground.ts';
 import { type AirportStore, openAirports } from '../world/airport-store.ts';
@@ -218,7 +222,7 @@ export class Simulator {
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
     const models = `${packAddress('assets-core')}${AIRCRAFT.id}/`;
-    const [fields, exterior, cabin, scans, land] = await Promise.all([
+    const [fields, exterior, cabin, scans, land, city, roads, marks] = await Promise.all([
       openAirports(address, index.airports).then(async (f) => {
         await f.store.around(this.now.at);
         return f;
@@ -227,6 +231,9 @@ export class Simulator {
       loadCockpit(models),
       loadGround(`${packAddress('assets-core')}ground/`, canPackGround(probe)),
       loadLand(address, index.land),
+      loadList<CityIndex>(address, index.city),
+      loadList<RoadIndex>(address, index.roads),
+      loadLandmarks(address, index.landmarks),
     ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
@@ -243,7 +250,7 @@ export class Simulator {
       { index, address },
       this.airports.near,
       craft,
-      { scans, land },
+      { scans, land, city, roads, marks },
       {
         order: s.order,
         aa: s.aa ?? 'msaa2',

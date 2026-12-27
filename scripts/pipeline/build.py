@@ -99,6 +99,33 @@ def cover_water(raw, tile):
     return ndimage.map_coordinates(wet, np.meshgrid(at + top, at + left, indexing="ij"), order=1, mode="nearest")
 
 
+@lru_cache(16)
+def sea_floor(raw, x, y):
+    file = raw / "seafloor" / f"13_9_{x}_{y}.npy"
+    return np.load(file, mmap_mode="r") if file.exists() else None
+
+
+def deep_water(raw, tile):
+    """Where the map of the sea floor shows water of some depth, at each height sample and its margin."""
+    z, x, y = tile
+    side = SIDE + 2 * MARGIN
+    if z < 13:
+        return np.zeros((side, side), bool)
+    up = 2 ** (z - 13)
+    bx, by = (x // up) >> 4, (y // up) >> 4
+    floor = sea_floor(raw, bx, by)
+    if floor is None:
+        return np.zeros((side, side), bool)
+    at = np.arange(side) - 1 - MARGIN
+    column = (x / up - (bx << 4)) * CELLS + at / up + 1
+    row = (y / up - (by << 4)) * CELLS + at / up + 1
+    # Only the part that is needed: the blocks are large.
+    c0, r0 = max(0, int(column[0]) - 1), max(0, int(row[0]) - 1)
+    part = np.asarray(floor[r0 : int(row[-1]) + 3, c0 : int(column[-1]) + 3])
+    grid = np.meshgrid(row - r0, column - c0, indexing="ij")
+    return ndimage.map_coordinates(part, grid, order=1, mode="nearest") < -2.5
+
+
 def settle_water(args):
     """Joins both signs of water and lays the sea flat."""
     raw, tile, h, level = args
@@ -109,7 +136,8 @@ def settle_water(args):
     # Waves and stray values in the height data over the sea. Lakes are level already, but some
     # surveys also give the open sea one level value far below zero, which was cut off at LOWEST.
     # Bridges hide that value from the land cover, so it always counts as sea.
-    sea = (wet & ~level & ((h < 2.5) | (low < 1))) | (h < LOWEST + 0.5)
+    # The map of the sea floor also sees through them: low ground over deep water is no ground.
+    sea = (wet & ~level & ((h < 2.5) | (low < 1))) | (h < LOWEST + 0.5) | (deep_water(raw, tile) & (h < 1.5) & ~level)
     h = np.where(sea, 0, h).astype(np.float32)
     # Small pits right beside the water are errors of the source. Dry land below the sea, behind
     # its levees, is wide or does not touch the water.
@@ -274,6 +302,8 @@ def ground_kinds(args):
     light = rgb.mean(-1)
     shaded = (1 - smooth(50, 85, light)) * (1 - smooth(0.08, 0.2, plants)) * (1 - trees)
     pavement = town * np.maximum(gray * dead, shaded) + (1 - town) * 0.8 * gray * dead * smooth(75, 105, light)
+    # Bare spots between houses are yards, walks and streets, not dry meadows.
+    pavement = np.maximum(pavement, town * 0.85 * (1 - np.maximum(green, trees)))
     kinds = np.stack([green * (1 - town * shaded), trees * smooth(-0.03, 0.15, plants), pavement * (1 - bare), np.maximum(bare, 0.35 * dead * (1 - gray) * built)], -1)
     kinds[near == 0] = 0
     return tile, kinds.reshape(KINDS_SIDE, 2, KINDS_SIDE, 2, 4).mean((1, 3))

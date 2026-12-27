@@ -3,6 +3,7 @@ import { GRIT_METERS } from './grit.ts';
 import { GLSL_GROUND, GLSL_PHOTO } from './ground.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_WATER } from './water.ts';
+import { GLSL_ROADS } from '../roads/shaders.ts';
 import { GLSL_LAND } from './land-shadow.ts';
 import { GLSL_AIRCRAFT_SHADOW } from './aircraft-shadow.ts';
 
@@ -96,6 +97,7 @@ ${GLSL_PHOTO}
 ${GLSL_AIRPORT}
 ${GLSL_GROUND}
 ${GLSL_LAND}
+${GLSL_ROADS}
 ${GLSL_AIRCRAFT_SHADOW}
 
 void main() {
@@ -108,6 +110,9 @@ void main() {
   }
   vec3 photo = texture(uPicture, vUvLayer).rgb;
   photo = fromPhoto(photo);
+  // The pictures are warm. Pavement and roofs are gray.
+  float town = texture(uKinds, vUvLayer).b;
+  photo = mix(photo, dot(photo, vec3(0.2126, 0.7152, 0.0722)) * vec3(0.96, 0.95, 0.93), 0.75 * town);
   vec4 a = texture(uNoise, vGround * 0.13);
   vec4 b = texture(uNoise, vGround * 0.011);
   float near = 1.0 - smoothstep(600.0, 3000.0, dist);
@@ -123,6 +128,7 @@ void main() {
   if (uAirport == 1) {
     paved = groundPaint(photo, field, fieldX, fieldY, dist, (b.y - 0.5) * near, (a.x - 0.5) * near);
   }
+  paved = max(paved, groundRoads(photo, vPos, dist, e.x) * (1.0 - paved));
   vec2 land = landLight(vLand);
   float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos);
   vec2 tilt = s.xy * 2.0 - 1.0;

@@ -149,7 +149,7 @@ void scannedGround(inout vec3 color, inout vec2 tilt, vec3 uvLayer, vec2 at, vec
   float shore = 1.0 - smoothstep(4.0, 14.0, height);
   float cliff = smoothstep(0.62, 0.82, steep);
   float w[${COUNT}];
-  float man = k.b * mix(0.25, 1.0, gray);
+  float man = k.b * mix(0.75, 1.0, gray);
   w[1] = k.r * (1.0 - k.g);
   w[2] = k.g;
   w[5] = cliff * 2.0;

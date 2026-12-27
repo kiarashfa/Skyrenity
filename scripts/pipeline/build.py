@@ -30,6 +30,7 @@ from scipy import ndimage
 
 import airports
 import land
+import sea
 from fetch import CELLS, INFRARED_ZOOM, ROOT_ZOOM, ancestor, cover_tile, height_blocks
 from tilemath import HALF, bounds, leaves, region_areas, required_tiles, tile_size
 
@@ -365,6 +366,49 @@ def cut_tiles(pool, raw, leaf):
             yield raw, t, a[cut].copy(), w[cut].copy()
 
 
+def level_sea(height, water, leaf):
+    """
+    Some surveys lay arms of the sea a meter or two too low. Water that hangs together with the ocean
+    and lies a little below it is raised to it. Ponds behind levees do not hang together with it.
+    """
+    part = 32
+    zoom = 13
+    fine = [t for t in leaf if t[0] >= zoom]
+    x0, y0 = min(t[1] >> (t[0] - zoom) for t in fine), min(t[2] >> (t[0] - zoom) for t in fine)
+    x1, y1 = max(t[1] >> (t[0] - zoom) for t in fine) + 1, max(t[2] >> (t[0] - zoom) for t in fine) + 1
+    wet = np.zeros(((y1 - y0) * part, (x1 - x0) * part), bool)
+
+    def place(t):
+        """Where a tile lies in the coarse picture, and how many of its cells make one there."""
+        side = max(1, part >> (t[0] - zoom))
+        i = ((t[1] * part) >> (t[0] - zoom)) - x0 * part
+        j = ((t[2] * part) >> (t[0] - zoom)) - y0 * part
+        return np.s_[j : j + side, i : i + side], CELLS // side
+
+    low = {}
+    for t in fine:
+        h = height[t][1:-2, 1:-2]
+        at, n = place(t)
+        near = (water[t] > 0.5) & (h > -2.6) & (h < 0.6)
+        wet[at] |= near.reshape(near.shape[0] // n, n, near.shape[1] // n, n).mean((1, 3)) > 0.5
+        if (near & (h < -0.05)).any():
+            low[t] = at, n
+    label, _ = ndimage.label(wet)
+    # The ocean fills the southwestern corner.
+    ocean = ndimage.binary_dilation(label == label[-1, 0], iterations=1) if label[-1, 0] else wet & False
+    raised = 0
+    for t, (at, n) in low.items():
+        near = np.kron(ocean[at], np.ones((n, n), bool))
+        wide = np.pad(near & (water[t] > 0.5), ((1, 2), (1, 2)), mode="edge")
+        # A sample is a corner of up to four cells.
+        wide = ndimage.maximum_filter(wide, 2)
+        h = height[t]
+        change = wide & (h < 0) & (h > -2.6)
+        h[change] = 0
+        raised += bool(change.any())
+    print(f"sea leveled in {raised} tiles", flush=True)
+
+
 def join_edges(height):
     """Tiles next to each other share a row of samples and see one row of the other: both have to be the same."""
     for along in (0, 1):
@@ -396,6 +440,7 @@ def build_heights(tiles, raw, pool, fields):
         for t, h, w in in_turn(pool, settle_water, cut_tiles(loaders, raw, leaf), 64):
             lay_airports(t, h, w, fields)
             height[t], water[t] = h.copy(), w.astype(np.float16)
+    level_sea(height, water, leaf)
     join_edges(height)
     for z in range(max(t[0] for t in tiles) - 1, ROOT_ZOOM - 1, -1):
         for t in [t for t in tiles if t[0] == z and t not in leaf]:
@@ -471,7 +516,7 @@ def main():
                 "rootZoom": ROOT_ZOOM,
                 "tiles": [r[0] for r in result],
             }
-            index["land"] = land.write(height, tiles, out)
+            index["land"] = land.write(height, tiles, out) | sea.write(height, water, tiles, raw, out)
             if fields:
                 index["airports"] = "airports/index.json"
                 airports.write_all(fields, out / "airports")

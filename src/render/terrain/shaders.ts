@@ -2,6 +2,7 @@ import { GLSL_AIRPORT } from './airport-paint.ts';
 import { GRIT_METERS } from './grit.ts';
 import { GLSL_GROUND, GLSL_PHOTO } from './ground.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_WATER } from './water.ts';
 import { GLSL_LAND } from './land-shadow.ts';
 import { GLSL_AIRCRAFT_SHADOW } from './aircraft-shadow.ts';
 
@@ -97,37 +98,16 @@ ${GLSL_GROUND}
 ${GLSL_LAND}
 ${GLSL_AIRCRAFT_SHADOW}
 
-vec3 water(vec3 dir, float dist, vec3 photo, float sun) {
-  // Two sets of waves that fade out before they get smaller than a pixel.
-  float fine = 1.0 / (1.0 + dist * dist * 1.5e-6);
-  float wide = 1.0 / (1.0 + dist * dist * 2.0e-8);
-  vec4 a = texture(uNoise, vGround * 0.021 + uTime * vec2(0.011, 0.006));
-  vec4 b = texture(uNoise, vGround * vec2(0.0017, 0.0021) - uTime * vec2(0.0006, 0.0011));
-  vec2 slope = (a.xy - 0.5) * 0.20 * fine + (b.zw - 0.5) * 0.10 * wide;
-  vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
-  float facing = max(dot(n, -dir), 0.0);
-  float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-  // Rough water seen at a low angle mirrors less than a flat mirror would.
-  mirror = mix(mirror, min(mirror, 0.42), 1.0 - 0.35 * fine);
-  vec3 r = reflect(dir, n);
-  r.y = abs(r.y) + 0.03;
-  vec3 deep = mix(vec3(0.010, 0.040, 0.050), photo * 0.35, 0.12);
-  vec3 body = deep * (uSunColor * max(uSunDir.y, 0.0) * sun + ambient(vec3(0.0, 1.0, 0.0)));
-  vec3 halfway = normalize(uSunDir - dir);
-  float rough = mix(0.10, 0.045, fine);
-  float nh = max(dot(n, halfway), 0.0);
-  float spread = nh * nh * (rough * rough - 1.0) + 1.0;
-  float glint = rough * rough / (3.14159 * spread * spread) * 0.25;
-  return body + skyColor(normalize(r)) * mirror * mix(0.75, 1.0, sun)
-    + uSunColor * sun * min(glint, 12.0) * (0.04 + 0.96 * pow(1.0 - max(dot(-dir, halfway), 0.0), 5.0));
-}
-
 void main() {
   float dist = length(vPos);
-  vec3 dir = vPos / dist;
+  vec4 s = texture(uSurface, vUvLayer);
+  // Water is drawn over this by a pass of its own.
+  if (s.b >= 0.65) {
+    color = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
   vec3 photo = texture(uPicture, vUvLayer).rgb;
   photo = fromPhoto(photo);
-  vec4 s = texture(uSurface, vUvLayer);
   vec4 a = texture(uNoise, vGround * 0.13);
   vec4 b = texture(uNoise, vGround * 0.011);
   float near = 1.0 - smoothstep(600.0, 3000.0, dist);
@@ -145,24 +125,52 @@ void main() {
   }
   vec2 land = landLight(vLand);
   float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos);
-  float wet = smoothstep(0.35, 0.65, s.b);
-  vec3 c = vec3(0.0);
-  if (wet < 1.0) {
-    vec2 tilt = s.xy * 2.0 - 1.0;
-    if (near > 0.0) {
-      float close = 1.0 - smoothstep(12.0, 130.0, dist);
-      if (close * paved > 0.0) {
-        vec4 f = texture(uGrit, vGround * ${(1 / GRIT_METERS).toFixed(6)});
-        photo *= 1.0 + (f.r - 0.5) * 0.75 * close * paved;
-      }
-      photo *= mix(1.0 + (b.y - 0.5) * 0.35 * near, 1.0, paved);
-      tilt += (a.yz - 0.5) * 0.2 * near * (1.0 - 0.75 * paved);
-      scannedGround(photo, tilt, vUvLayer, vScan, scanX, scanY, dist, vHeight,
-        length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved);
+  vec2 tilt = s.xy * 2.0 - 1.0;
+  if (near > 0.0) {
+    float close = 1.0 - smoothstep(12.0, 130.0, dist);
+    if (close * paved > 0.0) {
+      vec4 f = texture(uGrit, vGround * ${(1 / GRIT_METERS).toFixed(6)});
+      photo *= 1.0 + (f.r - 0.5) * 0.75 * close * paved;
     }
-    vec3 n = normalize(vec3(tilt.x, sqrt(max(0.05, 1.0 - dot(tilt, tilt))), -tilt.y));
-    c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y * aircraftCover(vPos));
+    photo *= mix(1.0 + (b.y - 0.5) * 0.35 * near, 1.0, paved);
+    tilt += (a.yz - 0.5) * 0.2 * near * (1.0 - 0.75 * paved);
+    scannedGround(photo, tilt, vUvLayer, vScan, scanX, scanY, dist, vHeight,
+      length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved);
   }
-  if (wet > 0.0) c = mix(c, water(dir, dist, photo, sun), wet);
+  // Ground that the water has just left is darker.
+  photo *= 1.0 - 0.45 * smoothstep(0.02, 0.35, s.b) * (1.0 - paved);
+  vec3 n = normalize(vec3(tilt.x, sqrt(max(0.05, 1.0 - dot(tilt, tilt))), -tilt.y));
+  vec3 c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y * aircraftCover(vPos));
   color = vec4(c, 1.0);
+}`;
+
+/** The water of the same tiles, blended over the ground at the shore. */
+export const WATER_FRAGMENT = /* glsl */ `
+precision highp sampler2DArray;
+in vec3 vPos;
+in vec3 vUvLayer;
+in vec2 vGround;
+in float vHeight;
+in vec2 vLand;
+out vec4 color;
+uniform sampler2DArray uSurface;
+uniform sampler2D uNoise;
+uniform float uTime;
+${GLSL_SKY}
+${GLSL_CLOUD_SHADOW}
+${GLSL_LIGHT}
+${GLSL_PHOTO}
+${GLSL_LAND}
+${GLSL_WATER}
+${GLSL_AIRCRAFT_SHADOW}
+
+void main() {
+  float share = texture(uSurface, vUvLayer).b;
+  if (share <= 0.35) discard;
+  float dist = length(vPos);
+  vec4 slow = vec4(texture(uNoise, vGround * 0.00083).x, texture(uNoise, vGround * 0.0031).y, texture(uNoise, vGround * 0.013).z, 0.0);
+  vec2 land = landLight(vLand);
+  float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos);
+  vec3 c = water(vPos / dist, dist, vGround, vLand, vHeight, share, sun, land.y, slow);
+  color = vec4(c, smoothstep(0.35, 0.65, share));
 }`;

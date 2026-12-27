@@ -22,6 +22,11 @@ export class SunShadow {
     this.camera = new THREE.OrthographicCamera(-reach, reach, reach, -reach, 0.1, reach * 5);
   }
 
+  /** Makes the picture on the graphics chip, so that shaders find one before the first shadow. */
+  prepare(renderer: THREE.WebGLRenderer): void {
+    renderer.initRenderTarget(this.target);
+  }
+
   /** `sun` points to the sun in the axes of the parts. */
   draw(renderer: THREE.WebGLRenderer, scene: THREE.Scene, sun: THREE.Vector3): void {
     const c = this.camera;

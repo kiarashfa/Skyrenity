@@ -238,19 +238,24 @@ export class Simulator {
       faces: CARDINAL_PANEL,
       center: weigh(AIRCRAFT, LOAD).cg,
     };
-    this.view = new WorldView(this.canvas, { index, address }, this.airports.near, craft, {
-      order: s.order,
-      aa: s.aa ?? 'msaa2',
-      packed: s.tiles === 'bc1',
-      load: s.load || s.bench !== null,
-      clouds: s.clouds,
-      steps: s.steps,
-      pixels: s.pixels,
-      wide: s.color === 'wide',
-      sky: s.sky,
-      scans,
-      land,
-    });
+    this.view = new WorldView(
+      this.canvas,
+      { index, address },
+      this.airports.near,
+      craft,
+      { scans, land },
+      {
+        order: s.order,
+        aa: s.aa ?? 'msaa2',
+        packed: s.tiles === 'bc1',
+        load: s.load || s.bench !== null,
+        clouds: s.clouds,
+        steps: s.steps,
+        pixels: s.pixels,
+        wide: s.color === 'wide',
+        sky: s.sky,
+      },
+    );
     this.view.aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === s.paint) ?? CARDINAL_PAINT[0]!);
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();

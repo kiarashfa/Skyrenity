@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { EARTH_A } from '../../sim/math/geo.ts';
 import { vToLat } from '../../sim/math/mercator.ts';
 import type { GroundMap } from '../../sim/math/ground-map.ts';
-import type { Land } from '../../world/land.ts';
+import type { Land, LandEntry } from '../../world/land.ts';
+import { forgetPixels } from '../forget.ts';
 import { Fullscreen } from '../fullscreen.ts';
 
 /** Rows of the shadow map that are worked out for one picture. */
@@ -61,15 +62,21 @@ export class LandShadow {
     /** From map radians around the anchor to the picture: scale, then offset. */
     uLandAt: { value: new THREE.Vector4(0, 0, -1, -1) },
   };
+  /** Heights of the region with coarser levels, in meters above `LAND_LOW`. */
+  readonly heights: THREE.Texture | null = null;
   private readonly pass: Fullscreen | null = null;
   private readonly targets: THREE.WebGLRenderTarget[] = [];
   private readonly sun = new THREE.Vector3();
+  private readonly entry: LandEntry | null;
+  private readonly columns: number;
   private readonly rows: number;
   private shown = 0;
   /** Next row of the copy in the making; -1 when nothing is to do. */
   private row = -1;
 
-  constructor(private readonly land: Land | null) {
+  constructor(land: Land | null) {
+    this.entry = land?.entry ?? null;
+    this.columns = land?.width ?? 0;
     this.rows = land?.height ?? 0;
     if (!land) {
       // Everything lies in the light.
@@ -86,6 +93,7 @@ export class LandShadow {
       THREE.RedFormat,
       THREE.HalfFloatType,
     );
+    this.heights = heights;
     const open = new THREE.DataTexture(land.sky, width, height, THREE.RedFormat);
     for (const t of [heights, open]) {
       t.minFilter = t === heights ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
@@ -93,6 +101,7 @@ export class LandShadow {
       t.magFilter = THREE.LinearFilter;
       t.unpackAlignment = 1;
       t.needsUpdate = true;
+      forgetPixels(t);
     }
     for (let k = 0; k < 2; k++) {
       this.targets.push(
@@ -117,8 +126,8 @@ export class LandShadow {
 
   /** Called whenever the anchor of the local frame moves. */
   setMap(map: GroundMap): void {
-    if (!this.land) return;
-    const { west, east, south, north } = this.land.entry;
+    if (!this.entry) return;
+    const { west, east, south, north } = this.entry;
     this.uniforms.uLandAt.value.set(
       1 / (east - west),
       1 / (north - south),
@@ -129,7 +138,7 @@ export class LandShadow {
 
   /** Does the next part of the work. `sun` points to it in local axes; `all` does everything at once. */
   update(renderer: THREE.WebGLRenderer, sun: THREE.Vector3, all = false): void {
-    if (!this.pass || !this.land) return;
+    if (!this.pass) return;
     if (this.row < 0) {
       if (this.uniforms.uLand.value && this.sun.angleTo(sun) < MOVED) return;
       this.sun.copy(sun);
@@ -138,9 +147,8 @@ export class LandShadow {
     }
     const target = this.targets[1 - this.shown]!;
     const count = all ? this.rows : SLICE;
-    const { width } = this.land;
     target.scissorTest = true;
-    target.scissor.set(0, this.row, width, Math.min(count, this.rows - this.row));
+    target.scissor.set(0, this.row, this.columns, Math.min(count, this.rows - this.row));
     this.pass.draw(renderer, target);
     this.row += count;
     if (this.row < this.rows) return;
@@ -150,8 +158,8 @@ export class LandShadow {
   }
 
   private aim(sun: THREE.Vector3): void {
-    const { entry, width, height } = this.land!;
-    const { west, east, south, north } = entry;
+    const { west, east, south, north } = this.entry!;
+    const [width, height] = [this.columns, this.rows];
     const cell = (((east - west) * EARTH_A) / width) * Math.cos(vToLat((north + south) / 2));
     const flat = Math.hypot(sun.x, sun.z) || 1;
     const u = this.pass!.uniforms;

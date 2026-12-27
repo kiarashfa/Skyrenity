@@ -46,6 +46,8 @@ export const SCENES: Record<string, BenchScene> = {
     inside: false,
     at: line(37.4925, -122.4775, 33, 317, 45, 0),
   },
+  // Two hundred feet above the ocean, toward the Golden Gate.
+  'water-low': { timeUtc: NOON, inside: false, at: line(37.785, -122.57, 60, 62, 45, 0) },
   'cockpit-final': {
     timeUtc: NOON,
     inside: true,

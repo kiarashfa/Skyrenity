@@ -26,9 +26,6 @@ import { Terrain } from './terrain/terrain.ts';
 import { GpuTimers } from './timers.ts';
 
 export interface ViewOptions {
-  scans: GroundScans;
-  /** The coarse map of the region, for the shadows of hills. */
-  land: Land | null;
   order: 'cockpit' | 'world';
   aa: AntiAlias;
   packed: boolean;
@@ -116,6 +113,8 @@ export class WorldView {
       faces: PanelFaces;
       center: Vec3;
     },
+    /** Not kept: most of it lives on the graphics chip afterwards. */
+    ground: { scans: GroundScans; land: Land | null },
     readonly options: ViewOptions,
   ) {
     const gl = canvas.getContext('webgl2', {
@@ -160,6 +159,8 @@ export class WorldView {
       this.aircraft.caster(),
       this.reversed,
     );
+    this.aircraft.shadow.prepare(this.renderer);
+    this.cockpit.shadow.prepare(this.renderer);
     this.final = new FinalPicture(this.shared);
     const packed = options.packed && gl.getExtension('WEBGL_compressed_texture_s3tc_srgb') !== null;
     this.terrain = new Terrain(
@@ -171,8 +172,8 @@ export class WorldView {
       packed,
       airports,
       this.aircraft.shadow,
-      options.scans,
-      options.land,
+      ground.scans,
+      ground.land,
     );
     this.compose();
   }
@@ -209,11 +210,12 @@ export class WorldView {
     add('aircraft', order++, [this.aircraft.skin], world);
     this.scene.add(this.aircraft.group);
     add('terrain', 20, [this.terrain.mesh], world);
+    add('water', 21, [this.terrain.waterMesh], world);
     add('sky', 30, [this.sky.mesh], world);
     // See-through parts come last: the world behind them is there by then.
     add('aircraft', 40, [this.aircraft.glass], world);
     add('aircraft', 41, [this.aircraft.disc], world);
-    this.scene.add(this.cockpit.group, this.terrain.mesh, this.sky.mesh);
+    this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
     // After the last draw the samples of each pixel are joined; that time gets its own name.
     const { glass, disc } = this.aircraft;
     for (const m of [this.sky.mesh, glass, disc, this.cockpit.glass]) {

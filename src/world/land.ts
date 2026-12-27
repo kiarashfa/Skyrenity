@@ -6,6 +6,9 @@ export interface LandEntry {
   east: number;
   south: number;
   north: number;
+  /** Depth, shore and openness of the water, and small aerial pictures, both with the same edges. */
+  sea?: string;
+  color?: string;
 }
 
 /** The whole region coarsely, see scripts/pipeline/land.py. Row 0 lies in the north. */
@@ -17,6 +20,15 @@ export interface Land {
   heights: Uint16Array<ArrayBuffer>;
   /** Share of the sky that is open, 255 is all of it. */
   sky: Uint8Array<ArrayBuffer>;
+  sea?: SeaMap;
+  color?: ImageBitmap;
+}
+
+/** Four bytes a cell, see scripts/pipeline/sea.py: depth, way to the shore, wind, swell. */
+export interface SeaMap {
+  width: number;
+  height: number;
+  data: Uint8Array<ArrayBuffer>;
 }
 
 export const LAND_LOW = -100;
@@ -48,12 +60,41 @@ export async function readLand(buffer: ArrayBuffer, entry: LandEntry): Promise<L
   return { entry, width, height, heights, sky };
 }
 
+export async function readSea(buffer: ArrayBuffer): Promise<SeaMap> {
+  const head = new DataView(buffer);
+  if (head.getUint32(0, true) !== 0x31534b53) throw new Error('Not a sea file');
+  const [width, height] = [head.getUint32(4, true), head.getUint32(8, true)];
+  const stream = new Blob([new Uint8Array(buffer, 12)])
+    .stream()
+    .pipeThrough(new DecompressionStream('deflate-raw'));
+  const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+  const data = new Uint8Array(width * height * 4);
+  for (let p = 0, from = 0; p < 4; p++) {
+    for (let j = 0; j < height; j++) {
+      let v = 0;
+      for (let i = 0; i < width; i++) {
+        v = (v + raw[from++]!) & 255;
+        data[4 * (j * width + i) + p] = v;
+      }
+    }
+  }
+  return { width, height, data };
+}
+
 export async function loadLand(
   address: string,
   entry: LandEntry | undefined,
 ): Promise<Land | null> {
   if (!entry) return null;
-  const reply = await fetch(address + entry.file);
-  if (!reply.ok) throw new Error('The map of the region could not be loaded.');
-  return readLand(await reply.arrayBuffer(), entry);
+  const get = async (file: string) => {
+    const reply = await fetch(address + file);
+    if (!reply.ok) throw new Error('The map of the region could not be loaded.');
+    return reply;
+  };
+  const [land, sea, color] = await Promise.all([
+    get(entry.file).then(async (r) => readLand(await r.arrayBuffer(), entry)),
+    entry.sea ? get(entry.sea).then(async (r) => readSea(await r.arrayBuffer())) : undefined,
+    entry.color ? get(entry.color).then(async (r) => createImageBitmap(await r.blob())) : undefined,
+  ]);
+  return { ...land, ...(sea && { sea }), ...(color && { color }) };
 }

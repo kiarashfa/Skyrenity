@@ -5,7 +5,8 @@ import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
 import { latToV } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
-import { readLand } from '../../src/world/land.ts';
+import { readLand, readSea } from '../../src/world/land.ts';
+import { waveField } from '../../src/render/terrain/waves.ts';
 import { sunDirection } from '../../src/world/sun.ts';
 import { pictureType, readTile, surfaceMap } from '../../src/world/tile-decode.ts';
 import {
@@ -141,6 +142,60 @@ describe('the map of the region', () => {
       Array.from({ length: w * h }, (_, k) => height(k % w, Math.floor(k / w))),
     );
     expect([...land.sky.slice(0, 5)]).toEqual([255, 255, 255, 125, 125]);
+  });
+});
+
+describe('the map of the water', () => {
+  it('puts its four layers side by side', async () => {
+    const [w, h] = [3, 2];
+    const raw = new Uint8Array(w * h * 4);
+    // Each layer starts its rows at 10, 20, 30, 40 and goes up by one.
+    for (let p = 0; p < 4; p++)
+      for (let j = 0; j < h; j++) raw.set([10 * (p + 1), 1, 1], (p * h + j) * w);
+    const body = deflateRawSync(raw);
+    const file = new Uint8Array(12 + body.length);
+    file.set([0x53, 0x4b, 0x53, 0x31, w, 0, 0, 0, h, 0, 0, 0]);
+    file.set(body, 12);
+    const sea = await readSea(file.buffer);
+    expect([...sea.data.slice(0, 8)]).toEqual([10, 20, 30, 40, 11, 21, 31, 41]);
+    expect([...sea.data.slice(-4)]).toEqual([12, 22, 32, 42]);
+  });
+});
+
+describe('waves', () => {
+  const n = 64;
+  const f = waveField(n, { tile: 40, longest: 14, shortest: 2.5, spread: 4, seed: 5 });
+  const at = (i: number, j: number, k: number) => f[4 * (((j + n) % n) * n + ((i + n) % n)) + k]!;
+
+  it('have slopes with a mean square of one, more along the wind than across it', () => {
+    let [x, y, both, height] = [0, 0, 0, 0];
+    for (let p = 0; p < f.length; p += 4) {
+      x += f[p]! ** 2;
+      y += f[p + 1]! ** 2;
+      both += f[p + 3]!;
+      height += f[p + 2]!;
+    }
+    expect((x + y) / n ** 2).toBeCloseTo(1, 4);
+    expect(both / n ** 2).toBeCloseTo(1, 4);
+    expect(x).toBeGreaterThan(1.5 * y);
+    expect(Math.abs(height / n ** 2)).toBeLessThan(1e-3);
+  });
+
+  it('have slopes that belong to their heights, also across the seam', () => {
+    // Differences of heights against slopes: one factor has to fit everywhere.
+    let [up, down] = [0, 0];
+    let [wrong, all] = [0, 0];
+    const pairs: [number, number][] = [];
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        pairs.push([at(i + 1, j, 2) - at(i - 1, j, 2), at(i, j, 0)]);
+        pairs.push([at(i, j + 1, 2) - at(i, j - 1, 2), at(i, j, 1)]);
+      }
+    }
+    for (const [d, s] of pairs) [up, down] = [up + d * s, down + s * s];
+    for (const [d, s] of pairs) [wrong, all] = [wrong + (d - (up / down) * s) ** 2, all + d * d];
+    expect(up).toBeGreaterThan(0);
+    expect(wrong / all).toBeLessThan(0.08);
   });
 });
 

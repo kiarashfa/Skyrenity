@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Vec3 } from '../../sim/math/geo.ts';
 import type { Airport } from '../../world/airports.ts';
 import type { GroundMap } from '../../sim/math/ground-map.ts';
+import { EARTH_A } from '../../sim/math/geo.ts';
 import { GroundMap as Map3 } from '../../sim/math/ground-map.ts';
 import { tileSpan, tileU, tileV } from '../../sim/math/mercator.ts';
 import { TileLoader } from '../../world/tile-loader.ts';
@@ -11,15 +12,18 @@ import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import type { SunShadow } from '../sun-shadow.ts';
 import { AircraftShadow } from './aircraft-shadow.ts';
 import { AirportPaint } from './airport-paint.ts';
-import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX } from './shaders.ts';
+import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX, WATER_FRAGMENT } from './shaders.ts';
 import type { Land } from '../../world/land.ts';
 import { gritTexture } from './grit.ts';
 import { LandShadow } from './land-shadow.ts';
+import { Water } from './water.ts';
 import { GROUND_REPEAT, type GroundScans, groundUniforms } from './ground.ts';
 import { TilePool } from './tile-pool.ts';
 
 interface Loaded {
   layer: number;
+  /** Some of it is water. */
+  wet: boolean;
   used: number;
 }
 
@@ -53,8 +57,11 @@ export class Terrain {
   private readonly ready: { tile: TileInfo; result: TileResult }[] = [];
   private readonly tiles = new Float32Array(MAX_TILES * 4);
   private readonly morphs = new Float32Array(MAX_TILES * 2);
-  private readonly tileAttribute: THREE.InstancedBufferAttribute;
-  private readonly morphAttribute: THREE.InstancedBufferAttribute;
+  /** The same grid once more, for tiles with water only. */
+  readonly waterMesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  private readonly wetTiles = new Float32Array(MAX_TILES * 4);
+  private readonly wetMorphs = new Float32Array(MAX_TILES * 2);
+  private wetCount = 0;
   private readonly sphere = new THREE.Sphere();
   private map!: GroundMap;
   private frame = 0;
@@ -64,6 +71,7 @@ export class Terrain {
 
   readonly craft: AircraftShadow;
   readonly land: LandShadow;
+  readonly water: Water;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -78,6 +86,7 @@ export class Terrain {
     land: Land | null,
   ) {
     this.land = new LandShadow(land);
+    this.water = new Water(land, this.land.heights);
     this.craft = new AircraftShadow(shadow);
     this.airports = new AirportPaint(airports, renderer, 8);
     this.airports.follow(true);
@@ -86,12 +95,19 @@ export class Terrain {
     const { points, index } = grid();
     g.setAttribute('position', new THREE.BufferAttribute(points, 3));
     g.setIndex(new THREE.BufferAttribute(index, 1));
-    this.tileAttribute = new THREE.InstancedBufferAttribute(this.tiles, 4);
-    this.morphAttribute = new THREE.InstancedBufferAttribute(this.morphs, 2);
-    this.tileAttribute.setUsage(THREE.DynamicDrawUsage);
-    this.morphAttribute.setUsage(THREE.DynamicDrawUsage);
-    g.setAttribute('aTile', this.tileAttribute);
-    g.setAttribute('aMorph', this.morphAttribute);
+    const wet = new THREE.InstancedBufferGeometry();
+    wet.setAttribute('position', g.getAttribute('position'));
+    wet.setIndex(g.getIndex());
+    for (const [to, tiles, morphs] of [
+      [g, this.tiles, this.morphs],
+      [wet, this.wetTiles, this.wetMorphs],
+    ] as const) {
+      to.setAttribute('aTile', new THREE.InstancedBufferAttribute(tiles, 4));
+      to.setAttribute('aMorph', new THREE.InstancedBufferAttribute(morphs, 2));
+      for (const k of ['aTile', 'aMorph']) {
+        (to.getAttribute(k) as THREE.InstancedBufferAttribute).setUsage(THREE.DynamicDrawUsage);
+      }
+    }
     const material = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: TERRAIN_VERTEX,
@@ -117,6 +133,23 @@ export class Terrain {
     });
     this.mesh = new THREE.Mesh(g, material);
     this.mesh.frustumCulled = false;
+    this.waterMesh = new THREE.Mesh(
+      wet,
+      new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3,
+        vertexShader: TERRAIN_VERTEX,
+        fragmentShader: WATER_FRAGMENT,
+        // The same uniforms, not copies: both passes always see the same map.
+        uniforms: { ...material.uniforms, ...this.water.uniforms },
+        transparent: true,
+        depthWrite: false,
+        // A little closer than the ground of the same tile.
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
+    this.waterMesh.frustumCulled = false;
   }
 
   get poolBytes(): number {
@@ -130,12 +163,16 @@ export class Terrain {
   /** Called with a new map whenever the anchor of the local frame moves. */
   setMap(map: GroundMap, shift: Vec3 | null): void {
     this.map = map;
-    this.airports.setFrame(map.frame);
+    const f = map.frame;
+    this.airports.setFrame(f);
     this.land.setMap(map);
+    // Map radians to meters along the ground, at the latitude of the anchor.
+    const { x, y } = this.land.uniforms.uLandAt.value;
+    const meter = 1 / (EARTH_A * f.cos);
+    this.water.uniforms.uLandMeter.value.set(x * meter, y * meter);
     const u = this.mesh.material.uniforms;
     (u['uMapQ']!.value as Float32Array).set(map.q);
     (u['uMapP']!.value as Float32Array).set(map.p);
-    const f = map.frame;
     (u['uMapFrame']!.value as THREE.Vector4).set(f.q0, f.sin, f.cos, 1 / Map3.range);
     (u['uMapBend']!.value as THREE.Vector2).set(map.bendEast, map.bendNorth);
     // The close-up noise must not jump when the anchor does. It repeats well within this length.
@@ -147,7 +184,7 @@ export class Terrain {
 
   update(view: TerrainView): void {
     this.frame++;
-    this.count = 0;
+    this.count = this.wetCount = 0;
     this.stats.missing = 0;
     this.wanted.clear();
     const p = view.position;
@@ -169,13 +206,19 @@ export class Terrain {
     for (const [key, priority] of this.wanted) {
       if (!this.requested.has(key) && !this.loaded.has(key)) this.request(key, priority);
     }
-    this.mesh.geometry.instanceCount = this.count;
-    this.tileAttribute.clearUpdateRanges();
-    this.tileAttribute.addUpdateRange(0, this.count * 4);
-    this.tileAttribute.needsUpdate = true;
-    this.morphAttribute.clearUpdateRanges();
-    this.morphAttribute.addUpdateRange(0, this.count * 2);
-    this.morphAttribute.needsUpdate = true;
+    for (const [mesh, count] of [
+      [this.mesh, this.count],
+      [this.waterMesh, this.wetCount],
+    ] as const) {
+      mesh.geometry.instanceCount = count;
+      mesh.visible = count > 0;
+      for (const k of ['aTile', 'aMorph']) {
+        const a = mesh.geometry.getAttribute(k) as THREE.InstancedBufferAttribute;
+        a.clearUpdateRanges();
+        a.addUpdateRange(0, count * a.itemSize);
+        a.needsUpdate = true;
+      }
+    }
     this.stats.drawn = this.count;
     this.stats.loaded = this.loaded.size;
   }
@@ -246,6 +289,11 @@ export class Terrain {
       this.count * 4,
     );
     this.morphs.set([start, 1 / (end - start)], this.count * 2);
+    if (own.wet) {
+      this.wetTiles.set(this.tiles.subarray(this.count * 4, this.count * 4 + 4), this.wetCount * 4);
+      this.wetMorphs.set([start, 1 / (end - start)], this.wetCount * 2);
+      this.wetCount++;
+    }
     this.count++;
   }
 
@@ -280,8 +328,11 @@ export class Terrain {
         return;
       }
       const { tile, result } = this.ready.shift()!;
-      this.loaded.set(tile.key, { layer: this.pool.upload(result), used: this.frame });
-      this.ground.add(tile, result.heights, waterMask(result.surface));
+      const water = waterMask(result.surface);
+      let wet = false;
+      for (let k = 2; k < result.surface.length && !wet; k += 4) wet = result.surface[k]! > 80;
+      this.loaded.set(tile.key, { layer: this.pool.upload(result), used: this.frame, wet });
+      this.ground.add(tile, result.heights, water);
       this.requested.delete(tile.key);
     }
   }
@@ -315,9 +366,12 @@ export class Terrain {
     this.pool.dispose();
     this.airports.dispose();
     this.land.dispose();
+    this.water.dispose();
     (this.mesh.material.uniforms['uGrit']!.value as THREE.Texture).dispose();
-    this.mesh.geometry.dispose();
-    this.mesh.material.dispose();
+    for (const m of [this.mesh, this.waterMesh]) {
+      m.geometry.dispose();
+      m.material.dispose();
+    }
   }
 }
 

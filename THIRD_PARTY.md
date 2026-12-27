@@ -15,6 +15,7 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | Name | Used for | Terms |
 | --- | --- | --- |
 | USGS 3D Elevation Program | Ground heights | U.S. public domain; credit to the U.S. Geological Survey |
+| NOAA National Centers for Environmental Information, DEM mosaic | Depth of the sea | U.S. public domain; credit to NOAA NCEI |
 | USGS The National Map | Aerial pictures far around the region | U.S. public domain; credit to the U.S. Geological Survey |
 | ESA WorldCover 10 m 2021 v200 | Telling water, towns, trees and bare ground apart | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium; reduced to maps of water and of ground kinds |
 | USDA National Agriculture Imagery Program | Aerial pictures of the region, near infrared to find living plants, color of runways | U.S. public domain; credit to the USDA |

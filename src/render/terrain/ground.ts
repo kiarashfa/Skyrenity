@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { forgetPixels } from '../forget.ts';
 import type { GroundJob, GroundLevels } from '../../world/ground-worker.ts';
 
 const COUNT = 8;
@@ -50,7 +51,7 @@ function stack(levels: Uint8Array<ArrayBuffer>[], size: number, packed: false | 
   t.magFilter = THREE.LinearFilter;
   t.anisotropy = 4;
   t.needsUpdate = true;
-  return t;
+  return forgetPixels(t);
 }
 
 export async function loadGround(folder: string, packed: boolean): Promise<GroundScans> {
@@ -182,7 +183,8 @@ void scannedGround(inout vec3 color, inout vec2 tilt, vec3 uvLayer, vec2 at, vec
   vec3 hue = own * pow(max(light, 0.004) / mine, 0.45);
   float lift = mix(0.92, 0.55, smoothstep(0.02, 0.09, light));
   vec3 c = mix(color, hue, lift) * pow(max(a.ratio, 0.02), vec3(1.35));
-  tilt += a.tilt * 1.4 * fade;
+  // Farther away the same slopes would repeat side by side, which a low sun shows.
+  tilt += a.tilt * 1.4 * fade * (1.0 - smoothstep(50.0, 320.0, dist));
   color = mix(color, max(c, 0.0), fade);
 }
 `;

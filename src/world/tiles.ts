@@ -1,6 +1,9 @@
+import type { LandEntry } from './land.ts';
 import { tileSpan, tileU, tileV } from '../sim/math/mercator.ts';
 
 export const HEIGHT_SIDE = 131;
+/** Cells along the edge of the map of ground kinds. */
+export const KINDS_SIDE = 64;
 export const CELLS = 128;
 
 export interface TileInfo {
@@ -22,6 +25,8 @@ export interface PackIndex {
   rootZoom: number;
   /** List of the airports in this pack. */
   airports?: string;
+  /** The coarse map of the whole region. */
+  land?: LandEntry;
   tiles: [number, number, number, string, number, number, number][];
 }
 

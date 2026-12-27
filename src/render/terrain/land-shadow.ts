@@ -1,0 +1,182 @@
+import * as THREE from 'three';
+import { EARTH_A } from '../../sim/math/geo.ts';
+import { vToLat } from '../../sim/math/mercator.ts';
+import type { GroundMap } from '../../sim/math/ground-map.ts';
+import type { Land } from '../../world/land.ts';
+import { Fullscreen } from '../fullscreen.ts';
+
+/** Rows of the shadow map that are worked out for one picture. */
+const SLICE = 128;
+/** The shadows are made anew when the sun has moved this far, rad. */
+const MOVED = 0.004;
+
+const TRACE = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 color;
+uniform sampler2D uHeights;
+uniform sampler2D uOpen;
+/** Step toward the sun of one cell, as share of the map; size of a cell in meters; slope of the sun. */
+uniform vec2 uToward;
+uniform float uCell;
+uniform float uSlope;
+/** Highest ground of the region, m. */
+uniform float uTop;
+void main() {
+  float here = textureLod(uHeights, vUv, 0.0).r;
+  float steepest = -1.0;
+  float t = 1.2;
+  // The farther away, the longer the steps and the coarser the ground that is asked.
+  for (int k = 0; k < 56; k++) {
+    float up = uSlope * t * uCell;
+    if (here + up > uTop) break;
+    vec2 at = vUv + uToward * t;
+    if (at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0) break;
+    float there = textureLod(uHeights, at, max(0.0, log2(t * 0.12) - 1.0)).r;
+    steepest = max(steepest, (there - here) / (t * uCell));
+    t *= 1.12;
+  }
+  // The sun is a disk, and the map is coarse: edges are soft, and softer when the sun is low.
+  float soft = 0.012 + 0.05 * uSlope;
+  float lit = smoothstep(-soft, soft, uSlope - steepest);
+  color = vec4(lit, textureLod(uOpen, vUv, 0.0).r, 0.0, 1.0);
+}`;
+
+/** Half precision numbers for whole meters. */
+function halves(heights: Uint16Array): Uint16Array<ArrayBuffer> {
+  const table = Uint16Array.from({ length: 65536 }, (_, v) =>
+    THREE.DataUtils.toHalfFloat(Math.min(v, 65504)),
+  );
+  return Uint16Array.from(heights, (v) => table[v]!);
+}
+
+/**
+ * Shadows that hills cast on the land, for any place of the sun. From one coarse map of the region the
+ * graphics chip finds for each cell whether higher ground stands before the sun. It does so in slices,
+ * into a second copy that takes over when it is complete.
+ */
+export class LandShadow {
+  readonly uniforms = {
+    uLand: { value: null as THREE.Texture | null },
+    /** From map radians around the anchor to the picture: scale, then offset. */
+    uLandAt: { value: new THREE.Vector4(0, 0, -1, -1) },
+  };
+  private readonly pass: Fullscreen | null = null;
+  private readonly targets: THREE.WebGLRenderTarget[] = [];
+  private readonly sun = new THREE.Vector3();
+  private readonly rows: number;
+  private shown = 0;
+  /** Next row of the copy in the making; -1 when nothing is to do. */
+  private row = -1;
+
+  constructor(private readonly land: Land | null) {
+    this.rows = land?.height ?? 0;
+    if (!land) {
+      // Everything lies in the light.
+      const t = new THREE.DataTexture(new Uint8Array([255, 255]), 1, 1, THREE.RGFormat);
+      t.needsUpdate = true;
+      this.uniforms.uLand.value = t;
+      return;
+    }
+    const { width, height } = land;
+    const heights = new THREE.DataTexture(
+      halves(land.heights),
+      width,
+      height,
+      THREE.RedFormat,
+      THREE.HalfFloatType,
+    );
+    const open = new THREE.DataTexture(land.sky, width, height, THREE.RedFormat);
+    for (const t of [heights, open]) {
+      t.minFilter = t === heights ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+      t.generateMipmaps = t === heights;
+      t.magFilter = THREE.LinearFilter;
+      t.unpackAlignment = 1;
+      t.needsUpdate = true;
+    }
+    for (let k = 0; k < 2; k++) {
+      this.targets.push(
+        new THREE.WebGLRenderTarget(width, height, {
+          format: THREE.RGFormat,
+          depthBuffer: false,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+        }),
+      );
+    }
+    const top = land.heights.reduce((a, b) => Math.max(a, b), 0);
+    this.pass = new Fullscreen(TRACE, {
+      uHeights: { value: heights },
+      uOpen: { value: open },
+      uToward: { value: new THREE.Vector2() },
+      uCell: { value: 1 },
+      uSlope: { value: 1 },
+      uTop: { value: top },
+    });
+  }
+
+  /** Called whenever the anchor of the local frame moves. */
+  setMap(map: GroundMap): void {
+    if (!this.land) return;
+    const { west, east, south, north } = this.land.entry;
+    this.uniforms.uLandAt.value.set(
+      1 / (east - west),
+      1 / (north - south),
+      (map.u0 - west) / (east - west),
+      (map.v0 - south) / (north - south),
+    );
+  }
+
+  /** Does the next part of the work. `sun` points to it in local axes; `all` does everything at once. */
+  update(renderer: THREE.WebGLRenderer, sun: THREE.Vector3, all = false): void {
+    if (!this.pass || !this.land) return;
+    if (this.row < 0) {
+      if (this.uniforms.uLand.value && this.sun.angleTo(sun) < MOVED) return;
+      this.sun.copy(sun);
+      this.aim(sun);
+      this.row = 0;
+    }
+    const target = this.targets[1 - this.shown]!;
+    const count = all ? this.rows : SLICE;
+    const { width } = this.land;
+    target.scissorTest = true;
+    target.scissor.set(0, this.row, width, Math.min(count, this.rows - this.row));
+    this.pass.draw(renderer, target);
+    this.row += count;
+    if (this.row < this.rows) return;
+    this.row = -1;
+    this.shown = 1 - this.shown;
+    this.uniforms.uLand.value = target.texture;
+  }
+
+  private aim(sun: THREE.Vector3): void {
+    const { entry, width, height } = this.land!;
+    const { west, east, south, north } = entry;
+    const cell = (((east - west) * EARTH_A) / width) * Math.cos(vToLat((north + south) / 2));
+    const flat = Math.hypot(sun.x, sun.z) || 1;
+    const u = this.pass!.uniforms;
+    // Local axes: x east, z south. The rows of the map run from north to south as well.
+    (u['uToward']!.value as THREE.Vector2).set(sun.x / flat / width, sun.z / flat / height);
+    u['uCell']!.value = cell;
+    // Below the horizon all is dark by itself; the slope only has to stay sensible.
+    u['uSlope']!.value = Math.max(0.005, sun.y / flat);
+  }
+
+  dispose(): void {
+    if (this.pass) {
+      for (const k of ['uHeights', 'uOpen'])
+        (this.pass.uniforms[k]!.value as THREE.Texture).dispose();
+      this.pass.dispose();
+    } else this.uniforms.uLand.value?.dispose();
+    for (const t of this.targets) t.dispose();
+  }
+}
+
+/** Share of sunlight and of the open sky at a place of the land, outside of the map all of both. */
+export const GLSL_LAND = /* glsl */ `
+uniform sampler2D uLand;
+vec2 landLight(vec2 at) {
+  vec2 inside = smoothstep(vec2(0.0), vec2(0.01), min(at, 1.0 - at));
+  return mix(vec2(1.0), texture(uLand, at).rg, inside.x * inside.y);
+}
+`;

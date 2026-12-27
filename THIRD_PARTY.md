@@ -15,11 +15,17 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | Name | Used for | Terms |
 | --- | --- | --- |
 | USGS 3D Elevation Program | Ground heights | U.S. public domain; credit to the U.S. Geological Survey |
-| USGS The National Map | Aerial pictures of the ground | U.S. public domain; credit to the U.S. Geological Survey |
-| ESA WorldCover 10 m 2021 v200 | Telling water from land | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium; reduced to a water map |
-| USDA National Agriculture Imagery Program | Detailed aerial pictures around airports, color of runways | U.S. public domain; credit to the USDA |
+| USGS The National Map | Aerial pictures far around the region | U.S. public domain; credit to the U.S. Geological Survey |
+| ESA WorldCover 10 m 2021 v200 | Telling water, towns, trees and bare ground apart | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium; reduced to maps of water and of ground kinds |
+| USDA National Agriculture Imagery Program | Aerial pictures of the region, near infrared to find living plants, color of runways | U.S. public domain; credit to the USDA |
 | FAA airport data | Position, size and markings of runways | U.S. public domain |
 | OpenStreetMap | Taxiways and aprons | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors; turned into distance maps, which are offered under the same license |
+
+## Ground materials
+
+| Name | Used for | Terms |
+| --- | --- | --- |
+| [Poly Haven](https://polyhaven.com): Withered Grass, Grass Ground, Forest Leaves 02, Dry Ground Rocks, Aerial Beach 01, Aerial Rocks 02, Aerial Asphalt 01, Gravel Concrete | The ground seen from close by | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); recolored and joined into larger pieces |
 
 ## Models
 

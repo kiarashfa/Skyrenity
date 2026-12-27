@@ -5,7 +5,10 @@ Turns a raw folder into a pack: one file per map tile plus an index.
 
 Tile file: "SKT1", length of the packed part, length of the picture, lowest height, height step,
 then the packed part (deflate) and the picture (AVIF or WebP). The packed part holds 131 x 131 heights as
-differences (low bytes, then high bytes) and a 128 x 128 water map.
+differences (low bytes, then high bytes), a 128 x 128 water map and a 64 x 64 map of what grows or lies
+on the ground: green plants and trees, pavement and bare ground, in eight steps, two in each byte.
+
+Land file (land.py): the whole region coarsely, for the shadows of hills.
 """
 
 import argparse
@@ -26,12 +29,15 @@ from PIL import Image
 from scipy import ndimage
 
 import airports
-from fetch import CELLS, ROOT_ZOOM, cover_tile, height_blocks
+import land
+from fetch import CELLS, INFRARED_ZOOM, ROOT_ZOOM, ancestor, cover_tile, height_blocks
 from tilemath import HALF, bounds, leaves, region_areas, required_tiles, tile_size
 
 SIDE = CELLS + 3
 # Cells around a tile that take part in telling sea from land.
 MARGIN = 12
+# Cells along the edge of the map of ground kinds.
+KINDS_SIDE = 64
 WATER_MIN_AREA = 20000
 PIT_MAX_AREA = 100000
 VOID_COLOR = (14, 32, 44)
@@ -226,7 +232,53 @@ def make_parent(args):
     Image.fromarray(linear_to_srgb(small)).save(out, compress_level=1)
 
 
-def pack_heights(h, water):
+def smooth(low, high, v):
+    t = np.clip((v - low) / (high - low), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def ground_kinds(args):
+    """
+    Shares of green plants, trees, pavement and bare ground in each cell of a tile. Living plants are
+    bright in near infrared. What is gray and not alive is pavement or a roof; the rest is dry grass.
+    """
+    raw, tile = args
+    z, x, y = tile
+    picture, infrared = picture_file(raw, tile, True), raw / "infrared" / "{}_{}_{}.png".format(*ancestor(tile, INFRARED_ZOOM))
+    if z < 13 or not picture.exists() or not infrared.exists():
+        return tile, np.zeros((KINDS_SIDE, KINDS_SIDE, 4), np.float32)
+    n = 2 * KINDS_SIDE
+    rgb = np.asarray(Image.open(picture).convert("RGB").resize((n, n), Image.BOX)).astype(np.float32)
+
+    def part(file, of):
+        up = z - of[0]
+        size, im = 512 / 2**up, Image.open(file)
+        left, top = (x - (of[1] << up)) * size, (y - (of[2] << up)) * size
+        return im, (left, top, left + size, top + size)
+
+    im, box = part(infrared, ancestor(tile, INFRARED_ZOOM))
+    near = np.asarray(im.convert("L").resize((n, n), Image.BILINEAR, box)).astype(np.float32)
+    im, box = part(raw / "cover" / "{}_{}_{}.png".format(*cover_tile(tile)), cover_tile(tile))
+    cover = np.asarray(im)
+    share = lambda kind: np.asarray(Image.fromarray((cover == kind).astype(np.float32)).resize((n, n), Image.BILINEAR, box))
+    trees, built, bare = share(10), share(50), share(60)
+    plants = (near - rgb[..., 0]) / (near + rgb[..., 0] + 1)
+    most = rgb.max(-1)
+    gray = 1 - smooth(0.11, 0.2, (most - rgb.min(-1)) / (most + 1))
+    dead = 1 - smooth(-0.1, 0.03, plants)
+    green = smooth(0.0, 0.2, plants)
+    # Inside of towns, dark spots without plants are shadows of buildings: pavement lies in them too.
+    # Elsewhere they are shadows of trees, and only light gray ground is a road.
+    town = smooth(0.5, 0.9, ndimage.uniform_filter(built, 13, mode="nearest"))
+    light = rgb.mean(-1)
+    shaded = (1 - smooth(50, 85, light)) * (1 - smooth(0.08, 0.2, plants)) * (1 - trees)
+    pavement = town * np.maximum(gray * dead, shaded) + (1 - town) * 0.8 * gray * dead * smooth(75, 105, light)
+    kinds = np.stack([green * (1 - town * shaded), trees * smooth(-0.03, 0.15, plants), pavement * (1 - bare), np.maximum(bare, 0.35 * dead * (1 - gray) * built)], -1)
+    kinds[near == 0] = 0
+    return tile, kinds.reshape(KINDS_SIDE, 2, KINDS_SIDE, 2, 4).mean((1, 3))
+
+
+def pack_heights(h, water, kinds):
     low, high = float(h.min()), float(h.max())
     # Steps start at a multiple of themselves, so that neighbors round to the same values.
     step = 0.02 if high - low < 1300 else 0.1
@@ -240,6 +292,10 @@ def pack_heights(h, water):
     f = np.where(r >= 0, 2 * r, -2 * r - 1).astype(np.uint16)
     data = (f & 255).astype(np.uint8).tobytes() + (f >> 8).astype(np.uint8).tobytes()
     data += (water.astype(np.float32) * 255).astype(np.uint8).tobytes()
+    # Traces do not matter, and clean ends pack far better.
+    k = kinds.astype(np.float32)
+    k = np.round(np.where(k < 0.16, 0, np.where(k > 0.84, 1, k)) * 7).astype(np.uint8)
+    data += np.moveaxis(k[..., :2] * 16 + k[..., 2:], -1, 0).tobytes()
     c = zlib.compressobj(9, zlib.DEFLATED, -15)
     return low, step, c.compress(data) + c.flush()
 
@@ -270,8 +326,8 @@ def encoded_picture(source, water, form, quality, speed):
 
 
 def encode(args):
-    raw, out, tile, leaf, heights, water, form, quality, speed = args
-    low, step, packed = pack_heights(heights, water)
+    raw, out, tile, leaf, heights, water, kinds, form, quality, speed = args
+    low, step, packed = pack_heights(heights, water, kinds)
     picture = encoded_picture(picture_file(raw, tile, leaf), water, form, quality, speed)
     data = b"SKT1" + struct.pack("<IIff", len(packed), len(picture), low, step) + packed + picture
     tag = hashlib.sha256(data).hexdigest()[:10]
@@ -386,6 +442,13 @@ def main():
         print(f"airports {time.time() - start:.0f} s", flush=True)
         height, water, leaf = build_heights(tiles, raw, pool, fields)
         print(f"heights {time.time() - start:.0f} s", flush=True)
+        kinds = {t: k.astype(np.float16) for t, k in pool.map(ground_kinds, [(raw, t) for t in sorted(leaf)], chunksize=16)}
+        for z in range(max(t[0] for t in tiles) - 1, ROOT_ZOOM - 1, -1):
+            for t in [t for t in tiles if t[0] == z and t not in leaf]:
+                rows = [np.concatenate([kinds[z + 1, 2 * t[1] + i, 2 * t[2] + j] for i in (0, 1)], 1) for j in (0, 1)]
+                big = np.concatenate(rows).astype(np.float32)
+                kinds[t] = big.reshape(KINDS_SIDE, 2, KINDS_SIDE, 2, 4).mean((1, 3)).astype(np.float16)
+        print(f"kinds of ground {time.time() - start:.0f} s", flush=True)
         for z in range(max(t[0] for t in tiles) - 1, ROOT_ZOOM - 1, -1):
             work = [
                 (raw, t, [(z + 1, 2 * t[1] + i, 2 * t[2] + j) in leaf for j in (0, 1) for i in (0, 1)])
@@ -398,7 +461,7 @@ def main():
             name = region["name"] if len(a.quality) == 1 else f"{region['name']}-{quality}"
             out = Path(a.out) / name
             out.mkdir(parents=True, exist_ok=True)
-            work = ((raw, out, t, t in leaf, height[t], water[t], a.format, quality, a.speed) for t in sorted(tiles))
+            work = ((raw, out, t, t in leaf, height[t], water[t], kinds[t], a.format, quality, a.speed) for t in sorted(tiles))
             result = list(in_turn(pool, encode, work, 64))
             index = {
                 "format": 1,
@@ -408,6 +471,7 @@ def main():
                 "rootZoom": ROOT_ZOOM,
                 "tiles": [r[0] for r in result],
             }
+            index["land"] = land.write(height, tiles, out)
             if fields:
                 index["airports"] = "airports/index.json"
                 airports.write_all(fields, out / "airports")

@@ -1,8 +1,10 @@
-import { CELLS, HEIGHT_SIDE } from './tiles.ts';
+import { CELLS, HEIGHT_SIDE, KINDS_SIDE } from './tiles.ts';
 
 export interface TileParts {
   heights: Float32Array<ArrayBuffer>;
   water: Uint8Array<ArrayBuffer>;
+  /** Shares of green plants, trees, pavement and bare ground, 4 bytes a cell. */
+  kinds: Uint8Array<ArrayBuffer>;
   picture: Uint8Array<ArrayBuffer>;
 }
 
@@ -36,8 +38,26 @@ export async function readTile(buffer: ArrayBuffer): Promise<TileParts> {
   return {
     heights,
     water: raw.slice(2 * n, 2 * n + CELLS * CELLS),
+    kinds: readKinds(raw.subarray(2 * n + CELLS * CELLS)),
     picture: new Uint8Array(buffer, 20 + packed, pictureBytes),
   };
+}
+
+function readKinds(raw: Uint8Array): Uint8Array<ArrayBuffer> {
+  const side = KINDS_SIDE;
+  const out = new Uint8Array(side * side * 4);
+  // Older packs end before this map: everything then counts as dry grass.
+  if (raw.length < 2 * side * side) return out;
+  // Eight steps, two values in each byte: plants with pavement, trees with bare ground.
+  const step = 255 / 7;
+  for (let k = 0; k < side * side; k++) {
+    const [a, b] = [raw[k]!, raw[side * side + k]!];
+    out[4 * k] = (a >> 4) * step;
+    out[4 * k + 1] = (b >> 4) * step;
+    out[4 * k + 2] = (a & 15) * step;
+    out[4 * k + 3] = (b & 15) * step;
+  }
+  return out;
 }
 
 /** AVIF files name their kind in bytes 4 to 7; everything else here is WebP. */

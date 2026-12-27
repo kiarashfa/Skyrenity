@@ -4,12 +4,15 @@ import { frameDivider, Governor, LEVELS } from '../../src/render/quality.ts';
 import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
 import { latToV } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
+import { packChannel } from '../../src/world/bc4.ts';
+import { readLand } from '../../src/world/land.ts';
 import { sunDirection } from '../../src/world/sun.ts';
 import { pictureType, readTile, surfaceMap } from '../../src/world/tile-decode.ts';
 import {
   CELLS,
   GroundHeights,
   HEIGHT_SIDE,
+  KINDS_SIDE,
   type PackIndex,
   type TileInfo,
   tileKey,
@@ -19,12 +22,13 @@ import {
 
 const N = HEIGHT_SIDE;
 
-function tileFile(height: (i: number, j: number) => number): ArrayBuffer {
+function tileFile(height: (i: number, j: number) => number, kinds = true): ArrayBuffer {
   const step = 0.02;
   const q = Array.from({ length: N * N }, (_, k) =>
     Math.round((height(k % N, Math.floor(k / N)) + 10) / step),
   );
-  const packed = new Uint8Array(2 * N * N + CELLS * CELLS);
+  const rest = 2 * N * N + CELLS * CELLS;
+  const packed = new Uint8Array(rest + (kinds ? KINDS_SIDE * KINDS_SIDE * 2 : 0));
   for (let j = 0, k = 0; j < N; j++) {
     for (let i = 0; i < N; i++, k++) {
       const guess = (i ? q[k - 1]! : 0) + (j ? q[k - N]! : 0) - (i && j ? q[k - N - 1]! : 0);
@@ -35,6 +39,8 @@ function tileFile(height: (i: number, j: number) => number): ArrayBuffer {
     }
   }
   packed[2 * N * N + 5] = 255;
+  // The second half holds trees and bare ground: all trees, then 3 of 7 with 1 of 7.
+  if (kinds) packed.set([0, 0x70, 0x31], rest + KINDS_SIDE * KINDS_SIDE);
   const body = deflateRawSync(packed);
   const out = new Uint8Array(20 + body.length + 3);
   const v = new DataView(out.buffer);
@@ -60,6 +66,13 @@ describe('tile files', () => {
     expect(worst).toBeLessThan(0.011);
     expect([t.water[4], t.water[5]]).toEqual([0, 255]);
     expect([...t.picture]).toEqual([1, 2, 3]);
+    expect([...t.kinds.slice(0, 12)]).toEqual([0, 0, 0, 0, 0, 255, 0, 0, 0, 109, 0, 36]);
+  });
+
+  it('may end before the map of ground kinds', async () => {
+    const t = await readTile(tileFile(() => 5, false));
+    expect(t.kinds).toHaveLength(KINDS_SIDE * KINDS_SIDE * 4);
+    expect(Math.max(...t.kinds)).toBe(0);
   });
 
   it('give slopes that lean away from rising ground', () => {
@@ -76,6 +89,58 @@ describe('tile pictures', () => {
   it('tells AVIF and WebP apart by their first bytes', () => {
     expect(pictureType(bytes('\0\0\0 ftypavif'))).toBe('image/avif');
     expect(pictureType(bytes('RIFF\x10\0\0\0WEBPVP8 '))).toBe('image/webp');
+  });
+});
+
+describe('BC4 blocks', () => {
+  it('keep one channel within half a step of its range', () => {
+    const px = Uint8ClampedArray.from({ length: 64 }, (_, k) =>
+      k % 4 === 2 ? 40 + (((k >> 2) * 53) % 97) : 9,
+    );
+    const out = new Uint8Array(8);
+    packChannel(px, 4, 2, out, 0, 8);
+    const [hi, lo] = [out[0]!, out[1]!];
+    for (let k = 0; k < 16; k++) {
+      const group = out.subarray(2 + (k >> 3) * 3, 5 + (k >> 3) * 3);
+      const bits = group[0]! | (group[1]! << 8) | (group[2]! << 16);
+      const code = (bits >> ((k & 7) * 3)) & 7;
+      const s = code === 0 ? 0 : code === 1 ? 7 : code - 1;
+      expect(Math.abs(hi + ((lo - hi) * s) / 7 - px[4 * k + 2]!)).toBeLessThanOrEqual(
+        (hi - lo) / 14 + 0.01,
+      );
+    }
+  });
+});
+
+describe('the map of the region', () => {
+  it('unpacks heights and open sky', async () => {
+    const [w, h] = [5, 4];
+    const height = (i: number, j: number) => 100 + 30 * i - 20 * j + (i === 2 ? 400 : 0);
+    const raw = new Uint8Array(w * h * 3);
+    for (let j = 0, k = 0; j < h; j++) {
+      for (let i = 0; i < w; i++, k++) {
+        const guess =
+          (i ? height(i - 1, j) : 0) +
+          (j ? height(i, j - 1) : 0) -
+          (i && j ? height(i - 1, j - 1) : 0);
+        const d = height(i, j) - guess;
+        const f = d >= 0 ? 2 * d : -2 * d - 1;
+        raw[k] = f & 255;
+        raw[w * h + k] = f >> 8;
+      }
+      raw[2 * w * h + j * w] = 252;
+      raw[2 * w * h + j * w + 3] = 256 - 128;
+    }
+    const body = deflateRawSync(raw);
+    const file = new Uint8Array(12 + body.length);
+    file.set([0x53, 0x4b, 0x4c, 0x31, w, 0, 0, 0, h, 0, 0, 0]);
+    file.set(body, 12);
+    const entry = { file: '', bytes: 0, west: 0, east: 1, south: 0, north: 1 };
+    const land = await readLand(file.buffer, entry);
+    expect([...land.heights]).toEqual(
+      Array.from({ length: w * h }, (_, k) => height(k % w, Math.floor(k / w))),
+    );
+    expect([...land.sky.slice(0, 5)]).toEqual([255, 255, 255, 125, 125]);
   });
 });
 

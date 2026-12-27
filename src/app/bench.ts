@@ -40,6 +40,12 @@ const NOON = Date.UTC(2026, 5, 21, 19, 40);
 
 export const SCENES: Record<string, BenchScene> = {
   'bay-high': { timeUtc: NOON, inside: false, at: line(37.735, -122.375, 914, 318, 60, 0, 1.2) },
+  // Fifty feet above the fields south of Half Moon Bay airport.
+  'ground-low': {
+    timeUtc: NOON,
+    inside: false,
+    at: line(37.4925, -122.4775, 33, 317, 45, 0),
+  },
   'cockpit-final': {
     timeUtc: NOON,
     inside: true,

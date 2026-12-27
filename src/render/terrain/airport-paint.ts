@@ -238,7 +238,7 @@ float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float 
 
   vec4 tone = textureLod(uTone, p * uToneSize, 0.0);
   // The same step from picture to surface color as for the aerial picture.
-  vec3 own = tone.rgb * 0.62 / (0.55 + tone.rgb);
+  vec3 own = fromPhoto(tone.rgb);
   vec3 surface = mix(color, own, tone.a);
   float close = 1.0 - smoothstep(30.0, 400.0, dist);
   surface *= 1.0 + (grain * 0.16 + wear * 0.22) * close;

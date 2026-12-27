@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CELLS, HEIGHT_SIDE } from '../../world/tiles.ts';
+import { CELLS, HEIGHT_SIDE, KINDS_SIDE } from '../../world/tiles.ts';
 import type { TileResult } from '../../world/tile-worker.ts';
 
 const PICTURE = 512;
@@ -10,6 +10,7 @@ export class TilePool {
   readonly heights: THREE.ExternalTexture;
   readonly surface: THREE.ExternalTexture;
   readonly picture: THREE.ExternalTexture;
+  readonly kinds: THREE.ExternalTexture;
   readonly bytes: number;
   private readonly gl: WebGL2RenderingContext;
   private readonly format: number;
@@ -42,8 +43,9 @@ export class TilePool {
     this.heights = make(1, gl.R32F, HEIGHT_SIDE, false);
     this.surface = make(1, gl.RGBA8, CELLS, true);
     this.picture = make(LEVELS, this.format, PICTURE, true);
+    this.kinds = make(1, gl.RGBA8, KINDS_SIDE, true);
     const picture = PICTURE * PICTURE * (packed ? 0.5 : 4) * 1.333;
-    this.bytes = layers * (picture + HEIGHT_SIDE ** 2 * 4 + CELLS ** 2 * 4);
+    this.bytes = layers * (picture + HEIGHT_SIDE ** 2 * 4 + CELLS ** 2 * 4 + KINDS_SIDE ** 2 * 4);
   }
 
   get available(): number {
@@ -68,6 +70,9 @@ export class TilePool {
     gl.texSubImage3D(a, 0, 0, 0, layer, h, h, 1, gl.RED, gl.FLOAT, tile.heights);
     state.bindTexture(a, this.surface.sourceTexture as WebGLTexture);
     gl.texSubImage3D(a, 0, 0, 0, layer, CELLS, CELLS, 1, gl.RGBA, gl.UNSIGNED_BYTE, tile.surface);
+    state.bindTexture(a, this.kinds.sourceTexture as WebGLTexture);
+    const k = KINDS_SIDE;
+    gl.texSubImage3D(a, 0, 0, 0, layer, k, k, 1, gl.RGBA, gl.UNSIGNED_BYTE, tile.kinds);
     state.bindTexture(a, this.picture.sourceTexture as WebGLTexture);
     tile.levels.forEach((data, level) => {
       const s = PICTURE >> level;
@@ -81,7 +86,7 @@ export class TilePool {
   }
 
   dispose(): void {
-    for (const t of [this.heights, this.surface, this.picture]) {
+    for (const t of [this.heights, this.surface, this.picture, this.kinds]) {
       this.gl.deleteTexture(t.sourceTexture as WebGLTexture);
     }
   }

@@ -3,6 +3,8 @@ import type { Quat } from '../sim/math/frames.ts';
 import { type Geo, LocalFrame, type Vec3 } from '../sim/math/geo.ts';
 import { GroundMap } from '../sim/math/ground-map.ts';
 import { latToV } from '../sim/math/mercator.ts';
+import type { Land } from '../world/land.ts';
+import type { GroundScans } from './terrain/ground.ts';
 import type { Airport } from '../world/airports.ts';
 import { type PackIndex, TileTree } from '../world/tiles.ts';
 import { Exterior } from './aircraft/exterior.ts';
@@ -24,6 +26,9 @@ import { Terrain } from './terrain/terrain.ts';
 import { GpuTimers } from './timers.ts';
 
 export interface ViewOptions {
+  scans: GroundScans;
+  /** The coarse map of the region, for the shadows of hills. */
+  land: Land | null;
   order: 'cockpit' | 'world';
   aa: AntiAlias;
   packed: boolean;
@@ -166,6 +171,8 @@ export class WorldView {
       packed,
       airports,
       this.aircraft.shadow,
+      options.scans,
+      options.land,
     );
     this.compose();
   }
@@ -292,6 +299,7 @@ export class WorldView {
   prepare(shot: Shot): boolean {
     this.place(shot);
     this.volumeReady ||= (this.volume.finish(this.renderer), true);
+    this.terrain.land.update(this.renderer, this.shared.uSunDir.value, true);
     this.terrain.uploadsPerFrame = 24;
     this.updateTerrain(shot.eye);
     // Without a size there is no way to tell which tiles the first picture needs.
@@ -402,6 +410,7 @@ export class WorldView {
     this.timers.part('tables');
     this.sky.update(renderer, shot.eye.height);
     if (this.options.clouds !== 0) this.volume.update(renderer, shot.dt, 1);
+    this.terrain.land.update(renderer, this.shared.uSunDir.value);
     if (shot.inside) {
       this.timers.part('cabin shadow');
       this.cockpit.updateShadow(renderer);

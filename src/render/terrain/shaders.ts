@@ -1,6 +1,8 @@
 import { GLSL_AIRPORT } from './airport-paint.ts';
 import { GRIT_METERS } from './grit.ts';
+import { GLSL_GROUND, GLSL_PHOTO } from './ground.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_LAND } from './land-shadow.ts';
 import { GLSL_AIRCRAFT_SHADOW } from './aircraft-shadow.ts';
 
 export const GRID = 64;
@@ -17,9 +19,14 @@ uniform vec4 uMapFrame;
 uniform vec2 uMapBend;
 uniform vec3 uCamera;
 uniform vec2 uNoiseOrigin;
+uniform vec2 uGroundOrigin;
+uniform vec4 uLandAt;
+out vec2 vLand;
 out vec3 vPos;
 out vec3 vUvLayer;
 out vec2 vGround;
+out vec2 vScan;
+out float vHeight;
 
 vec3 groundPoint(vec2 d, float height) {
   float t = d.y * uMapFrame.w;
@@ -55,7 +62,13 @@ void main() {
     p = groundPoint(aTile.xy + vec2(g.x, -g.y) * cell, h);
   }
   vGround = p.xz + uNoiseOrigin;
-  p.y -= position.z * cell * 6.0e6 * 0.8;
+  vScan = p.xz + uGroundOrigin;
+  vHeight = h;
+  vec2 map = (aTile.xy + vec2(g.x, -g.y) * cell) * uLandAt.xy + uLandAt.zw;
+  // The picture of the land starts in the north.
+  vLand = vec2(map.x, 1.0 - map.y);
+  // Deep enough for a neighbor that is several levels coarser.
+  p.y -= position.z * cell * 6.0e6 * 2.0;
   vPos = p - uCamera;
   vUvLayer = vec3(g / ${GRID}.0, aTile.w);
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
@@ -66,6 +79,9 @@ precision highp sampler2DArray;
 in vec3 vPos;
 in vec3 vUvLayer;
 in vec2 vGround;
+in vec2 vScan;
+in float vHeight;
+in vec2 vLand;
 out vec4 color;
 uniform sampler2DArray uSurface;
 uniform sampler2DArray uPicture;
@@ -75,7 +91,10 @@ uniform float uTime;
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LIGHT}
+${GLSL_PHOTO}
 ${GLSL_AIRPORT}
+${GLSL_GROUND}
+${GLSL_LAND}
 ${GLSL_AIRCRAFT_SHADOW}
 
 vec3 water(vec3 dir, float dist, vec3 photo, float sun) {
@@ -107,8 +126,7 @@ void main() {
   float dist = length(vPos);
   vec3 dir = vPos / dist;
   vec3 photo = texture(uPicture, vUvLayer).rgb;
-  // The picture was taken in sunlight; this brings it back to the color of the surface itself.
-  photo = photo * 0.62 / (0.55 + photo);
+  photo = fromPhoto(photo);
   vec4 s = texture(uSurface, vUvLayer);
   vec4 a = texture(uNoise, vGround * 0.13);
   vec4 b = texture(uNoise, vGround * 0.011);
@@ -116,40 +134,34 @@ void main() {
   // A second, turned copy at another size: together they do not show their repetition.
   const mat2 turn = mat2(0.80, 0.60, -0.60, 0.80);
   vec4 e = texture(uNoise, turn * vGround * 0.049);
-  float grain = (a.x * 0.5 + e.x * 0.7 + b.y * 0.8 - 1.0) * near;
-  vec3 bare = photo;
   float paved = 0.0;
   vec2 field = uToAirport * vPos.xz + uAirportEye;
   vec2 fieldX = dFdx(field);
   vec2 fieldY = dFdy(field);
+  vec2 scanX = dFdx(vScan);
+  vec2 scanY = dFdy(vScan);
   if (uAirport == 1) {
     paved = groundPaint(photo, field, fieldX, fieldY, dist, (b.y - 0.5) * near, (a.x - 0.5) * near);
   }
-  float sun = cloudShadow(vPos) * aircraftShadow(vPos);
+  vec2 land = landLight(vLand);
+  float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos);
   float wet = smoothstep(0.35, 0.65, s.b);
   vec3 c = vec3(0.0);
   if (wet < 1.0) {
     vec2 tilt = s.xy * 2.0 - 1.0;
     if (near > 0.0) {
-      // Grass: tufts light and dark, blades from the finest noise. Only where the picture has color.
-      float most = max(bare.r, max(bare.g, bare.b));
-      float green = smoothstep(0.10, 0.28, (most - min(bare.r, min(bare.g, bare.b))) / max(most, 0.01));
       float close = 1.0 - smoothstep(12.0, 130.0, dist);
-      float tuft = 0.6 * grain;
-      if (close > 0.0) {
+      if (close * paved > 0.0) {
         vec4 f = texture(uGrit, vGround * ${(1 / GRIT_METERS).toFixed(6)});
-        // Grass once more, turned and larger, where the first copy would show its edges.
-        vec4 g = texture(uGrit, turn * vGround * ${(1 / (GRIT_METERS * 1.73)).toFixed(6)});
-        vec3 blades = mix(f.gba, g.gba, smoothstep(0.42, 0.58, e.y)) - 0.5;
-        tuft += (blades.x * 1.5 + (e.z - 0.5) * 0.6) * close * green;
-        tilt += blades.yz * 0.55 * close * green * (1.0 - paved);
         photo *= 1.0 + (f.r - 0.5) * 0.75 * close * paved;
       }
-      photo *= mix(max(0.25, 1.0 + tuft), 1.0, paved);
-      tilt += (a.yz - 0.5) * 0.35 * near * (1.0 - 0.75 * paved);
+      photo *= mix(1.0 + (b.y - 0.5) * 0.35 * near, 1.0, paved);
+      tilt += (a.yz - 0.5) * 0.2 * near * (1.0 - 0.75 * paved);
+      scannedGround(photo, tilt, vUvLayer, vScan, scanX, scanY, dist, vHeight,
+        length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved);
     }
     vec3 n = normalize(vec3(tilt.x, sqrt(max(0.05, 1.0 - dot(tilt, tilt))), -tilt.y));
-    c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * aircraftCover(vPos));
+    c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y * aircraftCover(vPos));
   }
   if (wet > 0.0) c = mix(c, water(dir, dist, photo, sun), wet);
   color = vec4(c, 1.0);

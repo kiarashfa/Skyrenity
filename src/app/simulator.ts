@@ -24,6 +24,8 @@ import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
+import { loadLand } from '../world/land.ts';
+import { canPackGround, loadGround } from '../render/terrain/ground.ts';
 import { type AirportStore, openAirports } from '../world/airport-store.ts';
 import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
@@ -204,7 +206,8 @@ export class Simulator {
 
   async start(): Promise<void> {
     // Asked first, so that nothing is downloaded for a picture that cannot be drawn.
-    if (!document.createElement('canvas').getContext('webgl2')) {
+    const probe = document.createElement('canvas').getContext('webgl2');
+    if (!probe) {
       throw new Error('WebGL2 is not available');
     }
     // A picture that stands still and a measured flight make no sound.
@@ -215,13 +218,15 @@ export class Simulator {
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
     const models = `${packAddress('assets-core')}${AIRCRAFT.id}/`;
-    const [fields, exterior, cabin] = await Promise.all([
+    const [fields, exterior, cabin, scans, land] = await Promise.all([
       openAirports(address, index.airports).then(async (f) => {
         await f.store.around(this.now.at);
         return f;
       }),
       loadExterior(models),
       loadCockpit(models),
+      loadGround(`${packAddress('assets-core')}ground/`, canPackGround(probe)),
+      loadLand(address, index.land),
     ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
@@ -243,6 +248,8 @@ export class Simulator {
       pixels: s.pixels,
       wide: s.color === 'wide',
       sky: s.sky,
+      scans,
+      land,
     });
     this.view.aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === s.paint) ?? CARDINAL_PAINT[0]!);
     this.canvas.addEventListener('webglcontextlost', (e) => {

@@ -12,7 +12,10 @@ import type { SunShadow } from '../sun-shadow.ts';
 import { AircraftShadow } from './aircraft-shadow.ts';
 import { AirportPaint } from './airport-paint.ts';
 import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX } from './shaders.ts';
+import type { Land } from '../../world/land.ts';
 import { gritTexture } from './grit.ts';
+import { LandShadow } from './land-shadow.ts';
+import { GROUND_REPEAT, type GroundScans, groundUniforms } from './ground.ts';
 import { TilePool } from './tile-pool.ts';
 
 interface Loaded {
@@ -60,6 +63,7 @@ export class Terrain {
   private strain = 1;
 
   readonly craft: AircraftShadow;
+  readonly land: LandShadow;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -70,7 +74,10 @@ export class Terrain {
     packed: boolean,
     airports: Airport[],
     shadow: SunShadow,
+    scans: GroundScans,
+    land: Land | null,
   ) {
+    this.land = new LandShadow(land);
     this.craft = new AircraftShadow(shadow);
     this.airports = new AirportPaint(airports, renderer, 8);
     this.airports.follow(true);
@@ -100,8 +107,11 @@ export class Terrain {
         uMapBend: { value: new THREE.Vector2() },
         uCamera: { value: new THREE.Vector3() },
         uNoiseOrigin: { value: new THREE.Vector2() },
+        uGroundOrigin: { value: new THREE.Vector2() },
+        ...groundUniforms(scans, this.pool.kinds),
         uGrit: { value: gritTexture(4) },
         ...this.airports.uniforms,
+        ...this.land.uniforms,
         ...this.craft.uniforms,
       },
     });
@@ -121,6 +131,7 @@ export class Terrain {
   setMap(map: GroundMap, shift: Vec3 | null): void {
     this.map = map;
     this.airports.setFrame(map.frame);
+    this.land.setMap(map);
     const u = this.mesh.material.uniforms;
     (u['uMapQ']!.value as Float32Array).set(map.q);
     (u['uMapP']!.value as Float32Array).set(map.p);
@@ -130,6 +141,8 @@ export class Terrain {
     // The close-up noise must not jump when the anchor does. It repeats well within this length.
     const o = u['uNoiseOrigin']!.value as THREE.Vector2;
     if (shift) o.set((o.x + shift.x) % 1e6, (o.y + shift.z) % 1e6);
+    const g = u['uGroundOrigin']!.value as THREE.Vector2;
+    if (shift) g.set((g.x + shift.x) % GROUND_REPEAT, (g.y + shift.z) % GROUND_REPEAT);
   }
 
   update(view: TerrainView): void {
@@ -301,6 +314,7 @@ export class Terrain {
     this.loader.dispose();
     this.pool.dispose();
     this.airports.dispose();
+    this.land.dispose();
     (this.mesh.material.uniforms['uGrit']!.value as THREE.Texture).dispose();
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
@@ -326,7 +340,8 @@ function grid(): { points: Float32Array; index: Uint16Array } {
       const [i, j] = at(k);
       const [i2, j2] = at(k + 1);
       const [a, b] = [j * n + i, j2 * n + i2];
-      index.push(a, b, first + k, b, first + k + 1, first + k);
+      // Facing away from the tile: a skirt is seen from its neighbors.
+      index.push(a, first + k, b, b, first + k, first + k + 1);
     }
   };
   edge((k) => [GRID - k, 0]);

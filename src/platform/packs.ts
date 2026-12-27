@@ -1,5 +1,6 @@
 /** Where each pack of world data and models lives. A new pack is one more line here. */
 const PUBLISHED: Record<string, string> = {
+  bay: '/Skyrenity-region-bay/bay/',
   'bay-sample': '/Skyrenity-region-bay/bay-sample/',
   'assets-core': '/Skyrenity-assets-core/',
 };

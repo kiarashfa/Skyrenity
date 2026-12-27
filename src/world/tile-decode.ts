@@ -40,6 +40,11 @@ export async function readTile(buffer: ArrayBuffer): Promise<TileParts> {
   };
 }
 
+/** AVIF files name their kind in bytes 4 to 7; everything else here is WebP. */
+export function pictureType(picture: Uint8Array): 'image/avif' | 'image/webp' {
+  return String.fromCharCode(...picture.subarray(4, 8)) === 'ftyp' ? 'image/avif' : 'image/webp';
+}
+
 /** Slopes and water as one picture: east slope, north slope, water, spare. */
 export function surfaceMap(
   heights: Float32Array,

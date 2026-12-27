@@ -60,7 +60,7 @@ export function readSwitches(search: string): Switches {
     sky: one('sky', ['soft', 'crisp', 'tall']),
     color: one('color', ['small', 'wide']) ?? 'small',
     view: one('view', ['cockpit', 'outside']),
-    pack: q.get('pack') ?? 'bay-sample',
+    pack: q.get('pack') ?? 'bay',
     paint: q.get('paint'),
   };
 }

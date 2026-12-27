@@ -1,10 +1,10 @@
 """
 Turns a raw folder into a pack: one file per map tile plus an index.
 
-    python build.py --region bay-sample.json --raw <folder> --out <folder> --quality 70
+    python build.py --region bay.json --raw <folder> --out <folder> --format avif --quality 55
 
 Tile file: "SKT1", length of the packed part, length of the picture, lowest height, height step,
-then the packed part (deflate) and the picture (WebP). The packed part holds 131 x 131 heights as
+then the packed part (deflate) and the picture (AVIF or WebP). The packed part holds 131 x 131 heights as
 differences (low bytes, then high bytes) and a 128 x 128 water map.
 """
 
@@ -12,10 +12,13 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import struct
 import time
 import zlib
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -24,10 +27,13 @@ from scipy import ndimage
 
 import airports
 from fetch import CELLS, ROOT_ZOOM, cover_tile, height_blocks
-from tilemath import HALF, bounds, leaves, required_tiles, tile_size
+from tilemath import HALF, bounds, leaves, region_areas, required_tiles, tile_size
 
 SIDE = CELLS + 3
+# Cells around a tile that take part in telling sea from land.
+MARGIN = 12
 WATER_MIN_AREA = 20000
+PIT_MAX_AREA = 100000
 VOID_COLOR = (14, 32, 44)
 
 
@@ -57,15 +63,30 @@ def find_water(a, cell):
     return ndimage.binary_dilation(keep[label])
 
 
+@lru_cache(64)
+def cover_picture(raw, z, x, y):
+    """Where a land cover tile shows water. Unknown means open sea."""
+    file = raw / "cover" / f"{z}_{x}_{y}.png"
+    if not file.exists():
+        return None
+    a = np.asarray(Image.open(file))
+    return ((a == 80) | (a == 0)).astype(np.float32)
+
+
 def cover_water(raw, tile):
-    """Share of water at each height sample of a tile, from land cover. Unknown means open sea."""
-    c = cover_tile(tile)
-    up = tile[0] - c[0]
-    a = np.asarray(Image.open(raw / "cover" / "{}_{}_{}.png".format(*c)))
-    wet = np.pad(((a == 80) | (a == 0)).astype(np.float32), 8, mode="edge")
+    """Share of water at each height sample of a tile and its margin, from land cover."""
+    z, x, y = cover_tile(tile)
+    up = tile[0] - z
+    pad = 128
+    wet = np.pad(cover_picture(raw, z, x, y), pad, mode="edge")
+    # The neighbors, so that two tiles see the same on their common edge.
+    for i, mine_x, theirs_x in ((-1, slice(0, pad), slice(-pad, None)), (0, slice(pad, -pad), slice(None)), (1, slice(-pad, None), slice(0, pad))):
+        for j, mine_y, theirs_y in ((-1, slice(0, pad), slice(-pad, None)), (0, slice(pad, -pad), slice(None)), (1, slice(-pad, None), slice(0, pad))):
+            if (i or j) and (near := cover_picture(raw, z, x + i, y + j)) is not None:
+                wet[mine_y, mine_x] = near[theirs_y, theirs_x]
     size = 512 / 2**up
-    left, top = (tile[1] - (c[1] << up)) * size, (tile[2] - (c[2] << up)) * size
-    at = (np.arange(SIDE) - 1) * size / CELLS - 0.5 + 8
+    left, top = (tile[1] - (x << up)) * size, (tile[2] - (y << up)) * size
+    at = (np.arange(SIDE + 2 * MARGIN) - 1 - MARGIN) * size / CELLS - 0.5 + pad
     if size >= 512:
         wet = ndimage.uniform_filter(wet, 4)
     return ndimage.map_coordinates(wet, np.meshgrid(at + top, at + left, indexing="ij"), order=1, mode="nearest")
@@ -80,18 +101,38 @@ def settle_water(args):
     low = ndimage.minimum_filter(h, 9)
     # Waves and stray values in the height data over the sea. Lakes are level already, but some
     # surveys also give the open sea one level value far below zero, which was cut off at LOWEST.
-    sea = wet & ((~level & ((h < 2.5) | (low < 1))) | (h < LOWEST + 0.5))
+    # Bridges hide that value from the land cover, so it always counts as sea.
+    sea = (wet & ~level & ((h < 2.5) | (low < 1))) | (h < LOWEST + 0.5)
     h = np.where(sea, 0, h).astype(np.float32)
+    # Small pits right beside the water are errors of the source. Dry land below the sea, behind
+    # its levees, is wide or does not touch the water.
+    pit, n = ndimage.label((h < -0.3) & ~wet & ~level)
+    if n:
+        cell = tile_size(tile[0]) / CELLS * 0.79
+        size = np.bincount(pit.ravel())
+        wide = size * cell * cell > PIT_MAX_AREA
+        beside = np.zeros(n + 1, bool)
+        beside[np.unique(pit[ndimage.binary_dilation(wet | sea, iterations=2)])] = True
+        beside[0] = False
+        h[(beside & ~wide)[pit]] = 0
     water = level | sea
-    w = water.astype(np.float32)
+    inside = slice(MARGIN, -MARGIN)
+    h, w = h[inside, inside], water[inside, inside].astype(np.float32)
     cells = (w[1:-2, 1:-2] + w[2:-1, 1:-2] + w[1:-2, 2:-1] + w[2:-1, 2:-1]) / 4
     return tile, h, cells
+
+
+def read_block(raw, block):
+    """Downloaded heights: the exact ones, or the rough ones that stand in for them."""
+    bz, bx, by, z = block
+    exact = raw / "heights" / f"{z}_{bz}_{bx}_{by}.npy"
+    return np.load(exact if exact.exists() else exact.with_suffix(".rough.npy"))
 
 
 def load_block(args):
     raw, block = args
     bz, bx, by, z = block
-    a = clean_heights(np.load(raw / "heights" / f"{z}_{bz}_{bx}_{by}.npy"))
+    a = clean_heights(read_block(raw, block))
     # Map meters are longer than meters on the ground away from the equator.
     cell = tile_size(z) / CELLS * 0.79
     return a.astype(np.float32), find_water(a, cell)
@@ -99,7 +140,7 @@ def load_block(args):
 
 def raw_heights(region, raw):
     """A function that gives cleaned heights at any place, from the finest block that has it."""
-    blocks = sorted(height_blocks(leaves(required_tiles(region["areas"], ROOT_ZOOM))), key=lambda b: -b[3])
+    blocks = sorted(height_blocks(leaves(required_tiles(region_areas(region), ROOT_ZOOM))), key=lambda b: -b[3])
     ready = {}
 
     def sample(lat, lon):
@@ -113,7 +154,7 @@ def raw_heights(region, raw):
             if not hit.any():
                 continue
             if b not in ready:
-                ready[b] = clean_heights(np.load(raw / "heights" / f"{z}_{bz}_{bx}_{by}.npy")).astype(np.float32)
+                ready[b] = clean_heights(read_block(raw, b)).astype(np.float32)
             step = tile_size(z) / CELLS
             at = np.stack([(north - my[hit]) / step + 1, (mx[hit] - west) / step + 1])
             out[hit] = ndimage.map_coordinates(ready[b], at, order=1, mode="nearest")
@@ -137,9 +178,14 @@ def lay_airports(tile, h, water, fields):
     i = np.arange(SIDE) - 1
     lon = (west + i * step) / HALF * 180
     lat = np.degrees(np.arctan(np.sinh((north - i * step) / HALF * np.pi)))
+    lat_middle, lon_middle = lat[SIDE // 2], lon[SIDE // 2]
     lat, lon = np.meshgrid(lat, lon, indexing="ij")
     for a in fields:
         g = a["grid"]
+        # Most tiles are far from any airport: three times its size is a safe first sieve.
+        reach = 1.5 * g.cell * math.hypot(g.w, g.h) + 1.5 * tile_size(z)
+        if math.dist(a["frame"].to(lat_middle, lon_middle), (0, 0)) > reach:
+            continue
         p = (a["frame"].to(lat, lon) - g.low) / g.cell - 0.5
         at = [p[..., 1], p[..., 0]]
         k = ndimage.map_coordinates(a["count"], at, order=1, cval=0)
@@ -193,21 +239,40 @@ def pack_heights(h, water):
     r = ((r + 32768) % 65536) - 32768
     f = np.where(r >= 0, 2 * r, -2 * r - 1).astype(np.uint16)
     data = (f & 255).astype(np.uint8).tobytes() + (f >> 8).astype(np.uint8).tobytes()
-    data += (water * 255).astype(np.uint8).tobytes()
+    data += (water.astype(np.float32) * 255).astype(np.uint8).tobytes()
     c = zlib.compressobj(9, zlib.DEFLATED, -15)
     return low, step, c.compress(data) + c.flush()
 
 
-def encode(args):
-    raw, out, tile, leaf, heights, water, quality = args
-    low, step, packed = pack_heights(heights, water)
-    a = np.asarray(Image.open(picture_file(raw, tile, leaf)).convert("RGB")).copy()
+def encoded_picture(source, water, form, quality, speed):
+    """
+    A picture ready for the network. The slow part of a build, so finished ones are kept beside the
+    raw data and used again as long as their source has not changed.
+    """
+    kept = source.parent.parent / "encoded" / f"{form}-{quality}-{speed}" / f"{source.stem}.{form}"
+    sea = water.all()
+    if not sea and kept.exists() and kept.stat().st_mtime > source.stat().st_mtime:
+        return kept.read_bytes()
+    a = np.asarray(Image.open(source).convert("RGB")).copy()
     a[a.sum(2) < 12] = VOID_COLOR
-    if water.all():
+    if sea:
         a[:] = a.reshape(-1, 3).mean(0).astype(np.uint8)
+    # One thread each: the tiles already keep all cores busy.
+    how = {"speed": speed, "max_threads": 1} if form == "avif" else {"method": 4}
     buf = io.BytesIO()
-    Image.fromarray(a).save(buf, "WEBP", quality=quality, method=4)
-    picture = buf.getvalue()
+    Image.fromarray(a).save(buf, form.upper(), quality=quality, **how)
+    if not sea:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        part = kept.with_suffix(".part")
+        part.write_bytes(buf.getvalue())
+        part.replace(kept)
+    return buf.getvalue()
+
+
+def encode(args):
+    raw, out, tile, leaf, heights, water, form, quality, speed = args
+    low, step, packed = pack_heights(heights, water)
+    picture = encoded_picture(picture_file(raw, tile, leaf), water, form, quality, speed)
     data = b"SKT1" + struct.pack("<IIff", len(packed), len(picture), low, step) + packed + picture
     tag = hashlib.sha256(data).hexdigest()[:10]
     z, x, y = tile
@@ -218,22 +283,64 @@ def encode(args):
     return [z, x, y, tag, len(data), round(float(inner.min()), 1), round(float(inner.max()), 1)], len(picture)
 
 
+def in_turn(pool, function, work, ahead):
+    """Results in order, with only so many parts handed out at a time: `work` may be larger than memory."""
+    waiting = deque()
+    for part in work:
+        waiting.append(pool.submit(function, part))
+        if len(waiting) >= ahead:
+            yield waiting.popleft().result()
+    while waiting:
+        yield waiting.popleft().result()
+
+
+def cut_tiles(pool, raw, leaf):
+    """Raw heights and level surfaces of each tile, cut out of the downloaded blocks."""
+    blocks, inside = height_blocks(leaf), {}
+    for z, x, y in sorted(leaf):
+        up = min(4, z - ROOT_ZOOM)
+        inside.setdefault((z - up, x >> up, y >> up, z), []).append((z, x, y))
+    for b, (a, w) in zip(blocks, in_turn(pool, load_block, ((raw, b) for b in blocks), 10)):
+        bz, bx, by, z = b
+        a, w = np.pad(a, MARGIN, mode="edge"), np.pad(w, MARGIN, mode="edge")
+        for t in inside[b]:
+            i, j = (t[1] - (bx << (z - bz))) * CELLS, (t[2] - (by << (z - bz))) * CELLS
+            cut = slice(j, j + SIDE + 2 * MARGIN), slice(i, i + SIDE + 2 * MARGIN)
+            yield raw, t, a[cut].copy(), w[cut].copy()
+
+
+def join_edges(height):
+    """Tiles next to each other share a row of samples and see one row of the other: both have to be the same."""
+    for along in (0, 1):
+        for (z, x, y), a in height.items():
+            b = height.get((z, x + 1, y) if along == 0 else (z, x, y + 1))
+            if b is None:
+                continue
+            a, b = (a.T, b.T) if along == 0 else (a, b)
+            a[-2:] = b[1:3]
+            b[0] = a[-3]
+
+
+def follow_finer(height, made):
+    """Where a tile without children touches one made from children, it takes over the samples they share."""
+    part = {-1: (slice(-2, None), slice(1, 3)), 0: (slice(1, -1), slice(1, -1)), 1: (slice(0, 2), slice(-3, -1))}
+    for z, x, y in made:
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                near = (z, x + i, y + j)
+                if (i or j) and near in height and near not in made:
+                    height[near][part[j][0], part[i][0]] = height[z, x, y][part[j][1], part[i][1]]
+
+
 def build_heights(tiles, raw, pool, fields):
     leaf = leaves(tiles)
-    blocks = height_blocks(leaf)
-    grids = dict(zip(blocks, pool.map(load_block, [(raw, b) for b in blocks])))
-    height, water, work = {}, {}, []
-    for b in blocks:
-        bz, bx, by, z = b
-        a, w = grids.pop(b)
-        for t in leaf:
-            if t[0] == z and (t[1] >> (z - bz), t[2] >> (z - bz)) == (bx, by):
-                i, j = (t[1] - (bx << (z - bz))) * CELLS, (t[2] - (by << (z - bz))) * CELLS
-                cut = slice(j, j + SIDE), slice(i, i + SIDE)
-                work.append((raw, t, a[cut].copy(), w[cut].copy()))
-    for t, h, w in pool.map(settle_water, work, chunksize=16):
-        lay_airports(t, h, w, fields)
-        height[t], water[t] = h, w
+    height, water = {}, {}
+    # Blocks and tiles need separate workers: a waiting tile must never hold up the block it comes from.
+    with ProcessPoolExecutor(4) as loaders:
+        for t, h, w in in_turn(pool, settle_water, cut_tiles(loaders, raw, leaf), 64):
+            lay_airports(t, h, w, fields)
+            height[t], water[t] = h.copy(), w.astype(np.float16)
+    join_edges(height)
     for z in range(max(t[0] for t in tiles) - 1, ROOT_ZOOM - 1, -1):
         for t in [t for t in tiles if t[0] == z and t not in leaf]:
             h, w = np.zeros((SIDE, SIDE), np.float32), np.zeros((2 * CELLS, 2 * CELLS), np.float32)
@@ -245,7 +352,7 @@ def build_heights(tiles, raw, pool, fields):
                     w[j * CELLS : (j + 1) * CELLS, i * CELLS : (i + 1) * CELLS] = water[c]
             h[0], h[-1] = 2 * h[1] - h[2], 2 * h[-2] - h[-3]
             h[:, 0], h[:, -1] = 2 * h[:, 1] - h[:, 2], 2 * h[:, -2] - h[:, -3]
-            height[t], water[t] = h, w.reshape(CELLS, 2, CELLS, 2).mean((1, 3))
+            height[t], water[t] = h, w.reshape(CELLS, 2, CELLS, 2).mean((1, 3)).astype(np.float16)
         # The outer row of a coarser tile comes from its neighbor where there is one.
         for t in [t for t in tiles if t[0] == z and t not in leaf]:
             for dx, dy, mine, theirs in (
@@ -257,6 +364,7 @@ def build_heights(tiles, raw, pool, fields):
                 n = height.get((z, t[1] + dx, t[2] + dy))
                 if n is not None:
                     height[t][mine] = n[theirs]
+        follow_finer(height, {t for t in tiles if t[0] == z and t not in leaf})
     return height, water, leaf
 
 
@@ -265,11 +373,13 @@ def main():
     p.add_argument("--region", required=True)
     p.add_argument("--raw", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--quality", type=int, nargs="+", default=[70])
+    p.add_argument("--format", choices=("avif", "webp"), default="avif")
+    p.add_argument("--speed", type=int, default=4, help="AVIF: 4 for publishing, 6 is five times faster and a little worse")
+    p.add_argument("--quality", type=int, nargs="+", default=[55])
     a = p.parse_args()
     region = json.loads(Path(a.region).read_text("utf-8"))
     raw, start = Path(a.raw), time.time()
-    tiles = required_tiles(region["areas"], ROOT_ZOOM)
+    tiles = required_tiles(region_areas(region), ROOT_ZOOM)
     (raw / "parents").mkdir(exist_ok=True)
     with ProcessPoolExecutor(8) as pool:
         fields = list(pool.map(prepare_airport, [(region, raw, a) for a in region.get("airports", [])]))
@@ -288,8 +398,8 @@ def main():
             name = region["name"] if len(a.quality) == 1 else f"{region['name']}-{quality}"
             out = Path(a.out) / name
             out.mkdir(parents=True, exist_ok=True)
-            work = [(raw, out, t, t in leaf, height[t], water[t], quality) for t in sorted(tiles)]
-            result = list(pool.map(encode, work, chunksize=8))
+            work = ((raw, out, t, t in leaf, height[t], water[t], a.format, quality, a.speed) for t in sorted(tiles))
+            result = list(in_turn(pool, encode, work, 64))
             index = {
                 "format": 1,
                 "name": region["name"],

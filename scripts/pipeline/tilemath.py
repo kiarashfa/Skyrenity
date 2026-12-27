@@ -58,3 +58,30 @@ def required_tiles(areas, root_zoom):
 def leaves(tiles):
     """Tiles without children. Coarser tiles are built from these, so that levels agree."""
     return {t for t in tiles if (t[0] + 1, 2 * t[1], 2 * t[2]) not in tiles}
+
+
+def region_areas(region):
+    """The areas a region lists, plus the detailed squares around the runways of its airports."""
+    out = list(region["areas"])
+    for ring in region.get("airportAreas", []):
+        for airport in region.get("airports", []):
+            ends = [e for r in airport["runways"] for e in r["ends"]]
+            lats, lons = [e["lat"] for e in ends], [e["lon"] for e in ends]
+            up = ring["marginKm"] / 111.1
+            side = up / math.cos(math.radians(lats[0]))
+            out.append(
+                {
+                    "zoom": ring["zoom"],
+                    "west": min(lons) - side,
+                    "south": min(lats) - up,
+                    "east": max(lons) + side,
+                    "north": max(lats) + up,
+                }
+            )
+    return out
+
+
+def detailed_box(region, zoom=13):
+    """West, south, east, north in degrees of everything listed at this zoom or finer."""
+    a = [v for v in region_areas(region) if v["zoom"] >= zoom]
+    return min(v["west"] for v in a), min(v["south"] for v in a), max(v["east"] for v in a), max(v["north"] for v in a)

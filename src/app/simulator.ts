@@ -24,7 +24,7 @@ import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
-import { loadAirports } from '../world/airports.ts';
+import { type AirportStore, openAirports } from '../world/airport-store.ts';
 import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
 import { PoseKeeper } from './aircraft-pose.ts';
@@ -215,11 +215,17 @@ export class Simulator {
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
     const models = `${packAddress('assets-core')}${AIRCRAFT.id}/`;
-    const [airports, exterior, cabin] = await Promise.all([
-      loadAirports(address, index.airports),
+    const [fields, exterior, cabin] = await Promise.all([
+      openAirports(address, index.airports).then(async (f) => {
+        await f.store.around(this.now.at);
+        return f;
+      }),
       loadExterior(models),
       loadCockpit(models),
     ]);
+    this.airports = fields.store;
+    this.closeAirports = fields.dispose;
+    if (this.disposed) return fields.dispose();
     const craft = {
       model: exterior,
       lines: CARDINAL_LINES,
@@ -227,7 +233,7 @@ export class Simulator {
       faces: CARDINAL_PANEL,
       center: weigh(AIRCRAFT, LOAD).cg,
     };
-    this.view = new WorldView(this.canvas, { index, address }, airports, craft, {
+    this.view = new WorldView(this.canvas, { index, address }, this.airports.near, craft, {
       order: s.order,
       aa: s.aa ?? 'msaa2',
       packed: s.tiles === 'bc1',
@@ -272,7 +278,7 @@ export class Simulator {
     );
     this.watcher.observe(this.canvas);
     this.updateSun();
-    this.world = new LiveWorld(this.view.terrain.ground, airports);
+    this.world = new LiveWorld(this.view.terrain.ground, this.airports.near);
     this.model = new FlightModel(AIRCRAFT, this.world, LOAD);
     await this.load();
     this.sound = await this.sounding;
@@ -591,6 +597,9 @@ export class Simulator {
     };
   }
 
+  private airports!: AirportStore;
+  private closeAirports: (() => void) | null = null;
+
   private readonly tick = (now: number): void => {
     this.raf = requestAnimationFrame(this.tick);
     this.watchRefresh(now);
@@ -629,6 +638,7 @@ export class Simulator {
     if (this.bench) this.benchFrame(now, real, main);
     if (now - this.hudAt > 125) {
       this.hudAt = now;
+      void this.airports.around(this.now.at);
       this.publish();
     }
   };
@@ -798,6 +808,7 @@ export class Simulator {
     // It may still be on its way when a flight cannot start.
     void this.sounding?.then((sound) => sound?.dispose());
     this.view?.dispose();
+    this.closeAirports?.();
   }
 }
 

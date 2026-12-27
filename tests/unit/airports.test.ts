@@ -5,7 +5,13 @@ import { FlightModel } from '../../src/sim/flight/model.ts';
 import { Pilot, run, STEP } from './flight/pilot.ts';
 import { AIRCRAFT, LOAD } from '../../src/app/starts.ts';
 import { DEG, geoDeg, LocalFrame } from '../../src/sim/math/geo.ts';
-import { Airport, type AirportHeader, readAirport } from '../../src/world/airports.ts';
+import { AirportStore } from '../../src/world/airport-store.ts';
+import {
+  Airport,
+  type AirportHeader,
+  readAirport,
+  unpackAirport,
+} from '../../src/world/airports.ts';
 import { GroundHeights } from '../../src/world/tiles.ts';
 
 /** A field with one runway of 600 x 20 m along its axis and a square apron beside it. */
@@ -125,5 +131,46 @@ describe('airports', () => {
     expect(grass).toBeGreaterThan(30);
     expect(paved / grass).toBeGreaterThan(1.4);
     expect(STEP).toBeLessThan(0.01);
+  });
+});
+
+describe('airports around the aircraft', () => {
+  const entries = [
+    { ident: 'NEAR', name: 'Near', lat: 37.5, lon: -122.4, file: 'near', bytes: 1 },
+    { ident: 'FAR', name: 'Far', lat: 38.2, lon: -122.3, file: 'far', bytes: 1 },
+  ];
+  const make = (broken = false) => {
+    const asked: string[] = [];
+    const store = new AirportStore('pack/', entries, async (url) => {
+      asked.push(url);
+      if (broken) throw new Error('offline');
+      const e = entries.find((v) => url.endsWith(v.file))!;
+      const parts = await unpackAirport(file());
+      return { ...parts, header: { ...parts.header, ident: e.ident, lat: e.lat, lon: e.lon } };
+    });
+    return { store, asked, idents: () => store.near.map((a) => a.header.ident) };
+  };
+
+  it('come and go with the flight, in one and the same list', async () => {
+    const { store, asked, idents } = make();
+    const list = store.near;
+    await store.around(geoDeg(37.52, -122.41));
+    await store.around(geoDeg(37.53, -122.41));
+    expect(idents()).toEqual(['NEAR']);
+    expect(asked).toEqual(['pack/near']);
+    // A little farther out it is kept, so that circling at the limit does not load it again and again.
+    await store.around(geoDeg(37.64, -122.4));
+    expect(idents()).toEqual(['NEAR']);
+    await store.around(geoDeg(38.2, -122.31));
+    expect(idents()).toEqual(['FAR']);
+    expect(store.near).toBe(list);
+  });
+
+  it('do not ask again at once after a failed download', async () => {
+    const { store, asked, idents } = make(true);
+    await store.around(geoDeg(37.5, -122.4));
+    await store.around(geoDeg(37.5, -122.4));
+    expect(idents()).toEqual([]);
+    expect(asked).toHaveLength(1);
   });
 });

@@ -72,8 +72,8 @@ export class Terrain {
     shadow: SunShadow,
   ) {
     this.craft = new AircraftShadow(shadow);
-    this.airports = new AirportPaint(airports, 8);
-    this.airports.warm(renderer);
+    this.airports = new AirportPaint(airports, renderer, 8);
+    this.airports.follow(true);
     this.pool = new TilePool(renderer, layers, packed);
     const g = new THREE.InstancedBufferGeometry();
     const { points, index } = grid();

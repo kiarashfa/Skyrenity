@@ -94,8 +94,16 @@ export class Airport {
   }
 }
 
+/** What an airport file holds, free to travel between threads. */
+export interface AirportParts {
+  header: AirportHeader;
+  area: Uint8Array<ArrayBuffer>;
+  marks: Uint8Array<ArrayBuffer>;
+  tone: Uint8Array<ArrayBuffer>;
+}
+
 /** Undoes the packing of one airport file. */
-export async function readAirport(buffer: ArrayBuffer): Promise<Airport> {
+export async function unpackAirport(buffer: ArrayBuffer): Promise<AirportParts> {
   const head = new DataView(buffer);
   if (head.getUint32(0, true) !== 0x31414b53) throw new Error('Not an airport file');
   const length = head.getUint32(4, true);
@@ -122,21 +130,10 @@ export async function readAirport(buffer: ArrayBuffer): Promise<Airport> {
   };
   const area = image(header.size, 4);
   const marks = image(header.marks.size, 2);
-  return new Airport(header, area, marks, image(header.tone.size, 4));
+  return { header, area, marks, tone: image(header.tone.size, 4) };
 }
 
-/** Loads the airports of a pack. A pack without airports is fine too. */
-export async function loadAirports(address: string, list: string | undefined): Promise<Airport[]> {
-  if (!list) return [];
-  const folder = address + list.slice(0, list.lastIndexOf('/') + 1);
-  const reply = await fetch(address + list);
-  if (!reply.ok) throw new Error('The airports could not be loaded.');
-  const entries = (await reply.json()) as AirportEntry[];
-  return Promise.all(
-    entries.map(async (e) => {
-      const file = await fetch(folder + e.file);
-      if (!file.ok) throw new Error('The airports could not be loaded.');
-      return readAirport(await file.arrayBuffer());
-    }),
-  );
+export async function readAirport(buffer: ArrayBuffer): Promise<Airport> {
+  const p = await unpackAirport(buffer);
+  return new Airport(p.header, p.area, p.marks, p.tone);
 }

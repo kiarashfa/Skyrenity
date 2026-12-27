@@ -5,7 +5,7 @@ import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
 import { latToV } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
 import { sunDirection } from '../../src/world/sun.ts';
-import { readTile, surfaceMap } from '../../src/world/tile-decode.ts';
+import { pictureType, readTile, surfaceMap } from '../../src/world/tile-decode.ts';
 import {
   CELLS,
   GroundHeights,
@@ -67,6 +67,15 @@ describe('tile files', () => {
     const s = surfaceMap(rising, new Uint8Array(CELLS * CELLS), 10, 10);
     expect(s[0]! / 127.5 - 1).toBeCloseTo(-Math.SQRT1_2, 1);
     expect(s[1]! / 127.5 - 1).toBeCloseTo(0, 1);
+  });
+});
+
+describe('tile pictures', () => {
+  const bytes = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+
+  it('tells AVIF and WebP apart by their first bytes', () => {
+    expect(pictureType(bytes('\0\0\0 ftypavif'))).toBe('image/avif');
+    expect(pictureType(bytes('RIFF\x10\0\0\0WEBPVP8 '))).toBe('image/webp');
   });
 });
 

@@ -11,6 +11,8 @@ interface Ready {
   area: THREE.DataTexture;
   marks: THREE.DataTexture;
   tone: THREE.DataTexture;
+  /** Textures that are not on the graphics chip yet. */
+  waiting: THREE.DataTexture[];
   /** From local meters (east, south) to the space of the airport, and its origin in the frame. */
   matrix: THREE.Matrix2;
   origin: Vec3;
@@ -40,10 +42,18 @@ export class AirportPaint {
     uRunwayA: { value: Array.from({ length: MAX_RUNWAYS }, () => new THREE.Vector4()) },
     uRunwayB: { value: Array.from({ length: MAX_RUNWAYS }, () => new THREE.Vector4()) },
   };
-  private readonly all: Ready[];
+  private all: Ready[] = [];
   private current: Ready | null = null;
+  private frame: LocalFrame | null = null;
 
-  constructor(airports: Airport[], anisotropy: number) {
+  /** `airports` is the list of those around the aircraft; it changes during the flight. */
+  constructor(
+    private readonly airports: readonly Airport[],
+    private readonly renderer: THREE.WebGLRenderer,
+    private readonly anisotropy: number,
+  ) {}
+
+  private prepare(airport: Airport): Ready {
     const texture = (
       data: Uint8Array<ArrayBuffer>,
       [w, h]: [number, number],
@@ -62,44 +72,78 @@ export class AirportPaint {
       t.needsUpdate = true;
       return t;
     };
-    this.all = airports.map((airport) => {
-      const { header: h } = airport;
-      return {
-        airport,
-        area: texture(airport.area, h.size, THREE.RGBAFormat, 2),
-        marks: texture(airport.marks, h.marks.size, THREE.RGFormat, anisotropy),
-        tone: texture(airport.tone, h.tone.size, THREE.RGBAFormat, 1, THREE.SRGBColorSpace),
-        matrix: new THREE.Matrix2(),
-        origin: { x: 0, y: 0, z: 0 },
-      };
-    });
+    const { header: h } = airport;
+    const area = texture(airport.area, h.size, THREE.RGBAFormat, 2);
+    const marks = texture(airport.marks, h.marks.size, THREE.RGFormat, this.anisotropy);
+    const tone = texture(airport.tone, h.tone.size, THREE.RGBAFormat, 1, THREE.SRGBColorSpace);
+    const matrix = new THREE.Matrix2();
+    const origin = { x: 0, y: 0, z: 0 };
+    return { airport, area, marks, tone, waiting: [area, marks, tone], matrix, origin };
   }
 
-  /** Puts everything on the graphics chip now, so that no flight is held up by it. */
-  warm(renderer: THREE.WebGLRenderer): void {
-    for (const a of this.all) for (const t of [a.area, a.marks, a.tone]) renderer.initTexture(t);
+  /**
+   * Follows the list of airports: lets go of those that left it and takes up new ones. Only one
+   * texture goes to the graphics chip at a time, so that no picture has to wait for all of them;
+   * `everything` is for the time before a flight.
+   */
+  follow(everything = false): void {
+    if (this.all.some((a) => !this.airports.includes(a.airport))) {
+      this.all = this.all.filter((a) => {
+        if (this.airports.includes(a.airport)) return true;
+        this.release(a);
+        return false;
+      });
+    }
+    for (const airport of this.airports) {
+      if (this.all.some((a) => a.airport === airport)) continue;
+      const a = this.prepare(airport);
+      if (this.frame) this.lay(a, this.frame);
+      this.all.push(a);
+    }
+    for (const a of this.all) {
+      while (a.waiting.length) {
+        this.renderer.initTexture(a.waiting.pop()!);
+        if (!everything) return;
+      }
+    }
+  }
+
+  private release(a: Ready): void {
+    if (a === this.current) {
+      this.current = null;
+      const u = this.uniforms;
+      u.uAirport.value = 0;
+      // A texture that is still in use would be sent to the graphics chip once more.
+      u.uArea.value = u.uMarks.value = u.uTone.value = null;
+    }
+    for (const t of [a.area, a.marks, a.tone]) t.dispose();
   }
 
   /** Called whenever the anchor of the local frame moves. */
   setFrame(frame: LocalFrame): void {
-    for (const a of this.all) {
-      // Two points a kilometer away show how the axes of the airport lie in this frame.
-      const [o, x, y] = [a.airport.place(0, 0), a.airport.place(1000, 0), a.airport.place(0, 1000)];
-      const [p, q, r] = [frame.toLocal(o), frame.toLocal(x), frame.toLocal(y)];
-      const [ax, az] = [(q.x - p.x) / 1000, (q.z - p.z) / 1000];
-      const [bx, bz] = [(r.x - p.x) / 1000, (r.z - p.z) / 1000];
-      const det = ax * bz - bx * az;
-      a.matrix.set(bz / det, -bx / det, -az / det, ax / det);
-      a.origin = p;
-    }
+    this.frame = frame;
+    for (const a of this.all) this.lay(a, frame);
+  }
+
+  private lay(a: Ready, frame: LocalFrame): void {
+    // Two points a kilometer away show how the axes of the airport lie in this frame.
+    const [o, x, y] = [a.airport.place(0, 0), a.airport.place(1000, 0), a.airport.place(0, 1000)];
+    const [p, q, r] = [frame.toLocal(o), frame.toLocal(x), frame.toLocal(y)];
+    const [ax, az] = [(q.x - p.x) / 1000, (q.z - p.z) / 1000];
+    const [bx, bz] = [(r.x - p.x) / 1000, (r.z - p.z) / 1000];
+    const det = ax * bz - bx * az;
+    a.matrix.set(bz / det, -bx / det, -az / det, ax / det);
+    a.origin = p;
   }
 
   /** Chooses the airport for this picture. `camera` is its place in the local frame. */
   update(camera: Vec3): void {
+    this.follow();
     let best: Ready | null = null;
     let near = REACH;
     let eye = { x: 0, y: 0 };
     for (const a of this.all) {
+      if (a.waiting.length) continue;
       const [dx, dz] = [camera.x - a.origin.x, camera.z - a.origin.z];
       const e = a.matrix.elements;
       const { low, cell, size } = a.airport.header;
@@ -134,7 +178,8 @@ export class AirportPaint {
   }
 
   dispose(): void {
-    for (const a of this.all) for (const t of [a.area, a.marks, a.tone]) t.dispose();
+    for (const a of this.all) this.release(a);
+    this.all = [];
   }
 }
 

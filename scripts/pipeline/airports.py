@@ -2,7 +2,7 @@
 Turns official runway data, airport outlines and aerial pictures into small files that the ground is painted from,
 and into smooth ground heights for build.py.
 
-    python airports.py --region bay-sample.json --raw <folder> --out <pack folder>
+    python airports.py --region bay.json --raw <folder> --out <pack folder>
 
 Outlines come from OpenStreetMap, so the files are a derived database under the ODbL.
 
@@ -171,12 +171,14 @@ def paint_end(p, end, runway, usable):
             s -= 200
     count = BARS[min(BARS, key=lambda w: abs(w - width))]
     wide = 5.75
-    for n in range(count // 2):
+    # Runways without instrument approaches have no stripes, and their number stands close to the end.
+    plain = end["markings"] == "basic"
+    for n in range(0 if plain else count // 2):
         t = wide + n * 2 * wide
         p.pair(start + 20, start + 170, t, t + wide)
     digits, letter = end["name"].rstrip("LRC"), end["name"][len(end["name"].rstrip("LRC")) :]
     scale = min(1.0, (width - 15) / 60)
-    s = start + 210
+    s = start + (20 if plain else 210)
     if letter:
         p.text(letter, s, scale)
         s += 80
@@ -482,7 +484,10 @@ def smooth_ground(ground, paved, grid, runways):
         core = (np.abs(t) < r["width"] * 0.35) & (s > 0) & (s < r["length"])
         n = int(r["length"] // 5) + 1
         slot = np.clip((s[core] / 5).astype(int), 0, n - 1)
-        profile = np.bincount(slot, ground[core], n) / np.maximum(1, np.bincount(slot, minlength=n))
+        seen = np.bincount(slot, minlength=n)
+        profile = np.bincount(slot, ground[core], n) / np.maximum(1, seen)
+        # The last step can be too short to hold a cell. It continues its neighbor instead of falling to zero.
+        profile = np.interp(np.arange(n), np.flatnonzero(seen), profile[seen > 0])
         profile = ndimage.gaussian_filter1d(profile, 12, mode="nearest")
         r["profile"] = profile
         fall = 0.01 * (np.abs(t) - r["width"] / 4)

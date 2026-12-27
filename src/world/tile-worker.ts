@@ -1,5 +1,5 @@
 import { pictureLevels } from './bc1.ts';
-import { readTile, surfaceMap } from './tile-decode.ts';
+import { pictureType, readTile, surfaceMap } from './tile-decode.ts';
 
 export interface TileJob {
   id: number;
@@ -32,7 +32,7 @@ async function handle(job: TileJob): Promise<TileResult> {
   const buffer = await reply.arrayBuffer();
   const start = performance.now();
   const { heights, water, picture } = await readTile(buffer);
-  const bitmap = await createImageBitmap(new Blob([picture], { type: 'image/webp' }));
+  const bitmap = await createImageBitmap(new Blob([picture], { type: pictureType(picture) }));
   canvas ??= new OffscreenCanvas(PICTURE, PICTURE).getContext('2d', { willReadFrequently: true })!;
   canvas.drawImage(bitmap, 0, 0);
   bitmap.close();

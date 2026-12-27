@@ -101,6 +101,8 @@ export class Synth {
     for (const key of Object.keys(now) as (keyof Cues)[]) {
       const share = 1 - Math.exp(-time / (FOLLOW[key] ?? USUAL));
       now[key] += (goal[key] - now[key]) * share;
+      // It would come closer forever and never arrive; an alarm must end.
+      if (Math.abs(goal[key] - now[key]) < 1e-3) now[key] = goal[key];
     }
     if (this.jump && this.gate < 0.01) {
       this.jump = false;
@@ -113,6 +115,8 @@ export class Synth {
     this.lift += (1 + 3.4 * tone.lift * (1 - busy) ** 2 - this.lift) * (1 - Math.exp(-time / 0.7));
     this.used += (busy * now.inside - this.used) * (1 - Math.exp(-time / USED));
     const steady = 1 / (1 + 0.8 * tone.calm * this.used);
+    // Never brought up with the quiet moments: soft at idle, and still heard at full power.
+    const hornLoud = (0.13 * tone.warning) / this.lift;
     const loudAtEnd = this.volume * now.awake * this.lift;
     if (loudAtEnd < 1e-5 && this.loud < 1e-5) {
       this.loud = 0;
@@ -172,7 +176,7 @@ export class Synth {
         0.05 * engine.clatter * tone.machinery +
         0.45 * air.outside * tone.wind +
         0.1 * air.shaking * tone.buffet +
-        0.07 * air.reed * tone.warning +
+        0.05 * air.horn * tone.warning +
         0.3 * ground.roll +
         0.3 * squeal +
         0.35 * thump;
@@ -204,14 +208,14 @@ export class Synth {
       const boom = 0.7 * this.boom.run(drive) * tone.boom * steady;
       const middle = boom + 0.02 * engine.clatter * tone.machinery + 0.6 * thump + 0.3 * squeal;
       const wind = 0.3 * tone.wind * steady;
-      const reed = 0.2 * air.reed * tone.warning;
+      const horn = hornLoud * air.horn;
 
       const cabin = CABIN * inside;
       const l =
-        (wallLeft + middle + wind * air.left + reed) * cabin +
+        (wallLeft + middle + wind * air.left + horn) * cabin +
         there * (1 - 0.65 * Math.max(0, pan));
       const r =
-        (wallRight + middle + wind * air.right + 0.45 * reed) * cabin +
+        (wallRight + middle + wind * air.right + 0.45 * horn) * cabin +
         there * (1 + 0.65 * Math.min(0, pan));
       left[k] = Math.tanh((l - drift[0]!.run(l)) * loud);
       right[k] = Math.tanh((r - drift[1]!.run(r)) * loud);

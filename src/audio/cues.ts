@@ -87,8 +87,8 @@ export interface VoiceData {
   blades: number;
   /** What the cabin answers to: frequency in Hz, sharpness, strength. */
   cabin: [hz: number, sharp: number, gain: number][];
-  /** Pitch of the stall warning, Hz. */
-  warningHz: number;
+  /** Pitch of the stall warning when it starts and in the full stall, Hz. */
+  warningHz: [number, number];
 }
 
 /** Taste: every value is a factor, and 1 leaves the sound as it was built. */

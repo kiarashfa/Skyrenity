@@ -85,16 +85,41 @@ describe('the sound itself', () => {
     expect(fast - slow).toBeGreaterThan(6);
   });
 
-  it('warns on one steady note', () => {
-    const { warningHz } = CARDINAL_VOICE;
+  it('warns with a clean tone that rises a little', () => {
+    const [from, to] = CARDINAL_VOICE.warningHz;
     const at = (warning: number) =>
       play(() => ({ ...scene('glide'), rpm: 0, burning: 0, tipMach: 0, speed: 25, warning }));
-    const [first, full] = [at(0.05), at(1)];
-    // Loud from the beginning, and hardly higher at the end.
-    expect(loudness(full) - loudness(first)).toBeLessThan(4);
-    expect(tone(first, warningHz * 1.0015) - tone(first, warningHz * 1.1)).toBeGreaterThan(20);
-    expect(tone(full, warningHz * 1.03) - tone(full, warningHz * 1.1)).toBeGreaterThan(20);
+    const [first, full] = [at(0.01), at(1)];
+    expect(loudness(full) - loudness(first)).toBeLessThan(5);
+    for (const [x, hz] of [
+      [first, from + 0.01 * (to - from)],
+      [full, to],
+    ] as const) {
+      expect(tone(x, hz) - tone(x, hz * 1.1)).toBeGreaterThan(20);
+      // No overtones: neither an octave nor a twelfth above.
+      for (const k of [2, 3]) expect(tone(x, hz) - tone(x, k * hz)).toBeGreaterThan(25);
+    }
     expect(loudness(at(0))).toBeLessThan(loudness(first) - 10);
+  });
+
+  it('can be heard as a warning at idle and at full power', () => {
+    const { warningHz } = CARDINAL_VOICE;
+    for (const id of ['glide', 'climb']) {
+      const x = play(() => ({ ...scene(id), warning: 1 }));
+      const beside = Math.max(...[800, 840, 860, 920, 960].map((hz) => tone(x, hz)));
+      expect(tone(x, warningHz[1]) - beside, id).toBeGreaterThan(6);
+    }
+  });
+
+  it('stops warning when the danger is over', () => {
+    const calm = { ...scene('glide'), rpm: 0, burning: 0, tipMach: 0, thrust: 0, wash: 0 };
+    const never = loudness(play(() => calm));
+    // A chirp at lift-off, then normal flight.
+    const synth = new Synth(RATE, CARDINAL_VOICE);
+    play(() => ({ ...calm, warning: 0.1 }), 0.5, synth);
+    play(() => calm, 1, synth);
+    const after = loudness(play(() => calm, 1, synth, 2));
+    expect(Math.abs(after - never)).toBeLessThan(1);
   });
 
   it('lets a steady cabin noise fade, but not an alarm', () => {

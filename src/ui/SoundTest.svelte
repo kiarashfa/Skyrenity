@@ -44,7 +44,7 @@
         { id: 'windPitch', name: 'Wind color', ask: 'Left deep, right sharp' },
         { id: 'hiss', name: 'Hiss', ask: 'Air at doors and windows' },
         { id: 'buffet', name: 'Stall shaking', ask: 'Torn air on wing and tail' },
-        { id: 'warning', name: 'Stall horn', ask: 'Loudness of the reed' },
+        { id: 'warning', name: 'Stall horn', ask: 'Loudness of the alarm' },
         { id: 'warningPitch', name: 'Horn pitch', ask: 'Left lower, right higher' },
       ],
     },

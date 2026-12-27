@@ -32,7 +32,7 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 
 from build import in_turn
-from tilemath import HALF, bounds, tile_of
+from tilemath import HALF, bounds, tile_of, tile_size
 
 ZOOM = 14
 FIELDS, PLACES = 16, 64
@@ -149,6 +149,53 @@ def taken(pack, lists, x, y):
                 p = spot(p)
                 for s, c, kind in zip(first.tolist(), raw[:n].tolist(), raw[n : 2 * n].tolist()):
                     pen.line([tuple(q) for q in p[s : s + c].tolist()], fill=1, width=max(1, round(2 * ROAD[kind] / cell)))
+    for tags, mx, my in lists["airports"]:
+        west, south, east, north = bounds(ZOOM, x, y)
+        if mx.max() < west - 300 or mx.min() > east + 300 or my.max() < south - 300 or my.min() > north + 300:
+            continue
+        size = (east - west) / CELLS
+        meters = size * math.cos(math.atan(math.sinh((south + north) / 2 / HALF * math.pi)))
+        p = [tuple(q) for q in np.stack([(mx - west) / size, (north - my) / size], 1).tolist()]
+        kind = tags["aeroway"]
+        if kind == "apron":
+            pen.polygon(p, fill=1)
+        pen.line(p, fill=1, width=round({"runway": 170, "taxiway": 60, "taxilane": 34, "apron": 12}[kind] / meters))
+    return np.asarray(im)
+
+
+def fields(raw):
+    """Pavement and outlines of the airports in map meters."""
+    out, outlines = [], []
+    for file in sorted((raw / "airports").glob("*.json")):
+        for e in json.loads(file.read_text("utf-8"))["elements"]:
+            kind = e.get("tags", {}).get("aeroway")
+            if kind not in ("runway", "taxiway", "taxilane", "apron", "aerodrome") or "geometry" not in e:
+                continue
+            lat, lon = (np.array([q[k] for q in e["geometry"]]) for k in ("lat", "lon"))
+            shape = (e["tags"], lon / 180 * HALF, np.arcsinh(np.tan(np.radians(lat))) / math.pi * HALF)
+            (outlines if kind == "aerodrome" else out).append(shape)
+    return out, outlines
+
+
+def on_airport(outlines, x, y):
+    """Cells of a square inside the fence of an airport."""
+    west, _, east, north = bounds(ZOOM, x, y)
+    size = (east - west) / CELLS
+    im = Image.new("1", (CELLS, CELLS), 0)
+    for _, mx, my in outlines:
+        ImageDraw.Draw(im).polygon([tuple(q) for q in np.stack([(mx - west) / size, (north - my) / size], 1).tolist()], fill=1)
+    return np.asarray(im)
+
+
+def beside_runways(lists, x, y):
+    """Cells of a square within 200 m of a runway."""
+    west, south, east, north = bounds(ZOOM, x, y)
+    size = (east - west) / CELLS
+    wide = 400 / (size * math.cos(math.atan(math.sinh((south + north) / 2 / HALF * math.pi))))
+    im = Image.new("1", (CELLS, CELLS), 0)
+    for tags, mx, my in lists["airports"]:
+        if tags["aeroway"] == "runway":
+            ImageDraw.Draw(im).line([tuple(q) for q in np.stack([(mx - west) / size, (north - my) / size], 1).tolist()], fill=1, width=round(wide))
     return np.asarray(im)
 
 
@@ -192,6 +239,7 @@ def begin(pack, raw):
         index = json.loads((pack / name / "index.json").read_text("utf-8"))
         lists[name] = {(t[0], t[1]): f"{t[0]}_{t[1]}.{t[2]}.{name}" for t in index["tiles"]}
     lists["tiles"] = {tuple(t[:3]): t[3] for t in json.loads((pack / "index.json").read_text("utf-8"))["tiles"] if t[0] in (13, 14)}
+    lists["airports"], lists["outlines"] = fields(raw)
     state = pack, raw, lists, files_of(raw)
 
 
@@ -240,6 +288,8 @@ def find(key):
     cover, mean = cover[j + EDGE, i + EDGE], mean[j + EDGE, i + EDGE]
     town = towns(raw, x, y)[j, i]
     free = ~(taken(pack, lists, x, y) | wet(pack, lists["tiles"], x, y))[j, i]
+    # Low ones on an airport are signs, vehicles and tails of aircraft.
+    free &= ~(on_airport(lists["outlines"], x, y)[j, i] & ((high < 7) | beside_runways(lists, x, y)[j, i]))
 
     random = np.random.default_rng(x * 65536 + y)
     chance, patch = random.random(len(i)), ndimage.zoom(random.random((9, 9)), CELLS / 8, order=1)[j, i]
@@ -290,7 +340,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--pack", required=True)
     p.add_argument("--raw", required=True)
-    p.add_argument("--only", help="west,south,east,north in degrees, for trying")
+    p.add_argument("--only", help="west,south,east,north in degrees; all other squares stay as they are")
+    p.add_argument("--airports", action="store_true", help="only the squares around the airports")
     a = p.parse_args()
     start, pack, raw = time.time(), Path(a.pack), Path(a.raw)
     index = json.loads((pack / "index.json").read_text("utf-8"))
@@ -299,10 +350,18 @@ def main():
         w, s, e, n = map(float, a.only.split(","))
         (x0, y0), (x1, y1) = tile_of(w, n, ZOOM), tile_of(e, s, ZOOM)
         keys = [k for k in keys if x0 <= k[0] <= x1 and y0 <= k[1] <= y1]
+    if a.airports:
+        near = set()
+        for _, mx, my in fields(raw)[1]:
+            (x0, y0), (x1, y1) = (tuple(int(v) for v in ((u + HALF) / tile_size(ZOOM), (HALF - v_) / tile_size(ZOOM))) for u, v_ in ((mx.min(), my.max()), (mx.max(), my.min())))
+            near |= {(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+        keys = [k for k in keys if k in near]
     files_of(raw)
     out = pack / "trees"
     out.mkdir(exist_ok=True)
     entries, total, before = [], 0, 0
+    if a.only or a.airports:
+        entries = [t for t in json.loads((out / "index.json").read_text("utf-8"))["tiles"] if (t[0], t[1]) not in set(keys)]
     with ProcessPoolExecutor(8, initializer=begin, initargs=(pack, raw)) as pool:
         for n, (key, data, count, found) in enumerate(in_turn(pool, pack_square, sorted(keys), 64)):
             if data:
@@ -316,7 +375,7 @@ def main():
     for old in out.glob("*.trees"):
         if old.name not in kept:
             old.unlink()
-    (out / "index.json").write_text(json.dumps({"zoom": ZOOM, "tiles": entries}, separators=(",", ":")), "utf-8")
+    (out / "index.json").write_text(json.dumps({"zoom": ZOOM, "tiles": sorted(entries)}, separators=(",", ":")), "utf-8")
     (out / "SOURCES.md").write_text(SOURCES, "utf-8")
     index = json.loads((pack / "index.json").read_text("utf-8"))
     index["trees"] = "trees/index.json"

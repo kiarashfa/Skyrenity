@@ -7,6 +7,7 @@ import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
 import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
 import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
+import { readAirfield } from '../../src/world/airfields.ts';
 import { plantTrees, readTrees } from '../../src/world/trees.ts';
 import { readLand, readSea } from '../../src/world/land.ts';
 import { waveField } from '../../src/render/terrain/waves.ts';
@@ -294,6 +295,42 @@ describe('buildings', () => {
       expect(m.low).toBe(20);
     });
   }
+});
+
+describe('airfields', () => {
+  const header = {
+    corners: 3,
+    triangles: 1,
+    thick: 0,
+    aircraft: [[4, 10, 2.5, -20, 270, 17]],
+    lamps: [[1, 2, 3, 298, 3.17]],
+  };
+  const file = (places: number[]) => {
+    const raw = new Uint8Array(16 * 3 + 12);
+    new Float32Array(raw.buffer, 0, 9).set(places);
+    raw.set([200, 100, 50, 0], 36);
+    new Uint32Array(raw.buffer, 48, 3).set([0, 1, 2]);
+    const text = new TextEncoder().encode(JSON.stringify(header));
+    const body = deflateRawSync(raw);
+    const out = new Uint8Array(8 + text.length + body.length);
+    out.set([0x53, 0x4b, 0x4f, 0x31, text.length & 255, text.length >> 8]);
+    out.set(text, 8);
+    out.set(body, 8 + text.length);
+    return out.buffer;
+  };
+
+  it('are unpacked with their aircraft and lamps', async () => {
+    const places = [0, 1, 2, 3, 4, 5, 6, 7, 8.5];
+    const f = await readAirfield(file(places));
+    expect(f.header).toEqual(header);
+    expect([...f.places]).toEqual(places);
+    expect([...f.colors.subarray(0, 4)]).toEqual([200, 100, 50, 0]);
+    expect([...f.faces]).toEqual([0, 1, 2]);
+  });
+
+  it('refuse other files', async () => {
+    await expect(readAirfield(new ArrayBuffer(16))).rejects.toThrow('Not an airfield file');
+  });
 });
 
 describe('trees', () => {

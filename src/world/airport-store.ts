@@ -64,14 +64,23 @@ export class AirportStore {
   }
 }
 
+export interface OpenAirports {
+  store: AirportStore;
+  entries: AirportEntry[];
+  folder: string;
+  dispose: () => void;
+}
+
 /** Opens the airports of a pack. A pack without airports is fine too. */
 export async function openAirports(
   address: string,
   list: string | undefined,
-): Promise<{ store: AirportStore; dispose: () => void }> {
+): Promise<OpenAirports> {
   if (!list) {
     return {
       store: new AirportStore('', [], () => Promise.reject(new Error())),
+      entries: [],
+      folder: '',
       dispose: () => {},
     };
   }
@@ -93,5 +102,10 @@ export async function openAirports(
       worker.postMessage({ id: last, url: new URL(url, location.href).href });
     });
   const folder = address + list.slice(0, list.lastIndexOf('/') + 1);
-  return { store: new AirportStore(folder, entries, source), dispose: () => worker.terminate() };
+  return {
+    store: new AirportStore(folder, entries, source),
+    entries,
+    folder,
+    dispose: () => worker.terminate(),
+  };
 }

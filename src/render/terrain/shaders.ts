@@ -129,7 +129,8 @@ void main() {
   if (uAirport == 1) {
     paved = groundPaint(photo, field, fieldX, fieldY, dist, (b.y - 0.5) * near, (a.x - 0.5) * near);
   }
-  paved = max(paved, groundRoads(photo, vPos, dist, e.x) * (1.0 - paved));
+  // Service roads on an apron are only lines on the same concrete.
+  if (paved < 0.5) paved = max(paved, groundRoads(photo, vPos, dist, e.x));
   vec2 land = landLight(vLand);
   float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos);
   vec2 tilt = s.xy * 2.0 - 1.0;
@@ -142,7 +143,7 @@ void main() {
     photo *= mix(1.0 + (b.y - 0.5) * 0.35 * near, 1.0, paved);
     tilt += (a.yz - 0.5) * 0.2 * near * (1.0 - 0.75 * paved);
     scannedGround(photo, tilt, vUvLayer, vScan, scanX, scanY, dist, vHeight,
-      length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved);
+      length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved, fieldEdge);
   }
   // Under trees little light arrives.
   photo *= 1.0 - 0.6 * smoothstep(0.35, 0.9, kinds.g) * (1.0 - paved) * (1.0 - smoothstep(2600.0, 4400.0, dist));

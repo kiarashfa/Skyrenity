@@ -22,6 +22,7 @@ import city
 from tilemath import HALF
 
 ORANGE = (196, 88, 60)
+STEEL = (128, 132, 136)
 SILVER = (150, 156, 160)
 WHITE = (226, 226, 222)
 CONCRETE = (168, 162, 150)
@@ -383,6 +384,65 @@ CITY_END, ISLAND = (37.78890, -122.38780), (37.80730, -122.36820)
 ON_WATER = 0.0
 
 
+def airport_tower():
+    """The control tower of San Francisco airport, shaped like a torch."""
+    s, pale, glass = Shape(), (214, 217, 220), (44, 62, 72)
+    s.tube(0, 0, [(0, 6.4), (8, 5.6), (30, 4.7), (42, 5.0), (50, 6.4), (55.5, 8.3)], 20, pale)
+    # A band of glass runs up its side.
+    for z0, z1, r0, r1 in ((9, 30, 5.62, 4.78), (30, 42, 4.78, 5.08), (42, 50, 5.08, 6.48), (50, 55, 6.48, 8.2)):
+        a = np.radians([60, 84, 108])
+        for u, v in zip(a, a[1:]):
+            s.add([((r + 0.06) * math.cos(b), (r + 0.06) * math.sin(b), z) for r, z, b in ((r0, z0, u), (r0, z0, v), (r1, z1, v), (r1, z1, u))], [(0, 1, 2), (0, 2, 3)], glass)
+    s.tube(0, 0, [(55.5, 8.9), (56.6, 8.9)], 20, (176, 181, 185))
+    s.tube(0, 0, [(56.6, 7.5), (60.8, 8.6)], 20, glass)
+    for k in range(10):
+        a = 2 * math.pi * k / 10
+        s.beam((7.55 * math.cos(a), 7.55 * math.sin(a), 56.6), (8.68 * math.cos(a), 8.68 * math.sin(a), 60.8), 0.22, 0.22, pale)
+    s.tube(0, 0, [(60.8, 9.2), (61.9, 9.0), (63.2, 4.0)], 20, pale)
+    s.beam((0, 0, 63), (0, 0, 67.4), 0.25, 0.25, STEEL)
+    return s
+
+
+def airport_hall():
+    """Roof of the international hall: a wing over the whole building, with three lenses of glass."""
+    s, pale = Shape(), (198, 201, 202)
+    long, high = 126.0, 38.6
+    across = np.linspace(-43, 40, 22)
+    rise = lambda x: high + 6.2 * math.cos((x + 1.5) / 41.5 * math.pi / 2) ** 1.2 if abs(x + 1.5) < 41.5 else high
+    for a, b in zip(across, across[1:]):
+        p = [(a, -long, rise(a)), (b, -long, rise(b)), (b, long, rise(b)), (a, long, rise(a))]
+        s.add(p, [(0, 1, 2), (0, 2, 3)], pale)
+        q = [(x, y, z - 1.4) for x, y, z in p]
+        s.add(q, [(0, 2, 1), (0, 3, 2)], (150, 154, 157))
+        for y in (-long, long):
+            s.add([(a, y, rise(a)), (b, y, rise(b)), (b, y, rise(b) - 1.4), (a, y, rise(a) - 1.4)], [(0, 1, 2), (0, 2, 3)], pale)
+    for x in (across[0], across[-1]):
+        s.add([(x, -long, high), (x, long, high), (x, long, high - 1.4), (x, -long, high - 1.4)], [(0, 1, 2), (0, 2, 3)], pale)
+    for x in np.arange(-34, 38, 8.6):
+        s.beam((x, -long, rise(x) + 0.25), (x, long, rise(x) + 0.25), 0.7, 0.6, (168, 172, 174))
+    for x in (-13, 0, 13):
+        t = np.linspace(-1, 1, 15)
+        ring = [(x + 5.2 * (1 - v * v), 32 * v) for v in t] + [(x - 5.2 * (1 - v * v), 32 * v) for v in t[::-1][1:-1]]
+        p = [(u, v, rise(u) + 0.5 + 1.6 * (1 - (v / 32) ** 2)) for u, v in ring]
+        s.add([(x, 0, rise(x) + 2.6)] + p, [(0, 1 + k, 1 + (k + 1) % len(p)) for k in range(len(p))], (112, 150, 146))
+    # Slanted masts carry the eaves.
+    for y in np.linspace(-long + 8, long - 8, 11):
+        for x, foot in ((-42, -34), (39, 33)):
+            s.beam((foot, y, high - 13), (x, y, high - 1.4), 0.6, 0.6, (206, 208, 208))
+    return s
+
+
+def small_tower():
+    """The control tower of San Carlos."""
+    s, wall, glass = Shape(), (196, 190, 176), (40, 58, 66)
+    s.block(0, 0, 7.0, 7.0, 0, 8.0, wall)
+    s.block(0, 0, 8.6, 8.6, 8.0, 8.8, (120, 126, 128))
+    s.tube(0, 0, [(8.8, 4.0), (11.6, 4.7)], 8, glass, turn=math.pi / 8)
+    s.tube(0, 0, [(11.6, 5.2), (12.3, 5.2)], 8, (92, 108, 116), turn=math.pi / 8)
+    s.beam((1.5, 0, 12.3), (1.5, 0, 16.5), 0.12, 0.12, STEEL)
+    return s
+
+
 def all_landmarks():
     """Name, place, direction of "ahead" from the east in degrees, height of the foot (None: the ground), shape."""
     length, way = meters(SOUTH, NORTH)
@@ -400,6 +460,9 @@ def all_landmarks():
     yield "hoover-tower", (37.42762, -122.16699), 90 + 75.4, None, hoover()
     yield "hangar-one", (37.41295, -122.05397), 90 + 22.1, None, hangar()
     yield "alcatraz-light", (37.82617, -122.42217), 90, None, lighthouse()
+    yield "sfo-tower", (37.615899, -122.383805), 90, None, airport_tower()
+    yield "sfo-hall", (37.615508, -122.389429), -75, None, airport_hall()
+    yield "sql-tower", (37.510579, -122.249999), 90 - 48, None, small_tower()
 
 
 # Boxes of the open data that these take the place of: place, radius and least height in meters.
@@ -408,6 +471,7 @@ REPLACED = [
     ((37.80079, -122.37508), 45, 100), ((37.80562, -122.36990), 45, 100), ((37.81527, -122.35851), 45, 100), ((37.79517, -122.40279), 30, 55),
     ((37.78978, -122.39692), 45, 150), ((37.80238, -122.40583), 14, 0), ((37.75524, -122.45290), 25, 60), ((37.79544, -122.39360), 9, 40),
     ((37.80292, -122.44840), 28, 0), ((37.87206, -122.25783), 8, 0), ((37.42762, -122.16699), 9, 60), ((37.41295, -122.05397), 60, 50),
+    ((37.615899, -122.383805), 14, 40), ((37.510579, -122.249999), 9, 0),
 ]
 
 

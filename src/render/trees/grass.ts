@@ -65,11 +65,11 @@ void main() {
     vec2 uv = q * uAreaSize.xy;
     if (min(uv.x, uv.y) > 0.0 && max(uv.x, uv.y) < 1.0) field = 1.0;
   }
-  paved = max(paved, groundRoads(photo, vPos, 30.0, e.x));
+  if (paved < 0.5) paved = max(paved, groundRoads(photo, vPos, 30.0, e.x));
   photo *= mix(1.0 + (b.y - 0.5) * 0.35, 1.0, paved);
   vec2 tilt = s.xy * 2.0 - 1.0;
   float steep = length(tilt);
-  scannedGround(photo, tilt, vUvLayer, vScan, dFdx(vScan), dFdy(vScan), 40.0, vHeight, steep, vec3(e.xy, b.z), paved);
+  scannedGround(photo, tilt, vUvLayer, vScan, dFdx(vScan), dFdy(vScan), 40.0, vHeight, steep, vec3(e.xy, b.z), paved, fieldEdge);
   float amount = 1.0 - max(k.b * 1.3, max(k.a * 0.9, k.g * 0.75));
   amount *= 1.0 - smoothstep(0.55, 0.75, steep);
   amount *= 1.0 - smoothstep(0.0, 0.3, paved);

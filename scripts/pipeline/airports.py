@@ -12,7 +12,7 @@ Airport file: "SKA1", length of the header, header (JSON), then three pictures p
   marks: 2 bytes a cell: distance to the edge of the paint (inside positive), and the share of the cell
          that is painted. One band for each runway; paint before and behind the runway is yellow.
   tone:  4 bytes a cell: color of runways and taxiways from aerial pictures, without paint and vehicles,
-         and how much it replaces the picture. Aprons keep theirs, with all that stands on them.
+         and how much it replaces the picture. Aprons get their usual color, without all that stood there.
 Distances instead of colors keep every edge sharp, however close one stands.
 """
 
@@ -274,6 +274,8 @@ def shapes(data, frame):
                 except (ValueError, IndexError):
                     wide = None
                 lines.append((pts, wide, kind))
+            elif kind == "parking_position":
+                lines.append((pts, 0.0, kind))
             elif closed and (kind == "apron" or (kind in ("taxiway", "taxilane", "runway") and tags.get("area") == "yes")):
                 areas.append((pts, True))
         elif e["type"] == "relation" and kind == "apron":
@@ -324,6 +326,9 @@ def pave(grid, lines, areas, runways, reach):
     """Distance to the edge of all pavement together, inside positive."""
     out = np.full((grid.h, grid.w), -reach, np.float32)
     for pts, wide, kind in lines:
+        # Stands are only a line on an apron.
+        if kind == "parking_position":
+            continue
         half = (wide or WIDTHS[kind]) / 2
         for a, b in segments(pts):
             if win := grid.window(a, b, half + reach):
@@ -351,6 +356,36 @@ def pave(grid, lines, areas, runways, reach):
         inside = np.minimum(np.minimum(s + over[0], r["length"] + over[1] - s), r["width"] / 2 - np.abs(t))
         out = np.maximum(out, np.clip(inside, -reach, None))
     return np.clip(out, -reach, reach)
+
+
+def more_apron(grid, frame, paved, text, picture, reach):
+    """
+    Distance to the edge of pavement that no map outlines: gray ground around the aprons, up to the walls
+    of buildings and the fence.
+    """
+    x, y = grid.all()
+    seen = picture(*frame.back(x.ravel(), y.ravel())).reshape(grid.h, grid.w, 3)
+    tint = ndimage.median_filter(np.ptp(seen, axis=-1), 5)
+    inside, walls = Image.new("1", (grid.w, grid.h)), Image.new("1", (grid.w, grid.h))
+    for e in json.loads(text)["elements"]:
+        tags = e.get("tags", {})
+        if e["type"] != "way" or len(e.get("geometry", [])) < 4:
+            continue
+        kind = tags.get("aeroway")
+        if kind in ("aerodrome", "hangar") or "building" in tags:
+            p = (frame.to([q["lat"] for q in e["geometry"]], [q["lon"] for q in e["geometry"]]) - grid.low) / grid.cell - 0.5
+            ImageDraw.Draw(inside if kind == "aerodrome" else walls).polygon([tuple(q) for q in p.tolist()], fill=1)
+    # Water is even and a little green; grass has more color than concrete ever has.
+    gray = (tint < 21) & (seen.sum(-1) > 30) & np.asarray(inside) & ~np.asarray(walls)
+    gray = ndimage.binary_opening(gray, iterations=2) | (paved > 0)
+    grown = ndimage.binary_dilation(paved > 0, iterations=max(1, round(75 / grid.cell)), mask=gray)
+    grown = ndimage.binary_closing(np.pad(grown, 4), iterations=3)[4:-4, 4:-4] & ~np.asarray(walls)
+    # Holes smaller than 400 m2 are shadows and vehicles.
+    label, n = ndimage.label(~grown)
+    size = np.bincount(label.ravel(), minlength=n + 1) * grid.cell**2
+    grown |= (size[label] < 400) & (label > 0) & ~np.asarray(walls)
+    away = (ndimage.distance_transform_edt(grown) - ndimage.distance_transform_edt(~grown)) * grid.cell
+    return np.clip(away, -reach, reach).astype(np.float32)
 
 
 def along(r, x, y):
@@ -449,6 +484,27 @@ def pavement_tone(a, picture):
     tone[counted] = np.nanmedian(blocks[counted], axis=1)
     near = ndimage.distance_transform_edt(~counted, return_indices=True, return_distances=False)
     tone = tone[tuple(near)]
+    # Aprons are full of aircraft, shadows and paint: only colors near the usual one of the apron count.
+    apron = (ndimage.map_coordinates(a["paved"], p, order=1, mode="nearest") > 0.8) & ~on
+    seen = np.zeros(x.shape + (3,), np.float32)
+    seen[apron] = picture(*a["frame"].back(x[apron], y[apron]))
+    light = seen @ np.array([0.3, 0.5, 0.2], np.float32)
+    apron &= light > 20
+    if apron.any():
+        usual = float(np.median(light[apron]))
+        apron &= np.abs(light - usual) < 0.16 * usual
+        # Few colors: roofs and grass are none.
+        apron &= np.ptp(seen, axis=-1) < 34
+        share = lambda v: v.reshape(h, n, w, n).sum((1, 3)).astype(np.float32)
+        wide = max(1.0, 14 / cell)
+        weight = ndimage.gaussian_filter(share(apron), wide) + 1e-3
+        smooth = np.stack([ndimage.gaussian_filter(share(np.where(apron, seen[..., k], 0)), wide) for k in range(3)], -1) / weight[..., None]
+        all_ = np.array([np.median(seen[apron][:, k]) for k in range(3)])
+        sure = np.clip(weight / (0.10 * n * n), 0, 1)[..., None]
+        smooth = smooth * sure + all_ * (1 - sure)
+        cx, cy = np.meshgrid((np.arange(w) + 0.5) * cell / grid.cell - 0.5, (np.arange(h) + 0.5) * cell / grid.cell - 0.5)
+        roll = np.clip(1 + ndimage.map_coordinates(a["rolled"], [cy, cx], order=1, mode="nearest") / cell, 0, 1)[..., None]
+        tone = tone * roll + smooth * (1 - roll)
     # Small leftovers of paint and shadows go as well.
     tone = np.stack([ndimage.median_filter(tone[..., k], 5) for k in range(3)], -1)
     mx, my = np.meshgrid(grid.low[0] + (np.arange(w) + 0.5) * cell, grid.low[1] + (np.arange(h) + 0.5) * cell)
@@ -461,8 +517,8 @@ def pavement_tone(a, picture):
         tone[on] = np.stack([ndimage.map_coordinates(own[..., k], q, order=1, mode="nearest") for k in range(3)], -1)
     # Cells in the middle of each block of the fine grid say how much the color counts.
     cx, cy = np.meshgrid((np.arange(w) + 0.5) * cell / grid.cell - 0.5, (np.arange(h) + 0.5) * cell / grid.cell - 0.5)
-    rolled = ndimage.map_coordinates(a["rolled"], [cy, cx], order=1, mode="nearest")
-    k = np.clip(1 + rolled / cell, 0, 1)
+    paved = ndimage.map_coordinates(a["paved"], [cy, cx], order=1, mode="nearest")
+    k = np.clip(1 + paved / cell, 0, 1)
     return cell, np.clip(np.round(np.concatenate([tone, k[..., None] * 255], -1)), 0, 255).astype(np.uint8)
 
 
@@ -489,6 +545,9 @@ def smooth_ground(ground, paved, grid, runways):
         # The last step can be too short to hold a cell. It continues its neighbor instead of falling to zero.
         profile = np.interp(np.arange(n), np.flatnonzero(seen), profile[seen > 0])
         profile = ndimage.gaussian_filter1d(profile, 12, mode="nearest")
+        # Surveyed heights of both ends: the laser may have seen an older surface, or only its slab.
+        miss = [np.clip(e["elevationFt"] * FT - h, -1.5, 1.5) for e, h in zip(r["data"]["ends"], (profile[0], profile[-1]))]
+        profile = profile + np.interp(np.arange(n), (0, n - 1), miss)
         r["profile"] = profile
         fall = 0.01 * (np.abs(t) - r["width"] / 4)
         own = np.interp(s, (np.arange(n) + 0.5) * 5, profile) - fall
@@ -532,6 +591,8 @@ def prepare(airport, raw, sample):
         if wide is None and small:
             lines[n] = (line, 10.0 if kind == "taxiway" else 7.0, kind)
     paved = pave(grid, lines, areas, runways, 8 * cell)
+    text = (raw / "airports" / f"{airport['ident']}.json").read_text("utf-8")
+    paved = np.maximum(paved, more_apron(grid, frame, paved, text, Pictures(raw), 8 * cell))
     x, y = grid.all()
     glat, glon = frame.back(x, y)
     ground = sample(glat, glon)
@@ -628,7 +689,8 @@ def write(a, out):
 SOURCES = """# Airports
 
 - **Runways** (position, size, thresholds, kind of markings): FAA airport data effective 24 December 2026, U.S. public domain. The paint is drawn from the FAA standards for airport markings.
-- **Taxiways and aprons:** (c) OpenStreetMap contributors, https://www.openstreetmap.org/copyright. Turned into distance maps.
+- **Parked small aircraft:** places worked out from USDA aerial pictures, U.S. public domain. Approach and glide path lights: FAA airport data.
+- **Taxiways, aprons, stands and jet bridges:** (c) OpenStreetMap contributors, https://www.openstreetmap.org/copyright. Turned into distance maps.
 
 The files in this folder are a database derived from OpenStreetMap and are offered under the Open Database License 1.0: https://opendatacommons.org/licenses/odbl/1-0/
 """

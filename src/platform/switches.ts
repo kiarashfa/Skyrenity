@@ -12,7 +12,6 @@ export interface Switches {
   clouds: number | null;
   steps: number | null;
   tiles: 'bc1' | 'rgba';
-  load: boolean;
   stats: boolean;
   /** Length of a measured flight. */
   seconds: number;
@@ -52,7 +51,6 @@ export function readSwitches(search: string): Switches {
     clouds: q.get('clouds') === 'off' ? 0 : num('clouds'),
     steps: num('steps'),
     tiles: one('tiles', ['bc1', 'rgba']) ?? 'bc1',
-    load: q.get('load') === 'on',
     stats: q.get('stats') === '1',
     seconds: num('seconds') ?? 20,
     at: numbers(q.get('at')),

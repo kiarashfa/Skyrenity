@@ -214,7 +214,9 @@ float paintAt(float v) {
  * Returns how much of the pixel is pavement. color is changed to the pavement and its paint.
  * wear is a slow and grain a fine noise around 0. px and py are the steps to the next pixels in the
  * space of the airport: with them, places without an airport can skip all of this.
+ * fieldEdge tells afterwards how close the pavement is: 1 beside it.
  */
+float fieldEdge = 0.0;
 float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float wear, float grain) {
   vec2 uv = p * uAreaSize.xy;
   if (dist > 6500.0 || min(uv.x, uv.y) < 0.0 || max(uv.x, uv.y) > 1.0) return 0.0;
@@ -227,6 +229,7 @@ float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float 
   float detail = log2(max(slim / uAreaSize.z, 1.0));
   vec4 area = textureLod(uArea, uv, detail);
   float edge = edgeAt(area.r);
+  fieldEdge = smoothstep(-7.5 * uAreaSize.z, -4.0 * uAreaSize.z, edge);
   if (edge < -1.5 - foot && area.a < 0.004) return 0.0;
 
   // Across an edge the distance changes: two neighbors show how much of it one pixel sees.
@@ -242,6 +245,16 @@ float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float 
   vec3 surface = mix(color, own, tone.a);
   float close = 1.0 - smoothstep(30.0, 400.0, dist);
   surface *= 1.0 + (grain * 0.16 + wear * 0.22) * close;
+  // Concrete is cast in slabs: thin joints, and each slab a little different.
+  float slabs = smoothstep(0.17, 0.24, dot(own, vec3(0.2126, 0.7152, 0.0722))) * tone.a * (1.0 - smoothstep(120.0, 700.0, dist));
+  if (slabs > 0.0) {
+    vec2 q = p / 6.1;
+    vec2 away = (0.5 - abs(fract(q) - 0.5)) * 6.1;
+    vec2 cell = floor(q);
+    float joint = within(0.035 - min(away.x, away.y), foot) * min(1.0, 0.09 / foot);
+    float other = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    surface *= 1.0 - slabs * (0.42 * joint - 0.09 * other);
+  }
   // Paint wears off, most where the ground is rough.
   float worn = clamp(0.92 - 0.35 * wear - 0.25 * grain * close, 0.0, 1.0);
 

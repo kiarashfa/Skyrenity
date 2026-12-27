@@ -54,6 +54,7 @@ KINDS = {
     **dict.fromkeys(("office", "hospital", "government"), OFFICE),
     **dict.fromkeys(("retail", "commercial", "supermarket", "kiosk", "shop"), SHOP),
     **dict.fromkeys(("industrial", "warehouse", "hangar", "garage", "garages", "shed", "carport", "roof", "parking", "barn", "greenhouse"), SHED),
+    **dict.fromkeys(("terminal", "transportation", "train_station"), TOWER),
     **dict.fromkeys(("school", "church", "university", "college", "public", "civic", "library", "museum", "cathedral", "chapel"), CIVIC),
 }
 
@@ -242,15 +243,42 @@ SOURCES = """# Buildings
 The files in this folder are a database derived from OpenStreetMap and are offered under the Open Database License 1.0: https://opendatacommons.org/licenses/odbl/1-0/
 """
 
-ground, PLACES = None, []
+ground, PLACES, HALLS = None, [], []
 
 
 def begin(pack, raw):
-    global ground, PLACES
+    global ground, PLACES, HALLS
     from landmarks import REPLACED
 
     PLACES = [(lon / 180 * HALF, math.asinh(math.tan(math.radians(lat))) / math.pi * HALF, reach, least) for (lat, lon), reach, least in REPLACED]
+    HALLS = halls(raw)
     ground = Ground(pack, raw, json.loads((pack / "index.json").read_text("utf-8")))
+
+
+def halls(raw):
+    """Outlines of airport terminals in map meters."""
+    out = []
+    for file in sorted((raw / "airports").glob("*.json")):
+        for e in json.loads(file.read_text("utf-8"))["elements"]:
+            if e.get("tags", {}).get("aeroway") != "terminal":
+                continue
+            rings = [e["geometry"]] if "geometry" in e else [m["geometry"] for m in e.get("members", []) if m.get("role") == "outer" and "geometry" in m]
+            for g in rings:
+                lat, lon = np.array([q["lat"] for q in g]), np.array([q["lon"] for q in g])
+                out.append(np.stack([lon / 180 * HALF, np.arcsinh(np.tan(np.radians(lat))) / math.pi * HALF], 1))
+    return out
+
+
+def in_hall(q):
+    """Whether a place in map meters lies in a terminal."""
+    for p in HALLS:
+        if len(p) > 3 and (p.min(0) < q).all() and (p.max(0) > q).all():
+            a, b = p, np.roll(p, -1, 0)
+            side = (a[:, 1] > q[1]) != (b[:, 1] > q[1])
+            x = a[side, 0] + (q[1] - a[side, 1]) / (b[side, 1] - a[side, 1]) * (b[side, 0] - a[side, 0])
+            if (x > q[0]).sum() % 2:
+                return True
+    return False
 
 
 def replaced(at, height, scale):
@@ -333,7 +361,7 @@ def read_part(job):
     done = []
     for n, b in enumerate(out):
         p, tall, area = b[0], float(height[n]), size[n]
-        style = KINDS.get(b[4])
+        style = TOWER if HALLS and in_hall(middle[n] / scale + (west, south)) else KINDS.get(b[4])
         if style is None:
             style = {"residential": None, "commercial": SHOP, "education": CIVIC, "civic": CIVIC, "religious": CIVIC, "industrial": SHED, "agricultural": SHED, "outbuilding": SHED, "medical": OFFICE}.get(b[5])
         if style is None or (style == HOUSE and beside[n] >= ROW_NEIGHBORS):

@@ -70,6 +70,20 @@ interface Landmark extends Square {
   thick: number;
 }
 
+/** Painted shapes without pictures: a color for each corner. */
+export function markMaterial(
+  shared: Shared,
+  ground: Record<string, THREE.IUniform>,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: VERTEX,
+    fragmentShader: FRAGMENT,
+    uniforms: { ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground },
+    side: THREE.DoubleSide,
+  });
+}
+
 /** Bridges and buildings that everybody knows, made by scripts/pipeline/landmarks.py. */
 export class Landmarks {
   readonly group = new THREE.Group();
@@ -83,13 +97,7 @@ export class Landmarks {
     ground: Record<string, THREE.IUniform>,
     file: { index: LandmarkIndex; data: ArrayBuffer } | null,
   ) {
-    this.material = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3,
-      vertexShader: VERTEX,
-      fragmentShader: FRAGMENT,
-      uniforms: { ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground },
-      side: THREE.DoubleSide,
-    });
+    this.material = markMaterial(shared, ground);
     if (!file) return;
     for (const m of file.index.list) {
       const g = new THREE.BufferGeometry();

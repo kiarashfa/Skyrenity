@@ -133,10 +133,11 @@ Scan scan(int k, vec2 at, vec2 atX, vec2 atY) {
 
 /**
  * Puts scanned ground over the color of the aerial picture. height is above the sea, steep the slope
- * of the land, noise three slow values around one half. Changes color and tilt.
+ * of the land, noise three slow values around one half, beside whether painted pavement is near.
+ * Changes color and tilt.
  */
 void scannedGround(inout vec3 color, inout vec2 tilt, vec3 uvLayer, vec2 at, vec2 atX, vec2 atY,
-  float dist, float height, float steep, vec3 noise, float paved) {
+  float dist, float height, float steep, vec3 noise, float paved, float beside) {
   float fade = (1.0 - smoothstep(500.0, 1500.0, dist)) * (1.0 - paved);
   if (fade <= 0.0) return;
   // The map is coarse: borders wander by a cell, so that they do not look like one.
@@ -149,7 +150,8 @@ void scannedGround(inout vec3 color, inout vec2 tilt, vec3 uvLayer, vec2 at, vec
   float shore = 1.0 - smoothstep(4.0, 14.0, height);
   float cliff = smoothstep(0.62, 0.82, steep);
   float w[${COUNT}];
-  float man = k.b * mix(0.75, 1.0, gray);
+  // Beside runways the coarse map mixes pavement into the grass.
+  float man = k.b * mix(0.75, 1.0, gray) * (1.0 - 0.9 * beside);
   w[1] = k.r * (1.0 - k.g);
   w[2] = k.g;
   w[5] = cliff * 2.0;

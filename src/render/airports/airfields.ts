@@ -1,0 +1,223 @@
+import * as THREE from 'three';
+import { DEG, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
+import { type Airfield, PARKED, readAirfield } from '../../world/airfields.ts';
+import type { AirportEntry } from '../../world/airports.ts';
+import { markMaterial } from '../city/landmarks.ts';
+import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { layOut, passing, type Square } from '../squares.ts';
+import { LAMP_FRAGMENT, LAMP_VERTEX, PARKED_FRAGMENT, PARKED_VERTEX } from './shaders.ts';
+
+/** Airports are loaded this close to the aircraft and let go beyond the second distance, m. */
+const LOAD = 12_000;
+const LEAVE = 16_000;
+/** Way at which thin parts are left out, and all that stands there except aircraft, m. */
+const THIN = 1600;
+const FAR = 9000;
+/** How far the kinds of aircraft are seen, m. */
+const SEEN = [3200, 3200, 3800, 4500, 8500, 9500];
+const AGAIN = 10_000;
+
+/** Aircraft that stand on the airports, see scripts/pipeline/parked.py. */
+export interface ParkedShapes {
+  index: { corners: number; kinds: { name: string; from: number; triangles: number }[] };
+  mesh: ArrayBuffer;
+}
+
+export async function loadParked(folder: string): Promise<ParkedShapes> {
+  const [index, mesh] = await Promise.all(
+    ['index.json', 'parked.mesh'].map(async (name) => {
+      const reply = await fetch(folder + name);
+      if (!reply.ok) throw new Error('The aircraft on the ground could not be loaded.');
+      return reply;
+    }),
+  );
+  return {
+    index: (await index!.json()) as ParkedShapes['index'],
+    mesh: await mesh!.arrayBuffer(),
+  };
+}
+
+interface Place extends Square {
+  url: string;
+  state: 'idle' | 'asked' | 'here';
+  group: THREE.Group;
+  things: THREE.Mesh | null;
+  header: Airfield['header'] | null;
+  /** Largest way of its things from the origin, m. */
+  reach: number;
+}
+
+/** Everything that stands on the airports around the aircraft. */
+export class Airfields {
+  readonly group = new THREE.Group();
+  readonly stats = { aircraft: 0, waiting: 0 };
+  onDraw: () => void = () => {};
+  private readonly places: Place[] = [];
+  private readonly solid: THREE.ShaderMaterial;
+  private readonly parked: THREE.ShaderMaterial[];
+  private readonly lamps: THREE.ShaderMaterial;
+  private readonly corners: Record<'position' | 'normal' | 'aColor', THREE.BufferAttribute>;
+  private readonly faces: THREE.BufferAttribute;
+  private readonly kinds: ParkedShapes['index']['kinds'];
+  private frame: LocalFrame | null = null;
+  private count = 0;
+
+  constructor(
+    shared: Shared,
+    ground: Record<string, THREE.IUniform>,
+    entries: AirportEntry[],
+    folder: string,
+    shapes: ParkedShapes,
+  ) {
+    this.solid = markMaterial(shared, ground);
+    const uniforms = { ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground };
+    this.parked = PARKED.map(
+      (_, k) =>
+        new THREE.ShaderMaterial({
+          glslVersion: THREE.GLSL3,
+          vertexShader: PARKED_VERTEX,
+          fragmentShader: PARKED_FRAGMENT,
+          uniforms: { ...uniforms, uFar: { value: SEEN[k]! }, uSmall: { value: k < 3 ? 1 : 0 } },
+          side: THREE.DoubleSide,
+        }),
+    );
+    this.lamps = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: LAMP_VERTEX,
+      fragmentShader: LAMP_FRAGMENT,
+      uniforms: { uPixels: { value: 1000 } },
+    });
+    const n = shapes.index.corners;
+    this.kinds = shapes.index.kinds;
+    this.faces = new THREE.BufferAttribute(new Uint32Array(shapes.mesh, 16 * n), 1);
+    const whole = new THREE.BufferGeometry();
+    const places = new THREE.BufferAttribute(new Float32Array(shapes.mesh, 0, 3 * n), 3);
+    whole.setAttribute('position', places);
+    whole.setIndex(this.faces);
+    whole.computeVertexNormals();
+    this.corners = {
+      position: places,
+      normal: whole.getAttribute('normal') as THREE.BufferAttribute,
+      aColor: new THREE.BufferAttribute(new Uint8Array(shapes.mesh, 12 * n, 4 * n), 4),
+    };
+    for (const e of entries) {
+      if (!e.things) continue;
+      this.places.push({
+        middle: { lat: e.lat * DEG, lon: e.lon * DEG, height: 0 },
+        side: 0,
+        place: new THREE.Vector3(),
+        turn: new THREE.Quaternion(),
+        url: folder + e.things,
+        state: 'idle',
+        group: new THREE.Group(),
+        things: null,
+        header: null,
+        reach: 3000,
+      });
+    }
+  }
+
+  /** Everything the first picture needs has arrived. */
+  get settled(): boolean {
+    return !this.places.length || (this.count > 0 && this.stats.waiting === 0);
+  }
+
+  /** `at` is the camera in the local frame, `pixels` the height of the picture for one radian. */
+  update(frame: LocalFrame, at: Vec3, pixels: number): void {
+    if (frame !== this.frame) {
+      this.frame = frame;
+      for (const p of this.places) layOut(p, frame);
+    }
+    this.count++;
+    this.lamps.uniforms['uPixels']!.value = pixels;
+    this.stats.waiting = this.stats.aircraft = 0;
+    for (const p of this.places) {
+      const { group } = p;
+      group.position.set(p.place.x - at.x, p.place.y - at.y, p.place.z - at.z);
+      const way = group.position.length();
+      if (p.state === 'idle' && way < LOAD) void this.bring(p);
+      if (p.state === 'asked') this.stats.waiting++;
+      if (p.state !== 'here') continue;
+      if (way > LEAVE) {
+        this.drop(p);
+        continue;
+      }
+      group.quaternion.copy(p.turn);
+      const near = way - p.reach;
+      group.visible = near < SEEN[5]!;
+      const { header, things } = p;
+      things!.visible = near < FAR;
+      things!.geometry.setDrawRange(0, 3 * (near < THIN ? header!.triangles : header!.thick));
+      this.stats.aircraft += header!.aircraft.length;
+    }
+  }
+
+  private async bring(p: Place): Promise<void> {
+    p.state = 'asked';
+    try {
+      const reply = await fetch(p.url);
+      if (!reply.ok) throw new Error(`${reply.status} for ${p.url}`);
+      this.build(p, await readAirfield(await reply.arrayBuffer()));
+      p.state = 'here';
+    } catch {
+      setTimeout(() => (p.state = 'idle'), AGAIN);
+    }
+  }
+
+  private build(p: Place, { header, places, colors, faces }: Airfield): void {
+    const g = new THREE.BufferGeometry();
+    const box = new THREE.Box3().setFromArray(places);
+    p.reach = Math.hypot(Math.max(-box.min.x, box.max.x), Math.max(-box.min.z, box.max.z));
+    g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    g.setAttribute('position', passing(places, 3));
+    g.setAttribute('aColor', passing(colors, 4));
+    g.setIndex(new THREE.BufferAttribute(faces, 1));
+    const add = (o: THREE.Mesh | THREE.Points) => {
+      o.renderOrder = 11;
+      o.onBeforeRender = () => this.onDraw();
+      p.group.add(o);
+    };
+    p.things = new THREE.Mesh(g, this.solid);
+    p.header = header;
+    add(p.things);
+    PARKED.forEach((_, k) => {
+      const those = header.aircraft.filter((a) => a[0] === k);
+      const kind = this.kinds[k]!;
+      if (!those.length) return;
+      const i = new THREE.InstancedBufferGeometry();
+      for (const [name, a] of Object.entries(this.corners)) i.setAttribute(name, a);
+      i.setIndex(this.faces);
+      i.setDrawRange(3 * kind.from, 3 * kind.triangles);
+      const spots = Float32Array.from(those.flatMap((a) => a.slice(1, 5)));
+      i.setAttribute('aSpot', new THREE.InstancedBufferAttribute(spots, 4));
+      const paint = Float32Array.from(those, (a) => a[5]);
+      i.setAttribute('aPaint', new THREE.InstancedBufferAttribute(paint, 1));
+      i.instanceCount = those.length;
+      const around = new THREE.Box3();
+      for (const a of those) around.expandByPoint(new THREE.Vector3(a[1], a[2], a[3]));
+      i.boundingSphere = around.expandByScalar(40).getBoundingSphere(new THREE.Sphere());
+      add(new THREE.Mesh(i, this.parked[k]!));
+    });
+    if (header.lamps.length) {
+      const l = new THREE.BufferGeometry();
+      const spots = header.lamps.flatMap((a) => a.slice(0, 3));
+      const aims = header.lamps.flatMap((a) => a.slice(3, 5));
+      l.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3));
+      l.setAttribute('aAim', new THREE.Float32BufferAttribute(aims, 2));
+      add(new THREE.Points(l, this.lamps));
+    }
+    this.group.add(p.group);
+  }
+
+  private drop(p: Place): void {
+    this.group.remove(p.group);
+    for (const o of p.group.children) (o as THREE.Mesh).geometry.dispose();
+    p.group.clear();
+    Object.assign(p, { state: 'idle', things: null, header: null });
+  }
+
+  dispose(): void {
+    for (const p of this.places) if (p.state === 'here') this.drop(p);
+    for (const m of [this.solid, this.lamps, ...this.parked]) m.dispose();
+  }
+}

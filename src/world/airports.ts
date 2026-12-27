@@ -7,6 +7,8 @@ export interface AirportEntry {
   lon: number;
   file: string;
   bytes: number;
+  /** What stands on it, see scripts/pipeline/airfield.py. */
+  things?: string;
 }
 
 export interface Runway {

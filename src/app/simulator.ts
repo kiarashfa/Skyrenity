@@ -25,6 +25,7 @@ import { Instruments } from '../sim/systems/instruments.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import type { CityIndex } from '../world/city.ts';
+import { loadParked } from '../render/airports/airfields.ts';
 import { loadTreeShapes } from '../render/trees/trees.ts';
 import type { TreeIndex } from '../world/trees.ts';
 import { loadLandmarks } from '../render/city/landmarks.ts';
@@ -224,7 +225,7 @@ export class Simulator {
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
     const models = `${packAddress('assets-core')}${AIRCRAFT.id}/`;
-    const [fields, exterior, cabin, scans, land, city, roads, marks, trees, leaves] =
+    const [fields, exterior, cabin, scans, land, city, roads, marks, trees, leaves, parked] =
       await Promise.all([
         openAirports(address, index.airports).then(async (f) => {
           await f.store.around(this.now.at);
@@ -239,6 +240,7 @@ export class Simulator {
         loadLandmarks(address, index.landmarks),
         loadList<TreeIndex>(address, index.trees),
         loadTreeShapes(`${packAddress('assets-core')}trees/`, canPackGround(probe)),
+        loadParked(`${packAddress('assets-core')}parked/`),
       ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
@@ -255,12 +257,11 @@ export class Simulator {
       { index, address },
       this.airports.near,
       craft,
-      { scans, land, city, roads, marks, trees, leaves },
+      { scans, land, city, roads, marks, trees, leaves, fields, parked },
       {
         order: s.order,
         aa: s.aa ?? 'msaa2',
         packed: s.tiles === 'bc1',
-        load: s.load || s.bench !== null,
         clouds: s.clouds,
         steps: s.steps,
         pixels: s.pixels,

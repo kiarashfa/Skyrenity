@@ -14,7 +14,8 @@ import type { TreeIndex } from '../world/trees.ts';
 import { Landmarks } from './city/landmarks.ts';
 import { Roads } from './roads/roads.ts';
 import type { GroundScans } from './terrain/ground.ts';
-import type { Airport } from '../world/airports.ts';
+import type { Airport, AirportEntry } from '../world/airports.ts';
+import { Airfields, type ParkedShapes } from './airports/airfields.ts';
 import { type LandmarkIndex, type PackIndex, TileTree } from '../world/tiles.ts';
 import { Exterior } from './aircraft/exterior.ts';
 import type { ExteriorModel } from './aircraft/load.ts';
@@ -27,7 +28,6 @@ import type { CockpitModel } from './cockpit/load.ts';
 import { FinalPicture } from './final.ts';
 import { DEPTH_SPLIT } from './glsl.ts';
 import type { AntiAlias, QualitySettings } from './quality.ts';
-import { SceneryLoad } from './scenery/load.ts';
 import { createNoise, createShared, updateDepth } from './shared.ts';
 import { Sky } from './sky.ts';
 import { AircraftShadow } from './terrain/aircraft-shadow.ts';
@@ -38,7 +38,6 @@ export interface ViewOptions {
   order: 'cockpit' | 'world';
   aa: AntiAlias;
   packed: boolean;
-  load: boolean;
   clouds: number | null;
   steps: number | null;
   pixels: number | null;
@@ -86,6 +85,7 @@ export class WorldView {
   readonly marks: Landmarks;
   readonly trees: Trees;
   readonly grass: Grass;
+  readonly airfields: Airfields;
   readonly stats: FrameStats = {
     draws: 0,
     triangles: 0,
@@ -103,7 +103,6 @@ export class WorldView {
   private readonly volume: CloudVolume;
   private readonly clouds: Clouds;
   readonly cockpit: Cockpit;
-  private readonly load: SceneryLoad | null;
   readonly aircraft: Exterior;
   private readonly final: FinalPicture;
   private target: THREE.WebGLRenderTarget | null = null;
@@ -136,6 +135,8 @@ export class WorldView {
       marks: { index: LandmarkIndex; data: ArrayBuffer } | null;
       trees: Listed<TreeIndex> | null;
       leaves: TreeShapes;
+      fields: { entries: AirportEntry[]; folder: string };
+      parked: ParkedShapes;
     },
     readonly options: ViewOptions,
   ) {
@@ -169,7 +170,6 @@ export class WorldView {
     this.volume = new CloudVolume(this.shared);
     if (options.sky) this.volume.setWeather(CHARACTERS[options.sky]);
     this.clouds = new Clouds(this.shared);
-    this.load = options.load ? new SceneryLoad(this.shared) : null;
     const { x, y, z } = craft.center;
     const center = new THREE.Vector3(y, -z, -x);
     this.aircraft = new Exterior(this.shared, craft.model, craft.lines, center, this.reversed);
@@ -225,6 +225,8 @@ export class WorldView {
       ground.leaves,
     );
     this.grass = new Grass(this.shared, lit, this.terrain);
+    const { entries, folder } = ground.fields;
+    this.airfields = new Airfields(this.shared, lit, entries, folder, ground.parked);
     this.compose();
   }
 
@@ -253,10 +255,6 @@ export class WorldView {
     add('glass', 100, [this.cockpit.glass], near);
     let order = 10;
     // Near things first: what they hide is not shaded again.
-    if (this.load) {
-      for (const [name, meshes] of this.load.parts()) add(name, order++, meshes, world);
-      this.scene.add(this.load.group);
-    }
     this.city.onDraw = () => {
       this.timers.part('city');
       world();
@@ -264,6 +262,11 @@ export class WorldView {
     this.roads.onDraw = this.marks.onDraw = this.city.onDraw;
     this.scene.add(this.city.group, this.roads.group, this.marks.group);
     add('trees', 13, [...this.trees.models, this.trees.mesh], world);
+    this.airfields.onDraw = () => {
+      this.timers.part('airport');
+      world();
+    };
+    this.scene.add(this.airfields.group);
     this.grass.onDraw = () => {
       this.timers.part('grass');
       world();
@@ -373,7 +376,8 @@ export class WorldView {
       this.terrain.settled &&
       this.city.settled &&
       this.roads.settled &&
-      this.trees.settled;
+      this.trees.settled &&
+      this.airfields.settled;
     this.terrain.uploadsPerFrame = 2;
     return done;
   }
@@ -420,6 +424,8 @@ export class WorldView {
     this.marks.update(this.frame, eye);
     this.roads.update(this.renderer, this.frame, eye, 2 * uploads);
     this.city.update(this.frame, eye, Math.min(1.4, this.settings.buildingsM / 14_000), uploads);
+    const pixels = this.canvas.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    this.airfields.update(this.frame, eye, pixels);
     this.trees.update(this.frame, eye, this.frustum, this.settings.treesM, uploads);
   }
 
@@ -459,7 +465,6 @@ export class WorldView {
       (eye.z + this.drift.y) % wide,
     );
     const attitude = this.lean(this.frame.toLocal(shot.aircraft.at), shot.aircraft.attitude);
-    this.load?.update(this.frame, eye, this.terrain.ground, this.terrain.stats.loaded);
     const a = this.frame.toLocal(shot.aircraft.at);
     const { aircraft } = this;
     aircraft.group.position.set(a.x - eye.x, a.y - eye.y, a.z - eye.z);
@@ -584,7 +589,7 @@ export class WorldView {
     this.grass.dispose();
     this.clouds.dispose();
     this.cockpit.dispose();
-    this.load?.dispose();
+    this.airfields.dispose();
     this.aircraft.dispose();
     this.final.dispose();
     this.target?.dispose();

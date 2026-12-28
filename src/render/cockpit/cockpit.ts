@@ -175,6 +175,7 @@ export class Cockpit {
     const part = { value: this.parts };
     const uniforms = {
       ...pick(shared, 'uSky', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      uSunColor: shared.uSunHere,
       uNear: this.near,
       uPart: part,
       uSunView: this.shadow.matrix,
@@ -250,7 +251,7 @@ export class Cockpit {
       this.around.value[k]!.copy(ground).lerp(sky, t);
     });
     this.sunInside.value.copy(sun).applyQuaternion(q.clone().invert());
-    const dark = Math.max(0, Math.min(1, (0.12 - sun.y) / 0.16));
+    const dark = Math.max(0, Math.min(1, (0.12 - this.shared.uTrueSun.value.y) / 0.16));
     this.glow.value.set(1, 0.62, 0.36).multiplyScalar(0.16 * dark);
     // Displays are dimmed at night.
     this.lamp.value = 2.6 + (0.3 - 2.6) * dark;

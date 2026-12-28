@@ -66,9 +66,11 @@
     ['Click', 'Yoke to the middle'],
   ];
   const hours = [
-    { id: 13.6, name: 'Morning' },
+    { id: 12.85, name: 'Sunrise' },
+    { id: 14, name: 'Morning' },
     { id: 19.7, name: 'Noon' },
     { id: 26.2, name: 'Evening' },
+    { id: 27.4, name: 'Sunset' },
   ];
   const NOTHING: Progress = {
     loaded: 0,

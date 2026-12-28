@@ -10,17 +10,26 @@ uniform sampler2D uClouds;
 uniform vec4 uRay;
 uniform vec2 uRayShift;
 uniform mat3 uToWorld;
-uniform vec2 uCloudPixel;
+uniform vec2 uPixel;
 uniform float uHasClouds;
 ${GLSL_DEPTH}
 ${GLSL_SKY}
 ${GLSL_HAZE}
+/** Distance of far land beside a pixel of the sky, or 0. */
+float ridge(vec2 uv, vec2 o) {
+  float d = textureLod(uDepth, uv + o, 0.0).r;
+  return isSky(d) || isCockpit(d) ? 0.0 : worldDepth(d);
+}
 vec3 blend(vec2 uv, vec3 c, float d) {
   if (isCockpit(d)) return c;
-  if (!isSky(d)) {
-    vec3 view = vec3((uv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
-    float stretch = length(view);
-    vec3 dir = uToWorld * (view / stretch);
+  vec3 view = vec3((uv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
+  float stretch = length(view);
+  vec3 dir = uToWorld * (view / stretch);
+  if (isSky(d)) {
+    // A pixel on a far ridge holds some dark land that no haze is laid over: a line along the horizon.
+    float far = max(ridge(uv, vec2(0.0, -uPixel.y)), max(ridge(uv, vec2(uPixel.x, 0.0)), ridge(uv, vec2(-uPixel.x, 0.0))));
+    if (far > 6000.0) c = mix(c, skyColor(dir), smoothstep(6000.0, 14000.0, far));
+  } else {
     vec3 clear = hazeThrough(dir, worldDepth(d) * stretch);
     c = c * clear + hazeColor(dir) * (1.0 - clear);
   }
@@ -34,11 +43,21 @@ vec3 blend(vec2 uv, vec3 c, float d) {
 
 const TONE = /* glsl */ `
 uniform float uExposure;
+uniform float uNight;
+uniform sampler2D uAdapted;
+/** How far the eye has opened for what is in view. The cabin follows only half the way. */
+float opened(bool cabin) {
+  float a = texelFetch(uAdapted, ivec2(0), 0).r;
+  return uExposure * (cabin ? sqrt(a) : a);
+}
 /** Film-like curve: a soft shoulder that keeps bright skies colored. */
-vec3 tone(vec3 c) {
-  c *= uExposure;
+vec3 tone(vec3 c, float exposure) {
+  c *= exposure;
   c = max(c, 0.0);
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  // In dim light the eye loses colors, and what is left looks blue. Lamps keep theirs.
+  float dim = uNight * 0.55 * (1.0 - smoothstep(0.02, 0.26, l));
+  c = mix(c, l * vec3(0.72, 0.97, 1.5), dim);
   vec3 m = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
   float ml = (l * (2.51 * l + 0.03)) / (l * (2.43 * l + 0.59) + 0.14);
   vec3 kept = c * (ml / max(l, 1e-4));
@@ -54,7 +73,6 @@ const DIRECT = /* glsl */ `
 in vec2 vUv;
 out vec4 color;
 uniform float uSharpen;
-uniform vec2 uPixel;
 ${BLEND}
 ${TONE}
 void main() {
@@ -70,7 +88,7 @@ void main() {
     // Held inside the range of the neighbors, so edges get crisp without halos.
     c = clamp(c + (c - (a + b + e + f) * 0.25) * uSharpen, lo, hi);
   }
-  vec3 o = toScreen(tone(blend(vUv, c, d)));
+  vec3 o = toScreen(tone(blend(vUv, c, d), opened(isCockpit(d))));
   vec2 v = vUv - 0.5;
   o *= 1.0 - dot(v, v) * 0.22;
   color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
@@ -83,6 +101,39 @@ ${BLEND}
 void main() {
   float d = textureLod(uDepth, vUv, 0.0).r;
   color = vec4(blend(vUv, textureLod(uScene, vUv, 0.0).rgb, d), 1.0);
+}`;
+
+/**
+ * One pixel that holds how far the eye opens for the present view: looks at 96 places of the picture and
+ * moves toward what suits them, quickly into the light and slowly into the dark.
+ */
+const ADAPT = /* glsl */ `
+out vec4 color;
+uniform sampler2D uBeforeEye;
+uniform float uKey;
+uniform float uExposure;
+/** Time since the last picture, s; below zero nothing earlier counts. */
+uniform float uPassed;
+${BLEND}
+void main() {
+  float sum = 0.0;
+  float count = 0.0;
+  for (int k = 0; k < 96; k++) {
+    vec2 uv = (vec2(float(k % 12), float(k / 12)) + 0.5) / vec2(12.0, 8.0);
+    float d = textureLod(uDepth, uv, 0.0).r;
+    if (isCockpit(d)) continue;
+    vec3 c = blend(uv, textureLod(uScene, uv, 0.0).rgb, d);
+    // The middle of the view counts more. Roots keep single bright spots from ruling.
+    vec2 o = uv - 0.5;
+    float w = 1.2 - dot(o, o);
+    sum += w * sqrt(min(dot(c, vec3(0.2126, 0.7152, 0.0722)) * uExposure, 40.0));
+    count += w;
+  }
+  float mean = count > 0.0 ? sum / count : 0.0;
+  float want = count > 4.0 ? clamp(pow(uKey / max(mean * mean, 1e-4), 0.8), 0.07, 1.5) : 1.0;
+  float was = texelFetch(uBeforeEye, ivec2(0), 0).r;
+  float follow = 1.0 - exp(-uPassed * (want < was ? 2.5 : 0.9));
+  color = vec4(uPassed < 0.0 ? want : exp(mix(log(max(was, 1e-3)), log(want), follow)), mean * mean, 0.0, 1.0);
 }`;
 
 const TEMPORAL = /* glsl */ `
@@ -159,11 +210,12 @@ uniform vec2 uPixel;
 uniform float uSharpen;
 ${TONE}
 void main() {
-  vec3 c = tone(textureLod(uPictureIn, vUv, 0.0).rgb);
-  vec3 s = tone(textureLod(uPictureIn, vUv + vec2(uPixel.x, 0.0), 0.0).rgb)
-    + tone(textureLod(uPictureIn, vUv - vec2(uPixel.x, 0.0), 0.0).rgb)
-    + tone(textureLod(uPictureIn, vUv + vec2(0.0, uPixel.y), 0.0).rgb)
-    + tone(textureLod(uPictureIn, vUv - vec2(0.0, uPixel.y), 0.0).rgb);
+  float e = opened(false);
+  vec3 c = tone(textureLod(uPictureIn, vUv, 0.0).rgb, e);
+  vec3 s = tone(textureLod(uPictureIn, vUv + vec2(uPixel.x, 0.0), 0.0).rgb, e)
+    + tone(textureLod(uPictureIn, vUv - vec2(uPixel.x, 0.0), 0.0).rgb, e)
+    + tone(textureLod(uPictureIn, vUv + vec2(0.0, uPixel.y), 0.0).rgb, e)
+    + tone(textureLod(uPictureIn, vUv - vec2(0.0, uPixel.y), 0.0).rgb, e);
   c = clamp(c + (c - s * 0.25) * uSharpen, 0.0, 1.0);
   vec3 o = toScreen(c);
   vec2 v = vUv - 0.5;
@@ -177,6 +229,13 @@ export class FinalPicture {
   private readonly combine: Fullscreen;
   private readonly temporal: Fullscreen;
   private readonly show: Fullscreen;
+  private readonly adapt: Fullscreen;
+  private readonly eyes = [0, 1].map(
+    () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false }),
+  );
+  private eye = 0;
+  /** The next picture starts with fresh eyes. */
+  private blink = true;
   private readonly u = {
     uScene: { value: null as THREE.Texture | null },
     uDepth: { value: null as THREE.Texture | null },
@@ -184,7 +243,6 @@ export class FinalPicture {
     uRay: { value: new THREE.Vector4() },
     uRayShift: { value: new THREE.Vector2() },
     uToWorld: { value: new THREE.Matrix3() },
-    uCloudPixel: { value: new THREE.Vector2() },
     uHasClouds: { value: 0 },
     uSharpen: { value: 0.35 },
     uPixel: { value: new THREE.Vector2() },
@@ -195,6 +253,9 @@ export class FinalPicture {
     uJitter: { value: new THREE.Vector2() },
     uKeep: { value: 0.9 },
     uPictureIn: { value: null as THREE.Texture | null },
+    uAdapted: { value: null as THREE.Texture | null },
+    uBeforeEye: { value: null as THREE.Texture | null },
+    uPassed: { value: 0 },
   };
   private mixed: THREE.WebGLRenderTarget | null = null;
   private past: THREE.WebGLRenderTarget[] = [];
@@ -202,15 +263,20 @@ export class FinalPicture {
   private fresh = true;
 
   constructor(shared: Shared) {
-    const all = { ...this.u, ...pick(shared, 'uExposure', ...DEPTH_KEYS, ...HAZE_KEYS) };
+    const all = {
+      ...this.u,
+      ...pick(shared, 'uExposure', 'uNight', 'uKey', ...DEPTH_KEYS, ...HAZE_KEYS),
+    };
     this.direct = new Fullscreen(DIRECT, all);
     this.combine = new Fullscreen(COMBINE, all);
     this.temporal = new Fullscreen(TEMPORAL, all);
     this.show = new Fullscreen(SHOW, all);
+    this.adapt = new Fullscreen(ADAPT, all);
   }
 
   cut(): void {
     this.fresh = true;
+    this.blink = true;
   }
 
   draw(
@@ -218,6 +284,7 @@ export class FinalPicture {
     camera: THREE.PerspectiveCamera,
     scene: THREE.WebGLRenderTarget,
     clouds: THREE.Texture | null,
+    dt: number,
     temporal: {
       moved: THREE.Vector3;
       previous: THREE.Matrix4;
@@ -236,6 +303,12 @@ export class FinalPicture {
     u.uRayShift.value.set(p[8]! / p[0]!, p[9]! / p[5]!);
     u.uToWorld.value.setFromMatrix4(camera.matrixWorld);
     u.uPixel.value.set(1 / scene.width, 1 / scene.height);
+    u.uPassed.value = this.blink ? -1 : dt;
+    u.uBeforeEye.value = this.eyes[this.eye]!.texture;
+    this.eye = 1 - this.eye;
+    this.adapt.draw(renderer, this.eyes[this.eye]!);
+    u.uAdapted.value = this.eyes[this.eye]!.texture;
+    this.blink = false;
     if (!temporal) {
       this.direct.draw(renderer, null);
       return;
@@ -268,6 +341,6 @@ export class FinalPicture {
 
   dispose(): void {
     this.mixed?.dispose();
-    for (const t of this.past) t.dispose();
+    for (const t of [...this.past, ...this.eyes]) t.dispose();
   }
 }

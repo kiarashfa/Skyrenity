@@ -9,9 +9,10 @@ export function createShared() {
     uDepthRange: u(new THREE.Vector4()),
     uSky: u<THREE.Texture | null>(null),
     uNoise: u<THREE.Texture | null>(null),
-    /** Strength, scale height, density at the camera, spare. */
-    uHaze: u(new THREE.Vector4(1, 1800, 1, 0)),
-    uHazeTint: u(new THREE.Vector3(0.9e-5, 1.4e-5, 2.4e-5)),
+    /** Mist: strength at sea level and height; density of mist and of plain air at the camera. */
+    uHaze: u(new THREE.Vector4(1e-5, 1400, 1, 1)),
+    /** What plain air at sea level takes from each color in one meter. */
+    uHazeTint: u(new THREE.Vector3()),
     uCloudA: u<THREE.Texture | null>(null),
     uCloudB: u<THREE.Texture | null>(null),
     uCloudMix: u(0),
@@ -20,12 +21,24 @@ export function createShared() {
     uCloudBox: u(new THREE.Vector4()),
     /** Camera position in the space of the cloud pattern. */
     uCloudShift: u(new THREE.Vector3()),
+    /** Where the strongest light comes from: the sun, at night the moon. */
     uSunDir: u(new THREE.Vector3(0, 1, 0)),
+    /** That light at the ground, at the height of the aircraft and at the clouds. */
     uSunColor: u(new THREE.Vector3(1, 1, 1)),
+    uSunHere: u(new THREE.Vector3(1, 1, 1)),
+    uSunCloud: u(new THREE.Vector3(1, 1, 1)),
+    uTrueSun: u(new THREE.Vector3(0, 1, 0)),
+    uMoonDir: u(new THREE.Vector3(0, -1, 0)),
     uAmbientUp: u(new THREE.Vector3()),
     uAmbientDown: u(new THREE.Vector3()),
     uTime: u(0),
     uExposure: u(1),
+    /** How far the eye has opened before anything is drawn. All light of the world contains it. */
+    uEye: u(1),
+    /** How bright a view should look on average after the exposure. */
+    uKey: u(0.2),
+    /** From 0 by day to 1 when only moon and stars are left. */
+    uNight: u(0),
   };
 }
 export type Shared = ReturnType<typeof createShared>;

@@ -87,7 +87,10 @@ export class Exterior {
   ) {
     this.shadow = new SunShadow(1024, 6.2, new THREE.Vector3(0, 0.1, 4.2), reversed);
     const part = { value: this.parts };
-    const light = pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS);
+    const light = {
+      ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      uSunColor: shared.uSunHere,
+    };
     const program = (
       vertexShader: string,
       fragmentShader: string,
@@ -134,7 +137,7 @@ export class Exterior {
       program(
         DISC_VERTEX,
         DISC_FRAGMENT,
-        { ...pick(shared, ...LIGHT_KEYS), uSpin: this.spin },
+        { ...pick(shared, ...LIGHT_KEYS), uSunColor: shared.uSunHere, uSpin: this.spin },
         blended,
       ),
     );

@@ -29,16 +29,17 @@ vec3 skyColor(vec3 dir) { return textureLod(uSky, skyUv(dir), 0.0).rgb; }
 export const GLSL_HAZE = /* glsl */ `
 uniform vec4 uHaze;
 uniform vec3 uHazeTint;
-/** Share of light that still arrives, per color, over a distance through air that thins with height. */
+/** Share of light that still arrives, per color. Mist lies low, plain air reaches up much farther. */
 vec3 hazeThrough(vec3 dir, float dist) {
-  float dh = dir.y * dist / uHaze.y;
-  float column = abs(dh) < 1e-3 ? 1.0 - 0.5 * dh : (1.0 - exp(-dh)) / dh;
-  return exp(-uHazeTint * uHaze.x * dist * column * uHaze.z);
+  vec2 dh = dir.y * dist / vec2(uHaze.y, 8000.0);
+  dh = mix(dh, vec2(1e-3), lessThan(abs(dh), vec2(1e-3)));
+  vec2 met = (1.0 - exp(-dh)) / dh * uHaze.zw * dist;
+  return exp(-uHaze.x * met.x - uHazeTint * met.y);
 }
 /** Color of the air itself: the sky just above the horizon in the same direction. */
 vec3 hazeColor(vec3 dir) {
   vec2 flat2 = normalize(dir.xz + 1e-5);
-  return skyColor(normalize(vec3(flat2.x, max(dir.y, 0.03), flat2.y)));
+  return skyColor(normalize(vec3(flat2.x, max(dir.y, 0.012), flat2.y)));
 }
 `;
 

@@ -33,7 +33,8 @@ import type { HarborIndex } from '../world/harbors.ts';
 import { Cars, type CarShapes } from './life/cars.ts';
 import { SceneShadow } from './scene-shadow.ts';
 import { createNoise, createShared, updateDepth } from './shared.ts';
-import { Sky } from './sky.ts';
+import { type Heavens, Sky } from './sky.ts';
+import { Stars } from './stars.ts';
 import { AircraftShadow } from './terrain/aircraft-shadow.ts';
 import { Terrain, type TerrainView } from './terrain/terrain.ts';
 import { GpuTimers } from './timers.ts';
@@ -107,6 +108,7 @@ export class WorldView {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(52, 1, 0.03, FAR);
   private readonly sky: Sky;
+  private readonly stars: Stars | null;
   private readonly volume: CloudVolume;
   private readonly clouds: Clouds;
   readonly cockpit: Cockpit;
@@ -149,6 +151,8 @@ export class WorldView {
       harbors: Listed<HarborIndex> | null;
       hulls: BoatShapes;
       cars: CarShapes;
+      /** The night is without stars when their list could not be loaded. */
+      stars: ArrayBuffer | null;
     },
     readonly options: ViewOptions,
   ) {
@@ -179,6 +183,7 @@ export class WorldView {
     this.shared.uNoise.value = createNoise();
 
     this.sky = new Sky(this.shared, this.reversed);
+    this.stars = ground.stars && new Stars(this.shared, ground.stars);
     this.volume = new CloudVolume(this.shared);
     if (options.sky) this.volume.setWeather(CHARACTERS[options.sky]);
     this.clouds = new Clouds(this.shared);
@@ -323,6 +328,16 @@ export class WorldView {
     add('terrain', 20, [this.terrain.mesh], world);
     add('water', 21, [this.terrain.waterMesh], world);
     add('sky', 30, [this.sky.mesh], world);
+    if (this.stars) {
+      const { points } = this.stars;
+      points.renderOrder = 31;
+      points.onBeforeRender = () => {
+        this.timers.part('sky');
+        world();
+      };
+      points.onAfterRender = () => this.timers.part('join samples');
+      this.scene.add(points);
+    }
     // See-through parts come last: the world behind them is there by then.
     add('aircraft', 40, [this.aircraft.glass], world);
     add('aircraft', 41, [this.aircraft.disc], world);
@@ -340,8 +355,8 @@ export class WorldView {
     this.resize();
   }
 
-  setSun(dir: Vec3): void {
-    this.shared.uSunDir.value.set(dir.x, dir.y, dir.z).normalize();
+  setHeavens(h: Heavens): void {
+    this.sky.set(h);
   }
 
   resize(): void {
@@ -413,6 +428,7 @@ export class WorldView {
   /** Loads what the first picture needs. Reports progress until everything is there. */
   prepare(shot: Shot): boolean {
     this.place(shot);
+    this.sky.update(this.renderer, shot.eye.height);
     this.volumeReady ||= (this.volume.finish(this.renderer), true);
     this.terrain.land.update(this.renderer, this.shared.uSunDir.value, true);
     this.terrain.uploadsPerFrame = 24;
@@ -591,7 +607,6 @@ export class WorldView {
     this.updateTerrain(shot.eye);
     this.updateCity(eye);
     updateDepth(shared, camera.near, camera.far, this.reversed);
-    shared.uHaze.value.z = Math.exp(-shot.eye.height / shared.uHaze.value.y);
     const wide = WIDE * CELL;
     shared.uCloudShift.value.set(
       (eye.x + this.drift.x) % wide,
@@ -617,6 +632,7 @@ export class WorldView {
     this.timers.begin();
     this.timers.part('tables');
     this.sky.update(renderer, shot.eye.height);
+    this.stars?.update(this.sky.starsToLocal, target.height);
     if (this.options.clouds !== 0) this.volume.update(renderer, shot.dt, 1);
     this.terrain.land.update(renderer, this.shared.uSunDir.value);
     if (shot.inside) {
@@ -674,6 +690,7 @@ export class WorldView {
       camera,
       target,
       cloudsOn ? this.clouds.texture : null,
+      shot.dt,
       temporal
         ? {
             moved,
@@ -725,6 +742,8 @@ export class WorldView {
     this.trees.dispose();
     this.grass.dispose();
     this.clouds.dispose();
+    this.sky.dispose();
+    this.stars?.dispose();
     this.cockpit.dispose();
     this.airfields.dispose();
     this.shadow.dispose();

@@ -41,7 +41,7 @@ import { loadLand } from '../world/land.ts';
 import { canPackGround, loadGround } from '../render/terrain/ground.ts';
 import type { AirportEntry } from '../world/airports.ts';
 import { type AirportStore, openAirports } from '../world/airport-store.ts';
-import { sunDirection } from '../world/sun.ts';
+import { bent, moonDirection, moonShare, starsToLocal, sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
 import { PoseKeeper } from './aircraft-pose.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
@@ -177,6 +177,8 @@ export class Simulator {
   /** A still view or a measured path: nothing is flown. */
   private fixed = false;
   private timeUtc: number;
+  /** Time that the clock still has to run through after a jump, ms. */
+  private timeOwed = 0;
   private raf = 0;
   private last = 0;
   private owed = 0;
@@ -275,6 +277,7 @@ export class Simulator {
       harbors,
       hulls,
       cars,
+      stars,
     ] = await Promise.all([
       openAirports(address, index.airports).then(async (f) => {
         await f.store.around(this.now.at);
@@ -293,6 +296,9 @@ export class Simulator {
       loadList<HarborIndex>(address, index.harbors),
       loadBoats(assets('vehicles/boats')),
       loadCars(assets('vehicles/cars')),
+      getData(assets('scenery/sky')('stars.bin'))
+        .then((r) => r.arrayBuffer())
+        .catch(() => null),
     ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
@@ -309,7 +315,21 @@ export class Simulator {
       { index, address },
       this.airports.near,
       craft,
-      { scans, land, city, roads, marks, trees, leaves, fields, parked, harbors, hulls, cars },
+      {
+        scans,
+        land,
+        city,
+        roads,
+        marks,
+        trees,
+        leaves,
+        fields,
+        parked,
+        harbors,
+        hulls,
+        cars,
+        stars,
+      },
       {
         order: s.order,
         aa: s.aa ?? 'msaa2',
@@ -656,17 +676,34 @@ export class Simulator {
   }
 
   private shiftTime(minutes: number): void {
-    this.timeUtc += minutes * 60_000;
+    this.timeOwed += minutes * 60_000;
+  }
+
+  /** The clock runs with the flight. A jump is run through quickly, so that the light never leaps. */
+  private runClock(dt: number, still: boolean): void {
+    const rate = this.switches.rate ?? (this.fixed ? 0 : 1);
+    let move = still ? 0 : dt * 1000 * rate;
+    if (this.timeOwed) {
+      const left = this.timeOwed * Math.exp(-dt * 1.8);
+      const next = Math.abs(left) < 1000 ? 0 : left;
+      move += this.timeOwed - next;
+      this.timeOwed = next;
+    }
+    if (!move) return;
+    this.timeUtc += move;
     this.updateSun();
   }
 
   private updateSun(): void {
     const { lat, lon } = this.now.at;
-    const sun = sunDirection(this.timeUtc, lat, lon);
-    this.view.setSun(sun);
-    // Eyes open up as the light fades.
-    const day = Math.max(0, Math.min(1, (sun.y + 0.1) / 0.6));
-    this.view.shared.uExposure.value = 0.3 + 2.2 * (1 - day) ** 3;
+    const t = this.timeUtc;
+    const [sun, moon] = [sunDirection(t, lat, lon), moonDirection(t, lat, lon)];
+    this.view.setHeavens({
+      sun: bent(sun),
+      moon: bent(moon),
+      moonShare: moonShare(sun, moon),
+      stars: starsToLocal(t, lat, lon),
+    });
   }
 
   /** Height of the picture as an angle, rad. */
@@ -747,6 +784,7 @@ export class Simulator {
       blend = this.owed / STEP;
     }
     const still = this.paused || this.over !== null;
+    if (!this.bench) this.runClock(dt, still);
     this.world.beforeTiles(this.now.at);
     this.keeper.update(this.model, this.view.aircraft.pose, still ? 0 : dt);
     this.showInstruments(dt, still);
@@ -793,9 +831,9 @@ export class Simulator {
     pose.flapSwitch = controls.flaps;
     pose.flaps = this.model.flaps / this.model.data.controls.flapsMax;
     pose.trim = controls.trim;
-    // One zone for every 15 degrees; the clock runs while the aircraft flies.
+    // One zone for every 15 degrees.
     const zone = Math.round(this.now.at.lon / DEG / 15);
-    const day = (this.timeUtc / 1000 + this.model.time) / 3600 + zone;
+    const day = this.timeUtc / 3_600_000 + zone;
     pose.hour = ((day % 24) + 24) % 24;
   }
 

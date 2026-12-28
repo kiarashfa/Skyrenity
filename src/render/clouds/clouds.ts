@@ -217,6 +217,7 @@ export class Clouds {
         ...SHADOW_KEYS,
         ...LIGHT_KEYS,
       ),
+      uSunColor: shared.uSunCloud,
       ...ray,
       uDepth: this.uDepth,
       uFrame: this.uFrame,

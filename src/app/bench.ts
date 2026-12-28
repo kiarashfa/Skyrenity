@@ -38,6 +38,8 @@ const line = (
 
 const NOON = Date.UTC(2026, 5, 21, 19, 40);
 
+const FINAL = line(37.5985, -122.3225, 172, 298, 34, -1.8, 0, -1);
+
 export const SCENES: Record<string, BenchScene> = {
   'bay-high': { timeUtc: NOON, inside: false, at: line(37.735, -122.375, 914, 318, 60, 0, 1.2) },
   // Fifty feet above the fields south of Half Moon Bay airport.
@@ -64,10 +66,14 @@ export const SCENES: Record<string, BenchScene> = {
   'cars-low': { timeUtc: NOON, inside: false, at: line(37.7215, -122.2115, 200, 45, 40, 0) },
   // Four hundred feet above the redwoods west of Woodside.
   'woods-low': { timeUtc: NOON, inside: false, at: line(37.43, -122.33, 700, 130, 50, 0) },
-  'cockpit-final': {
-    timeUtc: NOON,
-    inside: true,
-    at: line(37.5985, -122.3225, 172, 298, 34, -1.8, 0, -1),
+  'cockpit-final': { timeUtc: NOON, inside: true, at: FINAL },
+  // The same approach two hours after sunset, with moon and stars.
+  'night-final': { timeUtc: Date.UTC(2026, 5, 22, 5, 30), inside: true, at: FINAL },
+  // Over the Bay toward the city, just after sunset.
+  'dusk-high': {
+    timeUtc: Date.UTC(2026, 5, 22, 3, 50),
+    inside: false,
+    at: line(37.735, -122.375, 914, 300, 60, 0, 1.2),
   },
 };
 

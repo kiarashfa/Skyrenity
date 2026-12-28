@@ -35,6 +35,7 @@ import { loadParked } from '../render/airports/airfields.ts';
 import { loadTreeShapes } from '../render/trees/trees.ts';
 import type { TreeIndex } from '../world/trees.ts';
 import { loadLandmarks } from '../render/city/landmarks.ts';
+import type { LampIndex } from '../world/lamps.ts';
 import { loadList } from '../world/lists.ts';
 import type { RoadIndex } from '../world/roads.ts';
 import { loadLand } from '../world/land.ts';
@@ -132,7 +133,7 @@ const limit = (v: number, most: number) => Math.max(-most, Math.min(most, v));
 const share = (v: number) => Math.max(0, Math.min(1, v));
 
 /** What only the keyboard can ask for. */
-type OwnAction = 'mouse' | 'save' | 'help' | 'sound';
+type OwnAction = 'mouse' | 'save' | 'help' | 'sound' | 'landingLight';
 
 /** One moment of the flight, for drawing between two steps. */
 interface Moment {
@@ -174,6 +175,8 @@ export class Simulator {
   private governor: Governor;
   private inside: boolean;
   private paused = false;
+  /** The landing light as the pilot has switched it; before that it is on in the dark. */
+  private landingLight: boolean | null = null;
   /** A still view or a measured path: nothing is flown. */
   private fixed = false;
   private timeUtc: number;
@@ -275,6 +278,7 @@ export class Simulator {
       leaves,
       parked,
       harbors,
+      lamps,
       hulls,
       cars,
       stars,
@@ -294,6 +298,7 @@ export class Simulator {
       loadTreeShapes(assets('scenery/trees'), canPackGround(probe)),
       loadParked(assets('aircraft/parked')),
       loadList<HarborIndex>(address, index.harbors),
+      loadList<LampIndex>(address, index.lamps),
       loadBoats(assets('vehicles/boats')),
       loadCars(assets('vehicles/cars')),
       getData(assets('scenery/sky')('stars.bin'))
@@ -326,6 +331,7 @@ export class Simulator {
         fields,
         parked,
         harbors,
+        lamps,
         hulls,
         cars,
         stars,
@@ -476,6 +482,7 @@ export class Simulator {
     KeyL: 'help',
     KeyX: 'cowlFlaps',
     KeyO: 'sound',
+    KeyH: 'landingLight',
   };
 
   private key(code: string): void {
@@ -498,6 +505,9 @@ export class Simulator {
       saveSettings(this.hearing);
       this.setVolume();
       this.tell(!this.sound ? 'No sound here' : this.hearing.on ? 'Sound on' : 'Sound off');
+    } else if (action === 'landingLight') {
+      this.landingLight = !(this.landingLight ?? this.view.isDark);
+      this.tell(this.landingLight ? 'Landing light on' : 'Landing light off');
     } else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
     else if (this.fixed) return;
     else if (action === 'restart') this.restart();
@@ -741,6 +751,7 @@ export class Simulator {
     const { cg } = this.model.mass;
     const { eye } = AIRCRAFT;
     const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
+    this.view.aircraft.pose.lamps.landing = (this.landingLight ?? this.view.isDark) ? 1 : 0;
     const { cut } = this;
     const pose = this.inside
       ? cockpitCamera(at, attitude, seat, look, this.head)

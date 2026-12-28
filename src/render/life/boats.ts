@@ -24,6 +24,7 @@ import {
   WAKE_FRAGMENT,
   WAKE_VERTEX,
 } from './boat-shaders.ts';
+import { BoatLamps, type ShipLamp, shipLamps } from './boat-lamps.ts';
 import { shadeMaterial, shadeShape } from './shade.ts';
 import { loadShapes, type Shapes, ShapeStore } from './shapes.ts';
 
@@ -110,6 +111,9 @@ export class Boats {
   /** Boats at the nearest piers. */
   private readonly fine = new Map<BoatKind, Boat>();
   private readonly wakes: Boat;
+  private readonly lamps: BoatLamps;
+  private readonly around = new THREE.Sphere();
+  private readonly lampsOf = new Map<Sailing, ShipLamp[]>();
   private frame: LocalFrame | null = null;
   private count = 0;
 
@@ -120,7 +124,14 @@ export class Boats {
     index: HarborIndex | null,
     address: string,
     shapes: BoatShapes,
+    /** How many lamps are on, height of the eye above the sea, place of the waves. */
+    lit: { uLit: { value: number }; uAbove: THREE.IUniform; uSea: THREE.IUniform },
   ) {
+    this.lamps = new BoatLamps(shared, lit);
+    for (const o of [this.lamps.points, this.lamps.mirrored]) {
+      o.onBeforeRender = () => this.onWake();
+      this.group.add(o);
+    }
     this.solid = markMaterial(shared, ground);
     const uniforms = {
       ...pick(shared, 'uSky', 'uGray', 'uNoise', 'uTime', ...SHADOW_KEYS, ...LIGHT_KEYS),
@@ -160,6 +171,7 @@ export class Boats {
       const most = this.ships.filter((s) => s.kind === name).length;
       if (!most) continue;
       const kind = this.shapes.kinds.get(name)!;
+      this.lampsOf.set(name, shipLamps(kind.length, kind.shade, name === 'sailing'));
       const ship = place(name, this.shape(name, most), material(0, SEEN[name], kind));
       const g = shadeShape(
         ['aSpot', 'aBoat'].map((a) => [a, ship.geometry.getAttribute(a) as THREE.BufferAttribute]),
@@ -250,7 +262,7 @@ export class Boats {
   }
 
   get later(): THREE.Material[] {
-    return [this.solid, this.solidCast, this.wood, this.woodCast];
+    return [this.solid, this.solidCast, this.wood, this.woodCast, ...this.lamps.materials];
   }
 
   /** Everything the first picture needs has arrived. */
@@ -259,7 +271,7 @@ export class Boats {
   }
 
   /** `at` is the camera in the local frame, `time` in seconds. */
-  update(frame: LocalFrame, at: Vec3, time: number): void {
+  update(frame: LocalFrame, at: Vec3, time: number, view: THREE.Frustum): void {
     if (frame !== this.frame) {
       this.frame = frame;
       for (const h of this.harbors) layOut(h, frame);
@@ -282,7 +294,7 @@ export class Boats {
       h.piers!.geometry.setDrawRange(0, 3 * (d < THIN ? header!.triangles : header!.thick));
     }
     this.berth(at);
-    this.sail(frame, at, time);
+    this.sail(frame, at, time, view);
   }
 
   /** Lists the boats at piers that are close enough for their fine shape. */
@@ -317,7 +329,7 @@ export class Boats {
   }
 
   /** Places everything that is on its way. */
-  private sail(frame: LocalFrame, at: Vec3, time: number): void {
+  private sail(frame: LocalFrame, at: Vec3, time: number, view: THREE.Frustum): void {
     const counts = new Map([...this.sailing.keys()].map((name) => [name, 0]));
     const wake = this.wakes.geometry;
     const [ws, ww] = ['aSpot', 'aWake'].map((n) => wake.getAttribute(n)) as [
@@ -325,6 +337,7 @@ export class Boats {
       THREE.InstancedBufferAttribute,
     ];
     let n = 0;
+    this.lamps.begin();
     for (const s of this.ships) {
       const { place, ahead, speed } = s.at(time);
       const name = s.kind as Sailing;
@@ -337,6 +350,15 @@ export class Boats {
       const { geometry } = this.sailing.get(name)!.ship;
       const kind = this.shapes.kinds.get(name)!;
       const size = s.long / kind.length;
+      if (way < 9000 && speed > 0.5) {
+        ws.setXYZW(n, x, y, z, heading);
+        ww.setXYZW(n++, s.long / 2, kind.beam * size, speed, 0);
+      }
+      this.lamps.add(this.lampsOf.get(name)!, x, y, z, heading, size, speed);
+      // A long shadow or a mast may still reach into the picture.
+      this.around.center.set(x, y, z);
+      this.around.radius = s.long * 1.5 + 60;
+      if (!view.intersectsSphere(this.around)) continue;
       const k = counts.get(name)!;
       counts.set(name, k + 1);
       const spot = geometry.getAttribute('aSpot') as THREE.InstancedBufferAttribute;
@@ -345,10 +367,6 @@ export class Boats {
       const lean = s.kind === 'sailing' ? -0.2 - 0.08 * Math.sin(time * 0.3 + s.chance) : 0;
       spot.setXYZW(k, x, y, z, heading);
       boat.setXYZW(k, size, luck(s.chance, 3), lean, speed);
-      if (way < 9000 && speed > 0.5) {
-        ws.setXYZW(n, x, y, z, heading);
-        ww.setXYZW(n++, s.long / 2, kind.beam * size, speed, 0);
-      }
     }
     for (const [name, { ship, shade }] of this.sailing) {
       const many = counts.get(name)!;
@@ -356,6 +374,7 @@ export class Boats {
       ship.visible = shade.visible = many > 0;
       for (const a of ['aSpot', 'aBoat']) ship.geometry.getAttribute(a).needsUpdate = true;
     }
+    this.lamps.finish();
     wake.instanceCount = n;
     this.wakes.visible = n > 0;
     ws.needsUpdate = ww.needsUpdate = true;
@@ -441,5 +460,6 @@ export class Boats {
       m.material.dispose();
     }
     for (const m of [this.solid, this.solidCast, this.wood, this.woodCast]) m.dispose();
+    this.lamps.dispose();
   }
 }

@@ -1,4 +1,5 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_SPARK } from '../lamps/spark.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
 
 /**
@@ -67,6 +68,7 @@ uniform vec2 uLandMeter;
 out vec3 vPos;
 out vec3 vPaint;
 flat out vec3 vLit;
+flat out vec3 vLamps;
 flat out float vPart;
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LAND}
@@ -99,12 +101,14 @@ void main() {
   vPart = position.y > 1.5 && position.y < 2.5 ? (solid ? 0.0 : 1.0) : position.y > 4.5 ? 2.0 : 0.0;
   vec2 land = landLight(uLandEye + at.xz * uLandMeter);
   vLit = vec3(land.x * cloudShadow(at) * sceneShadow(at + vec3(0.0, 1.6, 0.0), vec3(0.0)), land.y, way);
+  vLamps = lampLight(at, 0.0) + beamLight(at, normalize(-at)) * 0.7;
 }`;
 
 export const CAR_FRAGMENT = /* glsl */ `
 in vec3 vPos;
 in vec3 vPaint;
 flat in vec3 vLit;
+flat in vec3 vLamps;
 flat in float vPart;
 out vec4 color;
 ${GLSL_SKY}
@@ -114,7 +118,7 @@ void main() {
   vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
   if (dot(n, vPos) > 0.0) n = -n;
   vec3 base = vPart > 1.5 ? vec3(0.02) : vPart > 0.5 ? vec3(0.018, 0.021, 0.024) : vPaint;
-  vec3 c = base * (uSunColor * max(dot(n, uSunDir), 0.0) * vLit.x + ambient(n) * vLit.y);
+  vec3 c = base * (uSunColor * max(dot(n, uSunDir), 0.0) * vLit.x + ambient(n) * vLit.y + vLamps * (0.6 + 0.4 * n.y));
   vec3 dir = normalize(vPos);
   vec3 ray = reflect(dir, n);
   vec3 sky = skyColor(normalize(vec3(ray.x, abs(ray.y) + 0.03, ray.z))) * smoothstep(-0.12, 0.1, ray.y);
@@ -143,6 +147,8 @@ out vec3 vModel;
 flat out vec3 vPaint;
 flat out int vPart;
 flat out vec4 vLit;
+flat out vec3 vLamps;
+flat out float vOn;
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LAND}
 ${GLSL_PAINT}
@@ -165,6 +171,8 @@ void main() {
   float speed = length(aMove.xz);
   vLit = vec4(land.x * cloudShadow(at) * sceneShadow(at + vec3(0.0, 1.6, 0.0), vec3(0.0)), land.y,
     mod(speed * uNow / 0.34, 6.2831853), smoothstep(4.0, 11.0, speed));
+  vLamps = lampLight(at, 0.0) + beamLight(at, normalize(-at)) * 0.7;
+  vOn = speed > 0.5 ? 1.0 : 0.0;
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
 }`;
 
@@ -176,6 +184,9 @@ in vec3 vModel;
 flat in vec3 vPaint;
 flat in int vPart;
 flat in vec4 vLit;
+flat in vec3 vLamps;
+flat in float vOn;
+uniform vec3 uWindows;
 out vec4 color;
 ${GLSL_SKY}
 uniform vec3 uSunDir;
@@ -238,7 +249,7 @@ void main() {
   }
   float sun = max(dot(n, uSunDir), 0.0);
   float lit = vLit.x * smoothstep(0.0, 0.35, open);
-  vec3 c = base * (uSunColor * sun * lit + ambient(n) * vLit.y * mix(0.08, 1.0, open));
+  vec3 c = base * (uSunColor * sun * lit + ambient(n) * vLit.y * mix(0.08, 1.0, open) + vLamps * (0.6 + 0.4 * n.y) * mix(0.15, 1.0, open));
   vec3 ray = reflect(dir, n);
   // Above the horizon the sky is mirrored, below it the road.
   vec3 sky = skyColor(normalize(vec3(ray.x, abs(ray.y) + 0.03, ray.z)));
@@ -246,6 +257,8 @@ void main() {
   float coat = mirror > 0.0 ? mirror + 0.62 * glance : 0.03 * glance;
   c += mix(road, sky, smoothstep(-0.10, 0.10, ray.y)) * coat * vLit.y * mix(0.25, 1.0, open);
   c += uSunColor * lit * shine * pow(max(dot(ray, uSunDir), 0.0), sharp);
+  if (vPart == 3) c += vec3(1.0, 0.92, 0.80) * uWindows.z * vOn * 3.0;
+  if (vPart == 4) c += vec3(1.0, 0.03, 0.015) * uWindows.z * vOn * 0.9;
   color = vec4(c, 1.0);
 }`;
 
@@ -307,4 +320,70 @@ void main() {
   vec2 in_ = smoothstep(vec2(1.14), vec2(0.8), abs(vAt.xz) / vSize.xy);
   left *= 1.0 - 0.72 * in_.x * in_.y;
   color = vec4(left, 1.0);
+}`;
+
+/** Lamps of moving cars: two in front, two behind. */
+export const CAR_LAMP_VERTEX = /* glsl */ `
+in vec4 aCar;
+in vec4 aMove;
+in vec2 aLook;
+uniform vec3 uEye;
+uniform float uNow;
+uniform float uLit;
+out vec3 vColor;
+${GLSL_SPARK}
+${GLSL_SIZES}void main() {
+  // position: 1 in front or -1 behind, side.
+  vec4 size = uSize[int(aLook.x + 0.5)];
+  vec3 at = aCar.xyz - uEye + aMove.xyz * (uNow - aMove.w);
+  vec2 d = vec2(cos(aCar.w), sin(aCar.w));
+  float along = position.x * size.x * 1.02;
+  float side = position.z * size.y * 0.72;
+  float steep = aMove.y / max(length(aMove.xz), 1.0);
+  vec3 p = at + vec3(d.x * along - d.y * side, 0.72 + along * steep, d.y * along + d.x * side);
+  float way = length(p);
+  float ahead = dot(d, -p.xz) / way * position.x;
+  // They shine along the road, but some of their light goes everywhere.
+  float light = position.x > 0.0 ? 0.55 * smoothstep(0.0, 0.7, ahead) + 0.35 * pow(max(ahead, 0.0), 24.0) : 0.24 * smoothstep(0.0, 0.5, ahead);
+  vec3 tint = position.x > 0.0 ? mix(vec3(1.0, 0.80, 0.55), vec3(0.92, 0.96, 1.0), aLook.y) : vec3(1.0, 0.035, 0.015);
+  vec2 s = spark(way, 0.16, max(light, 0.001));
+  vColor = tint * s.y * uLit * (1.0 - smoothstep(1450.0, 1690.0, way));
+  gl_Position = light > 0.005 && uLit > 0.0 ? projectionMatrix * viewMatrix * vec4(p, 1.0) : vec4(0.0, 0.0, -2.0, 1.0);
+  gl_PointSize = s.x;
+}`;
+
+/** Light of the headlamps on the road before a car. */
+export const CAR_BEAM_VERTEX = /* glsl */ `
+in vec4 aCar;
+in vec4 aMove;
+in vec2 aLook;
+uniform vec3 uEye;
+uniform float uNow;
+uniform float uLampPower;
+out vec2 vAt;
+flat out vec3 vLight;
+${GLSL_SIZES}void main() {
+  vec4 size = uSize[int(aLook.x + 0.5)];
+  vec3 at = aCar.xyz - uEye + aMove.xyz * (uNow - aMove.w);
+  float c = cos(aCar.w);
+  float n = sin(aCar.w);
+  float along = size.x + position.x * 26.0;
+  float side = (position.y * 2.0 - 1.0) * (1.6 + position.x * 5.0);
+  float steep = aMove.y / max(length(aMove.xz), 1.0);
+  float way = length(at);
+  vAt = vec2(position.x, position.y * 2.0 - 1.0);
+  vLight = mix(vec3(1.0, 0.80, 0.55), vec3(0.92, 0.96, 1.0), aLook.y) * uLampPower * 0.13 * (1.0 - smoothstep(500.0, 900.0, way));
+  gl_Position = projectionMatrix * viewMatrix * vec4(at + vec3(c * along - n * side, 0.10 + along * steep, n * along + c * side), 1.0);
+  if (way > 900.0 || uLampPower <= 0.0) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+}`;
+
+export const CAR_BEAM_FRAGMENT = /* glsl */ `
+in vec2 vAt;
+flat in vec3 vLight;
+out vec4 color;
+void main() {
+  float near = smoothstep(0.0, 0.14, vAt.x);
+  float gone = 1.0 - vAt.x;
+  float across = 1.0 - vAt.y * vAt.y;
+  color = vec4(vLight * near * gone * gone * across * across * across * 1.9, 0.0);
 }`;

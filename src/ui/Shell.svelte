@@ -24,6 +24,7 @@
     ['+, -', 'Closer, wider'],
     ['R, P', 'Start again, pause'],
     ['M, K', 'Mark a moment, save the flight'],
+    ['H', 'Landing light on, off'],
     ['L', 'Relaxed, Assisted or Real'],
     ['O', 'Sound on, sound off'],
   ];
@@ -71,6 +72,7 @@
     { id: 19.7, name: 'Noon' },
     { id: 26.2, name: 'Evening' },
     { id: 27.4, name: 'Sunset' },
+    { id: 29.25, name: 'Night' },
   ];
   const NOTHING: Progress = {
     loaded: 0,

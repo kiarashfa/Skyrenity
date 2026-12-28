@@ -1,4 +1,6 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_LAMPS } from '../lamps/light.ts';
+import { GLSL_SPARK } from '../lamps/spark.ts';
 import { GLSL_PAINT } from './paint.ts';
 
 /** Number of parts that can move on their own. */
@@ -44,6 +46,11 @@ uniform int uInside;
 ${GLSL_CLOUD_SHADOW}
 /** Sunlight left after the clouds; the same all over so small a thing. */
 flat out float vCloud;
+/** Light of lamps on the ground around it. */
+flat out vec3 vLamps;
+/** Height of its middle above the ground, m. */
+uniform float uOver;
+${GLSL_LAMPS}
 out vec3 vSkin;
 out vec3 vWorld;
 out vec3 vNormal;
@@ -69,6 +76,7 @@ void main() {
   vec4 w = modelMatrix * p;
   vWorld = w.xyz;
   vCloud = cloudShadow(modelMatrix[3].xyz);
+  vLamps = lampLight(modelMatrix[3].xyz, uOver);
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
@@ -82,6 +90,7 @@ in vec4 vTint;
 in vec2 vUv;
 flat in ivec4 vInfo;
 flat in float vCloud;
+flat in vec3 vLamps;
 out vec4 color;
 uniform sampler2D uShade;
 uniform sampler2D uNoise;
@@ -93,6 +102,7 @@ uniform vec3 uSecond;
 uniform vec3 uThird;
 /** Brightness of the position lights and of the beacon. */
 uniform vec2 uLamps;
+uniform float uLampSeen;
 uniform vec3 uSunDir;
 ${GLSL_SKY}
 ${GLSL_LIGHT}
@@ -106,7 +116,7 @@ void main() {
   if (kind == CABIN) {
     // Behind tinted glass: plain light is enough.
     float lit = texture(uShadow, vSun) * vCloud * 0.35;
-    vec3 soft = mix(groundLight() * 0.9, uAmbientUp, 0.5 + 0.5 * n.y) * 0.45;
+    vec3 soft = (mix(groundLight() * 0.9, uAmbientUp, 0.5 + 0.5 * n.y) + vLamps * 0.7) * 0.45;
     color = vec4(vTint.rgb * (uSunColor * max(dot(n, uSunDir), 0.0) * lit + soft), 1.0);
     return;
   }
@@ -164,7 +174,7 @@ void main() {
   float nv = max(dot(n, -dir), 0.02);
   float edge = pow(1.0 - max(dot(h, -dir), 0.0), 5.0);
   vec3 sun = uSunColor * nl * shadow;
-  vec3 soft = mix(groundLight() * 0.9, uAmbientUp, 0.5 + 0.5 * n.y) * open;
+  vec3 soft = (mix(groundLight() * 0.9, uAmbientUp, 0.5 + 0.5 * n.y) + vLamps * (0.55 + 0.35 * n.y)) * open;
   vec3 first = mix(vec3(0.04), base, metal);
   vec3 c = base * (1.0 - metal) * (sun + soft);
   c += sun * min(glint(nh, max(rough, 0.12)), 20.0) * mix(first, vec3(1.0), edge) * 0.25;
@@ -177,7 +187,7 @@ void main() {
   }
   if (kind >= LAMP_RED) {
     vec3 lamp = kind == LAMP_GREEN ? vec3(0.05, 1.0, 0.35) : kind == LAMP_WHITE ? vec3(1.0, 0.95, 0.85) : vec3(1.0, 0.06, 0.03);
-    c = c * 0.5 + lamp * (0.06 + (kind == BEACON ? uLamps.y : uLamps.x));
+    c = c * 0.5 + lamp * (0.06 + (kind == BEACON ? uLamps.y : uLamps.x * uLampSeen));
   }
   color = vec4(c, 1.0);
 }`;
@@ -263,4 +273,34 @@ void main() {
   vec3 paint = mix(vec3(0.02), vec3(0.62), smoothstep(0.895, 0.90, share) * (1.0 - smoothstep(0.965, 0.97, share)));
   vec3 light = uSunColor * 0.35 + ambient(vec3(0.0, 0.3, 0.0));
   color = vec4(paint * light * cover, cover);
+}`;
+
+/** Glow of the lamps of an aircraft, each with the part of the sky that it shines into. */
+export const CRAFT_LAMP_VERTEX = /* glsl */ `
+/** 0 red, 1 green, 2 white at the tail, 3 beacon, 4 flash, 5 landing light. */
+in float aKind;
+/** Position lights, beacon, flashes, landing light. */
+uniform vec4 uShining;
+out vec3 vColor;
+${GLSL_SPARK}
+void main() {
+  vec3 p = (modelMatrix * vec4(position, 1.0)).xyz;
+  float way = length(p);
+  // Toward the eye in the axes of the aircraft: x right, y up, z back.
+  vec3 to = normalize(transpose(mat3(modelMatrix)) * -p);
+  int kind = int(aKind + 0.5);
+  float back = atan(to.x, -to.z);
+  vec3 tint = vec3(1.0, 0.92, 0.80);
+  float light = 0.0;
+  if (kind == 0) { tint = vec3(1.0, 0.04, 0.02); light = 0.30 * uShining.x * smoothstep(0.10, -0.03, back) * smoothstep(-2.0, -1.85, back); }
+  else if (kind == 1) { tint = vec3(0.05, 1.0, 0.35); light = 0.30 * uShining.x * smoothstep(-0.10, 0.03, back) * smoothstep(2.0, 1.85, back); }
+  else if (kind == 2) light = 0.28 * uShining.x * smoothstep(0.2, 0.45, to.z);
+  else if (kind == 3) { tint = vec3(1.0, 0.05, 0.02); light = 0.35 * uShining.y; }
+  else if (kind == 4) light = 3.2 * uShining.z;
+  else light = uShining.w * (0.4 * smoothstep(0.2, 0.9, -to.z) + 7.0 * smoothstep(0.90, 0.995, -to.z));
+  vec2 s = spark(way, 0.04, max(light, 0.0001));
+  s.y *= 0.4 + 0.6 * smoothstep(20.0, 200.0, way);
+  vColor = tint * s.y;
+  gl_Position = light > 0.004 ? projectionMatrix * viewMatrix * vec4(p, 1.0) : vec4(0.0, 0.0, -2.0, 1.0);
+  gl_PointSize = s.x;
 }`;

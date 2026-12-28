@@ -5,6 +5,7 @@ import { latToV, tileSpan } from '../../sim/math/mercator.ts';
 import type { CarWays } from '../../world/cars.ts';
 import type { RoadAnswer, RoadJob } from '../../world/road-worker.ts';
 import type { BridgeMesh, RoadIndex, RoadMesh } from '../../world/roads.ts';
+import { LAMP_LAYERS } from '../lamps/light.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { castMaterial } from '../scene-shadow.ts';
 import { away, layOut, passing, type Square, square } from '../squares.ts';
@@ -50,7 +51,8 @@ export class Roads {
   version = 0;
   private readonly parts: Part[] = [];
   private readonly bridges = new Set<Part>();
-  private readonly target = new THREE.WebGLArrayRenderTarget(PIXELS, PIXELS, SIZES.length, {
+  /** The last layers belong to the lamps: the ground shader has no room for one more texture. */
+  readonly target = new THREE.WebGLArrayRenderTarget(PIXELS, PIXELS, SIZES.length + LAMP_LAYERS, {
     depthBuffer: false,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,

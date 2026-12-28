@@ -179,5 +179,6 @@ void main() {
     c = roadPaint(int(vKind + 0.5), abs(vRoad.x), row, max(dist * 0.0011, 0.01), grain);
   }
   vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y * (n.y < -0.5 ? 0.55 : 1.0);
+  lit += lampLight(vPos, 0.0) * (n.y > 0.5 ? 1.0 : 0.3) + beamLight(vPos, n);
   color = vec4(inWeather(c, n.y * 0.75) * lit, 1.0);
 }`;

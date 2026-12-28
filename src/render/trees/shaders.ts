@@ -42,6 +42,7 @@ uniform vec2 uTreeLook;
 flat out vec3 vColor;
 flat out float vKind;
 flat out vec3 vLit;
+flat out vec3 vLamps;
 /** Share of the tree that this way of drawing shows. */
 flat out float vShown;
 ${GLSL_CLOUD_SHADOW}
@@ -100,6 +101,7 @@ void lightTree(Tree t) {
   // Crowns side by side never shade each other whole: gaps and thin leaves let some sun through.
   shade = mix(0.45, 1.0, shade);
   vLit = vec3(land.x * cloudShadow(t.foot) * shade, land.y, back * back * back);
+  vLamps = lampLight(t.foot, t.size.y * 0.35);
 }`;
 
 /** Trees as the sun sees them: flat pictures turned to it. */
@@ -152,6 +154,7 @@ const LEAVES = /* glsl */ `
 flat in vec3 vColor;
 flat in float vKind;
 flat in vec3 vLit;
+flat in vec3 vLamps;
 flat in float vShown;
 /** Light through leaves, depth of the hollows. */
 uniform vec2 uLeaves;
@@ -168,7 +171,7 @@ vec3 leaves(vec3 n, float open, float leaf) {
   base = mix(base, inWeather(base, n.y * 0.6 + 0.35), mix(0.35, 1.0, open));
   // Without the sun, light of the sky wanders from leaf to leaf into the hollows.
   float sky = hollow * mix(1.0 + 0.7 * leaf, 1.0, clamp(vLit.x, 0.0, 1.0));
-  vec3 c = base * (uSunColor * direct * vLit.x + ambient(n) * sky * vLit.y);
+  vec3 c = base * (uSunColor * direct * vLit.x + ambient(n) * sky * vLit.y + vLamps * hollow * 0.7);
   return c + through * uSunColor * vLit.x * leaf;
 }
 float grainAt(vec2 at) { return fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715)))); }`;

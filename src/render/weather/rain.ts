@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLSL_DEPTH, GLSL_LIGHT } from '../glsl.ts';
-import { DEPTH_KEYS, LIGHT_KEYS, pick, type Shared } from '../shared.ts';
+import { GLSL_LAMPS } from '../lamps/light.ts';
+import { DEPTH_KEYS, LAMP_KEYS, LIGHT_KEYS, pick, type Shared } from '../shared.ts';
 
 /** Most drops at a time, in a box of this size around the eye, m. */
 const MOST = 6500;
@@ -22,6 +23,10 @@ uniform float uTime;
 out vec2 vAt;
 out float vShare;
 out float vAway;
+/** Light of lamps around, and of the landing light, on this drop. */
+flat out vec3 vLamps;
+uniform float uOver;
+${GLSL_LAMPS}
 void main() {
   // Most drops are small; large ones fall faster, up to 9 m/s.
   float mm = 0.8 + 3.0 * aDrop.w * aDrop.w * aDrop.w;
@@ -45,6 +50,9 @@ void main() {
   vShare = edge * (size / wide) * mix(0.75, 1.0, uSnow) * smoothstep(uNearest, uNearest + 0.8, dist);
   vec4 seen = viewMatrix * vec4(p, 1.0);
   vAway = -seen.z;
+  vec3 to = uBeamAt.xyz - p;
+  // Drops send light on mostly the way it goes: before the landing light they are bright threads.
+  vLamps = lampLight(p, max(uOver + p.y, 0.0)) * 0.35 + beamLight(p, normalize(to)) * 0.10;
   gl_Position = vShare > 0.004 ? projectionMatrix * seen : vec4(0.0, 0.0, -2.0, 1.0);
 }`;
 
@@ -52,6 +60,7 @@ const FRAGMENT = /* glsl */ `
 in vec2 vAt;
 in float vShare;
 in float vAway;
+flat in vec3 vLamps;
 out vec4 color;
 uniform float uSnow;
 uniform sampler2D uDepth;
@@ -62,7 +71,7 @@ void main() {
   if (isCockpit(d) || (!isSky(d) && worldDepth(d) < vAway)) discard;
   float r = uSnow > 0.5 ? 1.0 - smoothstep(0.35, 1.0, length(vAt)) : (1.0 - abs(vAt.x)) * 1.6 * (1.0 - vAt.y * vAt.y);
   // Drops gather light from all around.
-  color = vec4(uAmbientUp * mix(1.15, 1.0, uSnow) + uSunColor * 0.25, 1.0) * vShare * r;
+  color = vec4(uAmbientUp * mix(1.15, 1.0, uSnow) + uSunColor * 0.25 + vLamps, 1.0) * vShare * r;
 }`;
 
 /** Falling rain and snow close to the eye. The mist farther away belongs to the air. */
@@ -75,6 +84,7 @@ export class Rain {
     uPixel: { value: 0.001 },
     uNearest: { value: 0.5 },
     uSnow: { value: 0 },
+    uOver: { value: 100 },
   };
   private readonly speed = new THREE.Vector3();
 
@@ -94,7 +104,7 @@ export class Rain {
       new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
         uniforms: {
-          ...pick(shared, 'uTime', ...DEPTH_KEYS, ...LIGHT_KEYS),
+          ...pick(shared, 'uTime', ...DEPTH_KEYS, ...LIGHT_KEYS, ...LAMP_KEYS),
           ...this.u,
           uDepth: depth,
         },
@@ -123,7 +133,10 @@ export class Rain {
     dt: number,
     pixel: number,
     nearest: number,
+    /** Height of the eye above the ground, m. */
+    over: number,
   ): void {
+    this.u.uOver.value = over;
     const share = Math.max(amount.rain, amount.snow);
     this.mesh.visible = share > 0.01;
     if (!this.mesh.visible) return;

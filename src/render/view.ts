@@ -11,6 +11,8 @@ import type { RoadIndex } from '../world/roads.ts';
 import { Grass } from './trees/grass.ts';
 import { type TreeShapes, Trees } from './trees/trees.ts';
 import type { TreeIndex } from '../world/trees.ts';
+import { GLOW_SPAN, Lamps } from './lamps/lamps.ts';
+import { type LampIndex, windowsLit } from '../world/lamps.ts';
 import { Landmarks } from './city/landmarks.ts';
 import { Roads } from './roads/roads.ts';
 import type { GroundScans } from './terrain/ground.ts';
@@ -41,7 +43,7 @@ import { Boats, type BoatShapes } from './life/boats.ts';
 import type { HarborIndex } from '../world/harbors.ts';
 import { Cars, type CarShapes } from './life/cars.ts';
 import { SceneShadow } from './scene-shadow.ts';
-import { createNoise, createShared, updateDepth } from './shared.ts';
+import { createNoise, createShared, LAMP_KEYS, pick, updateDepth } from './shared.ts';
 import { type Heavens, Sky } from './sky.ts';
 import { Stars } from './stars.ts';
 import { AircraftShadow } from './terrain/aircraft-shadow.ts';
@@ -88,6 +90,9 @@ const FAR = 900_000;
 /** Clouds move with the wind of the coast, m/s east and south. */
 const WIND = { x: 6, z: 2.5 };
 const REANCHOR = 4000;
+/** Landing light in the nose, from the center of mass, m, and where it points: a little down. */
+const NOSE = new THREE.Vector3(0, -0.25, -2.1);
+const AHEAD = new THREE.Vector3(0, -0.07, -1).normalize();
 
 export class ContextError extends Error {}
 
@@ -107,6 +112,7 @@ export class WorldView {
   private readonly shadow: SceneShadow;
   readonly cars: Cars;
   readonly boats: Boats;
+  readonly lamps: Lamps;
   readonly stats: FrameStats = {
     draws: 0,
     triangles: 0,
@@ -158,6 +164,8 @@ export class WorldView {
   /** Frame that the cars were last placed in. */
   private carsIn: LocalFrame | null = null;
   private inside = false;
+  /** Light of towns in the air around the camera. */
+  private town = 0;
 
   constructor(
     readonly canvas: HTMLCanvasElement,
@@ -182,6 +190,7 @@ export class WorldView {
       fields: { entries: AirportEntry[]; folder: string };
       parked: ParkedShapes;
       harbors: Listed<HarborIndex> | null;
+      lamps: Listed<LampIndex> | null;
       hulls: BoatShapes;
       cars: CarShapes;
       /** The night is without stars when their list could not be loaded. */
@@ -206,6 +215,8 @@ export class WorldView {
       depth: false,
     });
     this.renderer.autoClear = false;
+    // The ground reads 16 pictures and one more for its heights. That is allowed: each stage has 16 of its own.
+    this.renderer.capabilities.maxTextures = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS);
     this.renderer.info.autoReset = false;
     this.renderer.sortObjects = true;
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -268,12 +279,17 @@ export class WorldView {
     this.tellClouds();
     this.shadow = new SceneShadow(this.reversed);
     this.shadow.prepare(this.renderer);
-    Object.assign(mesh.material.uniforms, this.shadow.uniforms);
-    Object.assign(this.terrain.waterMesh.material.uniforms, this.shadow.uniforms);
+    Object.assign(mesh.material.uniforms, this.shadow.uniforms, pick(this.shared, ...LAMP_KEYS));
+    Object.assign(
+      this.terrain.waterMesh.material.uniforms,
+      this.shadow.uniforms,
+      pick(this.shared, ...LAMP_KEYS),
+    );
     const lit = {
       ...land.uniforms,
       ...this.shadow.uniforms,
       uLandMeter: water.uniforms.uLandMeter,
+      ...pick(this.shared, ...LAMP_KEYS),
     };
     this.city = new City(
       this.shared,
@@ -288,7 +304,12 @@ export class WorldView {
       ground.roads?.address ?? '',
     );
     Object.assign(mesh.material.uniforms, this.roads.uniforms);
-    this.cars = new Cars(this.shared, lit, this.terrain.ground, ground.cars);
+    const { entries, folder } = ground.fields;
+    this.lamps = new Lamps(this.shared, lit, this.roads.target, ground.lamps, entries, folder);
+    this.cars = new Cars(this.shared, lit, this.terrain.ground, ground.cars, {
+      uLit: this.lamps.lit,
+      uSpark: this.shared.uSpark,
+    });
     this.boats = new Boats(
       this.shared,
       lit,
@@ -296,6 +317,7 @@ export class WorldView {
       ground.harbors?.index ?? null,
       ground.harbors?.address ?? '',
       ground.hulls,
+      { uLit: this.lamps.lit, uAbove: this.lamps.above, uSea: this.lamps.sea },
     );
     this.roads.onWays = (square, ways) => {
       if (ways) this.cars.add(square, ways);
@@ -313,7 +335,6 @@ export class WorldView {
       ground.leaves,
     );
     this.grass = new Grass(this.shared, lit, this.terrain);
-    const { entries, folder } = ground.fields;
     this.airfields = new Airfields(this.shared, lit, entries, folder, ground.parked);
     this.compose();
   }
@@ -366,7 +387,11 @@ export class WorldView {
       world();
     };
     this.boats.onWake = this.boats.onDraw;
-    this.scene.add(this.airfields.group, this.cars.group, this.boats.group);
+    this.lamps.onDraw = () => {
+      this.timers.part('lamps');
+      world();
+    };
+    this.scene.add(this.airfields.group, this.cars.group, this.boats.group, this.lamps.group);
     this.grass.onDraw = () => {
       if (this.shadow.drawing) return;
       this.timers.part('grass');
@@ -391,6 +416,8 @@ export class WorldView {
     // See-through parts come last: the world behind them is there by then.
     add('aircraft', 40, [this.aircraft.glass], world);
     add('aircraft', 41, [this.aircraft.disc], world);
+    this.aircraft.glow.renderOrder = 42;
+    this.aircraft.glow.onBeforeRender = this.aircraft.disc.onBeforeRender;
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
     this.front.scene.add(this.bolt.halo, this.splashes.mesh, this.rain.mesh, this.cockpit.drops);
     add('sky', 32, [this.bolt.mesh], world);
@@ -435,6 +462,11 @@ export class WorldView {
   /** The weather as it is right now. */
   get weather(): Readonly<Weather> {
     return this.volume.now;
+  }
+
+  /** The sun is down. */
+  get isDark(): boolean {
+    return this.shared.uTrueSun.value.y < -0.02;
   }
 
   setHeavens(h: Heavens, hour: number): void {
@@ -518,10 +550,11 @@ export class WorldView {
     this.updateTerrain(shot.eye);
     // Without a size there is no way to tell which tiles the first picture needs.
     this.updateCity(this.frame.toLocal(shot.eye), 8);
+    this.updateLamps(shot, this.frame.toLocal(shot.eye), true);
     if (!this.planned && this.canvas.clientWidth > 1) {
-      const { terrain, city, roads, trees, boats, airfields } = this;
+      const { terrain, city, roads, trees, boats, airfields, lamps } = this;
       this.planned = terrain.plan(this.terrainView(shot.eye));
-      for (const p of [city, roads, trees, boats, airfields]) this.planned += p.planned;
+      for (const p of [city, roads, trees, boats, airfields, lamps]) this.planned += p.planned;
     }
     const done =
       this.canvas.clientWidth > 1 &&
@@ -530,7 +563,8 @@ export class WorldView {
       this.roads.settled &&
       this.trees.settled &&
       this.boats.settled &&
-      this.airfields.settled;
+      this.airfields.settled &&
+      this.lamps.settled;
     this.terrain.uploadsPerFrame = 2;
     return done;
   }
@@ -546,17 +580,21 @@ export class WorldView {
     const { renderer, camera } = this;
     const later = new THREE.Scene();
     // A program also depends on whether the shape has directions of its own.
-    const [plain, turned] = [['position'], ['position', 'normal']].map((names) => {
+    // The buildings name their corners differently.
+    const kinds = [['position'], ['position', 'normal'], ['aPlace']];
+    const [plain, turned, bare] = kinds.map((names) => {
       const g = new THREE.BufferGeometry();
       for (const n of names) {
         g.setAttribute(n, new THREE.Float32BufferAttribute(new Float32Array(9), 3));
       }
       return g;
-    }) as [THREE.BufferGeometry, THREE.BufferGeometry];
-    const { city, roads, boats, airfields, trees } = this;
+    }) as [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry];
+    const { city, roads, boats, airfields, trees, lamps } = this;
     const casts = [this.marks, trees].map((p) => p.later).flat();
-    for (const m of [city, roads, boats, airfields].flatMap((p) => p.later).concat(casts)) {
-      later.add(new THREE.Mesh(m.userData['normals'] ? turned : plain, m));
+    const parts = [city, roads, boats, airfields, lamps];
+    for (const m of parts.flatMap((p) => p.later).concat(casts)) {
+      const shape = m.userData['normals'] ? turned : city.later.includes(m) ? bare : plain;
+      later.add(new THREE.Mesh(shape, m));
     }
     const scenes = [this.scene, this.grass.scene, this.front.scene, later];
     const each = new Map<THREE.Material, THREE.Object3D>();
@@ -581,6 +619,7 @@ export class WorldView {
     await Promise.all(scenes.map((s) => compile(() => renderer.compileAsync(s, camera))));
     plain.dispose();
     turned.dispose();
+    bare.dispose();
   }
 
   /** Waits until the graphics chip has done everything it was given so far. */
@@ -626,8 +665,33 @@ export class WorldView {
     this.city.update(this.frame, eye, Math.min(1.4, this.settings.buildingsM / 14_000), uploads);
     const pixels = this.canvas.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
     this.airfields.update(this.frame, eye, pixels);
-    this.boats.update(this.frame, eye, this.shared.uTime.value);
+    this.boats.update(this.frame, eye, this.shared.uTime.value, this.frustum);
     this.trees.update(this.frame, eye, this.frustum, this.settings.treesM, uploads);
+  }
+
+  /** Lamps, windows and the landing light, as bright as the hour asks for. */
+  private updateLamps(shot: Shot, eye: Vec3, everything = false): void {
+    const { shared: s, lamps, renderer, hour } = this;
+    const height = this.target?.height ?? this.canvas.height;
+    const pixels = height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    const { lat, lon } = shot.eye;
+    lamps.over.value = Math.max(1, shot.eye.height - this.terrain.ground.at(lon, latToV(lat)));
+    lamps.update(renderer, this.frame, eye, shot.eye.height, pixels, hour, everything);
+    lamps.updateGlow(shot.eye);
+    // The glow in the air grows and fades over a kilometer or two of flight.
+    const near = lamps.town * Math.exp(-Math.max(0, shot.eye.height) / 6000);
+    const step = everything || shot.cut ? 1 : 1 - Math.exp(-shot.dt / 4);
+    this.town += (near - this.town) * step;
+    this.sky.setTown(this.town < 0.004 ? 0 : this.town);
+    const power = s.uLampPower.value;
+    s.uTown.value = lamps.glow;
+    s.uTownAt.value.set(lamps.glowAt.x, lamps.glowAt.y, 1 / GLOW_SPAN, power * 0.45);
+    const { homes, offices } = windowsLit(hour);
+    s.uWindows.value.set(homes, offices, power * 0.7);
+    const { group, pose } = this.aircraft;
+    const at = NOSE.clone().applyQuaternion(group.quaternion).add(group.position);
+    s.uBeamAt.value.set(at.x, at.y, at.z, pose.lamps.landing * power);
+    s.uBeamWay.value.copy(AHEAD).applyQuaternion(group.quaternion);
   }
 
   /** Draws the shadows of everything on the ground anew, where that is due. */
@@ -705,6 +769,7 @@ export class WorldView {
     aircraft.group.quaternion.copy(attitude);
     aircraft.group.updateMatrixWorld();
     aircraft.update(shot.inside);
+    aircraft.over.value = shot.aircraft.over;
     const { cockpit } = this;
     cockpit.group.visible = shot.inside;
     if (shot.inside) {
@@ -719,6 +784,7 @@ export class WorldView {
     this.rainNow(shot);
     this.tellClouds();
     this.sky.update(renderer, shot.eye.height);
+    this.updateLamps(shot, eye);
     this.drawWeather(shot, eye);
     this.stars?.update(this.sky.starsToLocal, target.height);
     if (this.options.clouds !== 0) this.volume.update(renderer, shot.dt, 1);
@@ -775,6 +841,8 @@ export class WorldView {
     this.timers.part('rain');
     const front = this.front.draw(renderer, camera, target);
     this.timers.part('final');
+    this.final.foggy = this.volume.now.fog > 0;
+    this.final.shine = this.options.off.has('glow') ? 0 : 0.16 * shared.uNight.value;
     this.final.draw(
       renderer,
       camera,
@@ -837,7 +905,15 @@ export class WorldView {
     const below = 1 - THREE.MathUtils.smoothstep(shot.eye.height, now.baseM + 50, now.baseM + 500);
     const amount = { rain: this.rainHere * below, snow: now.snow * below };
     const pixel = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / this.target!.height;
-    this.rain.update(amount, going, WIND, dt, pixel, shot.inside ? 2.4 : 0.4);
+    this.rain.update(
+      amount,
+      going,
+      WIND,
+      dt,
+      pixel,
+      shot.inside ? 2.4 : 0.4,
+      this.lamps.over.value,
+    );
     const ground = (east: number, south: number) => {
       const { lon, lat } = this.frame.toGeo({ x: eye.x + east, y: eye.y, z: eye.z + south });
       return this.terrain.ground.at(lon, latToV(lat)) - shot.eye.height;
@@ -910,6 +986,7 @@ export class WorldView {
     this.shadow.dispose();
     this.cars.dispose();
     this.boats.dispose();
+    this.lamps.dispose();
     this.aircraft.dispose();
     this.final.dispose();
     this.target?.dispose();

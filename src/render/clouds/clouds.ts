@@ -51,6 +51,14 @@ const float BEND = 1.0 / 12742000.0;
 float wayUp(float gap, float up) { return (sqrt(up * up + 4.0 * gap * BEND) - up) / (2.0 * BEND); }
 /** Structure inside of clouds; pictures that need no memory. For comparing, each can be turned off. */
 uniform vec2 uTry;
+uniform sampler2D uTown;
+uniform vec4 uTownAt;
+/** Light of the towns below that reaches a height, m above the sea. */
+vec3 townLight(vec2 at, float height) {
+  if (uTownAt.w <= 0.0) return vec3(0.0);
+  float n = textureLod(uTown, (uTownAt.xy + at) * uTownAt.z + 0.5, 0.0).r;
+  return vec3(1.0, 0.70, 0.42) * uTownAt.w * n * exp(-max(height, 0.0) / 900.0);
+}
 ${GLSL_SHOWERS}
 float forward(float mu) { return mix(phase(mu, 0.72), phase(mu, -0.18), 0.45) * 12.566 * 0.42 + 0.35; }
 
@@ -158,6 +166,8 @@ vec4 block(vec3 dir, float limit, float dither, out float far) {
       vec3 lit = uSunColor * sun * toward * powder * 0.86 + mix(uAmbientDown, uAmbientUp, 0.40 + 0.60 * h) * c.b;
       // Deep inside it is brighter toward the top, where the light comes from.
       lit *= glow * (1.0 + uTry.x * 0.42 * dir.y * deep);
+      // Towns shine on the undersides.
+      lit += townLight(dir.xz * t, p.y) * (1.0 - 0.75 * h) * exp(-h * deep * 1.6);
       if (uFlash.w > 0.0) {
         vec3 to = uFlash.xyz - dir * t;
         lit += vec3(0.72, 0.82, 1.15) * uFlash.w * exp(-dot(to, to) * 1.6e-7);
@@ -221,6 +231,7 @@ vec4 sheet(vec3 dir, float share, float height, bool ice, float limit, out float
   // A closed layer shows no sun from below.
   vec3 sun = uSunHigh * (gap > 0.0 && !ice ? 1.0 - smoothstep(0.6, 1.0, share) : 1.0);
   vec3 c = sun * toward * relief * 0.72 + uAmbientUp * (ice ? 0.35 : 0.62);
+  if (gap > 0.0 && !ice) c += townLight(dir.xz * far, height) * 2.0 * relief;
   vec3 clear = hazeThrough(dir, far);
   c = c * clear + hazeColor(dir) * (1.0 - clear);
   a *= 1.0 - smoothstep(120000.0, 260000.0, far);
@@ -275,6 +286,8 @@ vec4 fog(vec3 dir, float limit, float dither, out float far) {
       mist(q, eye + q.y, t, before);
       float shade = 0.35 * exp(-over * 0.004) + 0.65 * exp(-(over * 0.35 + before) * 0.016);
       vec3 lit = uSunColor * shade * toward * 0.80 + uAmbientUp * mix(0.62, 1.0, exp(-over * 0.008));
+      // From below: the thinner the fog above a street, the brighter it glows.
+      lit += townLight(p.xz, eye + p.y) * (0.35 + 1.5 * exp(-before * 0.02) * exp(-max(0.0, 90.0 - over) * 0.02));
       float part = through * (1.0 - keep);
       light += lit * part;
       depthSum += t * part;
@@ -431,6 +444,8 @@ export class Clouds {
         'uCloudSheets',
         'uFlash',
         'uSunHigh',
+        'uTown',
+        'uTownAt',
         ...DEPTH_KEYS,
         ...HAZE_KEYS,
         ...SHADOW_KEYS,

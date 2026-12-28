@@ -77,6 +77,7 @@ void main() {
 }`;
 
 export const TERRAIN_FRAGMENT = /* glsl */ `
+#define LAMPS_IN_ROADS
 precision highp sampler2DArray;
 in vec3 vPos;
 in vec3 vUvLayer;
@@ -95,8 +96,8 @@ ${GLSL_LIGHT}
 ${GLSL_PHOTO}
 ${GLSL_AIRPORT}
 ${GLSL_GROUND}
-${GLSL_LAND}
 ${GLSL_ROADS}
+${GLSL_LAND}
 ${GLSL_AIRCRAFT_SHADOW}
 
 void main() {
@@ -180,7 +181,8 @@ void main() {
   }
   float wet = uWeather.x * (1.0 - white);
   photo *= 1.0 - wet * mix(0.26, 0.42, paved);
-  vec3 c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * open);
+  vec3 lamps = lampLight(vPos, 0.0);
+  vec3 c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * open + lamps + beamLight(vPos, n));
   if (wet > 0.0) {
     // Wet pavement mirrors the sky, puddles more than the rest; soil and plants hardly do.
     vec3 dir = vPos / dist;
@@ -195,6 +197,8 @@ void main() {
     ray.y = max(ray.y, 0.02);
     c = mix(c, skyColor(normalize(ray)), mirror);
     c += uSunColor * sun * paved * wet * 1.5 * pow(max(dot(ray, uSunDir), 0.0), 60.0);
+    // Lamps draw long bright patches on it.
+    c += lamps * paved * wet * (0.05 + 0.5 * edge) * (0.4 + pool);
   }
   color = vec4(c, 1.0);
 }`;

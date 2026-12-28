@@ -149,7 +149,7 @@ void main() {
   // Blades of a low sun are lit from the side as well.
   float facing = 0.75 * max(uSunDir.y, 0.0) + 0.25 * length(uSunDir.xz) * (0.5 + 0.5 * r2.z);
   float glow = pow(max(dot(normalize(foot), uSunDir), 0.0), 3.0) * 0.6;
-  vLight = uSunColor * (facing + glow) * sun + ambient(n) * land.y;
+  vLight = uSunColor * (facing + glow) * sun + ambient(n) * land.y + lampLight(foot, 0.0) * 0.8 + beamLight(foot, vec3(0.0, 1.0, 0.0)) * 1.4;
   vColor = ground.rgb * ground.rgb * (0.8 + 0.45 * r2.z);
   vHead = r2.y < uHeads ? 1.0 : 0.0;
   vUp = up;

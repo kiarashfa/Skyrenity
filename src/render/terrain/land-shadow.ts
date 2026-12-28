@@ -6,6 +6,7 @@ import { type Land, LAND_LOW, type LandEntry } from '../../world/land.ts';
 import { forgetPixels } from '../forget.ts';
 import { Fullscreen } from '../fullscreen.ts';
 import { GLSL_FOG } from '../clouds/fog.ts';
+import { GLSL_LAMPS } from '../lamps/light.ts';
 import { GLSL_SCENE_SHADOW } from '../scene-shadow.ts';
 
 /** Rows of the shadow map that are worked out for one picture. */
@@ -215,7 +216,7 @@ export class LandShadow {
 
 /**
  * Share of sunlight and of the open sky at a place of the land, outside of the map all of both; and the
- * shadows of things that stand there.
+ * shadows of things that stand there, and the light of lamps.
  */
 export const GLSL_LAND = /* glsl */ `
 uniform sampler2D uLand;
@@ -224,4 +225,5 @@ vec2 landLight(vec2 at) {
   return mix(vec2(1.0), texture(uLand, at).rg, inside.x * inside.y);
 }
 ${GLSL_SCENE_SHADOW}
+${GLSL_LAMPS}
 `;

@@ -39,6 +39,7 @@ One command runs all parts in the right order:
 | `city` | `roads` (buildings end below bridges) | 4 min |
 | `landmarks` | `build` | a few seconds |
 | `airfield`, `harbors`, `trees` | `city`, `roads` | side by side, about 12 min |
+| `lamps` | `city`, `roads` | street lamps, red lamps on towers, course of far traffic; 4 min |
 | `chart` | `build` | a few seconds |
 
 The first build is slow because every picture is compressed. Finished pictures stay in `<raw>/encoded` and are used again, so keep that folder.
@@ -67,7 +68,7 @@ A region is sorted by kind, and nothing but its table of contents lies loose at 
 <region>/
   index.<mark>.json
   ground/      squares by level, coarse maps, map picture
-  airports/  city/  harbors/  landmarks/  roads/  trees/
+  airports/  city/  harbors/  lamps/  landmarks/  roads/  trees/
 ```
 
 Shared files follow the same rule: `aircraft/<model>`, `scenery/<kind>`, `vehicles/<kind>`. A new kind of file gets a folder of its own with a `SOURCES.md`, never a place beside the others. Names of folders are plain words in lowercase. Decide this before the first publication: every file that moves later has to be downloaded again.

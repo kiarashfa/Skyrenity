@@ -13,6 +13,7 @@ export function createShared() {
     uHaze: u(new THREE.Vector4(1e-5, 1400, 1, 1)),
     /** What plain air at sea level takes from each color in one meter. */
     uHazeTint: u(new THREE.Vector3()),
+    uLowAir: u(new THREE.Vector4()),
     uCloudA: u<THREE.Texture | null>(null),
     uCloudB: u<THREE.Texture | null>(null),
     uCloudMix: u(0),
@@ -50,6 +51,23 @@ export function createShared() {
     uKey: u(0.2),
     /** From 0 by day to 1 when only moon and stars are left. */
     uNight: u(0),
+    /** Light of lamps from above, and where its two maps lie; see lamps/shaders.ts. */
+    uLampMap: u<THREE.Texture | null>(null),
+    uLampAt: u(new THREE.Vector4()),
+    uLampSize: u(new THREE.Vector2(1, 1)),
+    uLampLayer: u(new THREE.Vector2()),
+    /** Light of an avenue for the eye of the hour, nothing by day. */
+    uLampPower: u(0),
+    /** Share of homes and of offices with lit windows, and how bright those are. */
+    uWindows: u(new THREE.Vector3()),
+    /** Lamps of all towns from above, and where the camera is in it (east, south, one over its length, light). */
+    uTown: u<THREE.Texture | null>(null),
+    uTownAt: u(new THREE.Vector4(0, 0, 1, 0)),
+    /** How points of light look, see lamps/spark.ts: pixels for one radian, light, how many are drawn, mist. */
+    uSpark: u(new THREE.Vector4(1000, 1, 1, 0)),
+    /** Landing light: place from the camera with its strength, and direction. */
+    uBeamAt: u(new THREE.Vector4()),
+    uBeamWay: u(new THREE.Vector3(0, 0, -1)),
   };
 }
 export type Shared = ReturnType<typeof createShared>;
@@ -58,7 +76,7 @@ export const pick = <K extends keyof Shared>(s: Shared, ...keys: K[]): Pick<Shar
   Object.fromEntries(keys.map((k) => [k, s[k]])) as Pick<Shared, K>;
 
 export const DEPTH_KEYS = ['uDepthK', 'uDepthRange'] as const;
-export const HAZE_KEYS = ['uSky', 'uGray', 'uHaze', 'uHazeTint'] as const;
+export const HAZE_KEYS = ['uSky', 'uGray', 'uHaze', 'uHazeTint', 'uLowAir'] as const;
 export const SHADOW_KEYS = [
   'uCloudA',
   'uCloudB',
@@ -66,6 +84,10 @@ export const SHADOW_KEYS = [
   'uCloudBox',
   'uCloudShift',
   'uSunDir',
+] as const;
+export const LAMP_KEYS = [
+  ...(['uLampMap', 'uLampAt', 'uLampSize', 'uLampLayer', 'uLampPower'] as const),
+  ...(['uWindows', 'uBeamAt', 'uBeamWay', 'uTown', 'uTownAt'] as const),
 ] as const;
 export const LIGHT_KEYS = ['uSunColor', 'uAmbientUp', 'uAmbientDown', 'uWeather'] as const;
 

@@ -24,7 +24,7 @@ from pathlib import Path
 LARGEST_FILE = 24_000_000
 LARGEST_REPOSITORY = 900_000_000
 MARK = re.compile(r"\.([0-9a-f]{10})\.\w+$")
-LISTS = ("airports", "city", "roads", "trees", "harbors")
+LISTS = ("airports", "city", "roads", "trees", "harbors", "lamps")
 # Names of folders on somebody's computer have no place in public files.
 PRIVATE = re.compile(rb"[A-Z]:[\\/]+Users|/home/[a-z]|/Users/[A-Z]", re.I)
 
@@ -51,12 +51,12 @@ Map data for [Skyrenity](https://kiarashfa.github.io/Skyrenity/). Each folder na
 | U.S. Geological Survey, The National Map | Aerial pictures far around the region | U.S. public domain |
 | USDA National Agriculture Imagery Program | Aerial pictures, colors of roofs | U.S. public domain |
 | ESA WorldCover 10 m 2021 v200 | Water and kinds of ground | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium; modified |
-| Federal Aviation Administration | Runways, approach lights | U.S. public domain |
+| Federal Aviation Administration | Runways and their lights | U.S. public domain |
 | OpenStreetMap | Taxiways, aprons, stands | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors |
-| Overture Maps | Buildings, roads, railways, bridges, piers | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors, Overture Maps Foundation, Microsoft, Esri |
+| Overture Maps | Buildings, roads, railways, bridges, piers, places of street lamps | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors, Overture Maps Foundation, Microsoft, Esri |
 | CTrees, tree heights of California 2020 | Trees | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); single trees worked out from the height map |
 
-The files in `airports`, `city`, `harbors` and `roads` are databases derived from OpenStreetMap and Overture Maps. They are offered under the Open Database License 1.0.
+The files in `airports`, `city`, `harbors`, `lamps` and `roads` are databases derived from OpenStreetMap and Overture Maps. They are offered under the Open Database License 1.0.
 """
 ASSETS_CREDITS = """# Third-party material
 
@@ -134,12 +134,13 @@ def region_files(pack):
             for e in own:
                 copied[f"airports/{e['file']}"] = e["bytes"]
                 copied[f"airports/{e['things']}"] = e["thingsBytes"]
+                copied[f"airports/{e['lamps']}"] = e["lampsBytes"]
         elif kind == "city":
             add(own["tiles"], "", "city"), add(own["blocks"], "block_", "city"), add(own["tall"], "tall_", "city")
         elif kind == "roads":
             add(own["tiles"], "", "roads"), add(own["bridges"], "bridge_", "roads")
         else:
-            add(own["tiles"], "", "trees" if kind == "trees" else "things")
+            add(own["tiles"], "", {"trees": "trees", "lamps": "lamps"}.get(kind, "things"))
         data = packed(own)
         index[kind] = named(f"{kind}/index.json", data)
         written[index[kind]] = data

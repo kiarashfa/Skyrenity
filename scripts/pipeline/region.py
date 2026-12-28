@@ -19,11 +19,11 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 # Parts in one row run at the same time. Roads come before the city: buildings end below their decks.
-ROWS = (("build",), ("roads",), ("city",), ("landmarks",), ("airfield", "harbors", "trees"), ("chart",))
+ROWS = (("build",), ("roads",), ("city",), ("landmarks",), ("airfield", "harbors", "trees"), ("lamps",), ("chart",))
 # Memory in GB of the script itself, and of each process that it starts.
-NEEDS = {"build": (5.0, 0.6), "roads": (4.0, 0.2), "city": (4.5, 0.3), "airfield": (0.2, 1.8), "harbors": (0.5, 0), "trees": (0.2, 0.25)}
+NEEDS = {"build": (5.0, 0.6), "roads": (4.0, 0.2), "city": (4.5, 0.3), "airfield": (0.2, 1.8), "harbors": (0.5, 0), "trees": (0.2, 0.25), "lamps": (2.5, 0)}
 # Parts that write their place into the list of the pack.
-NAMED = ("city", "roads", "trees", "harbors")
+NAMED = ("city", "roads", "trees", "harbors", "lamps")
 # Always left to the rest of the computer, GB.
 SPARE_FREE, SPARE_PROMISED = 1.5, 2.2
 

@@ -6,6 +6,7 @@ import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { castMaterial } from '../scene-shadow.ts';
 import { layOut, passing, type Square } from '../squares.ts';
+import { GLSL_TOWN, GLSL_TOWN_WALLS } from '../lamps/light.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
 
 /** Way at which thin parts such as the hangers of bridges are left out, m. */
@@ -21,11 +22,13 @@ out vec3 vPos;
 out vec3 vAt;
 out vec2 vLand;
 flat out vec4 vColor;
+${GLSL_TOWN}
 void main() {
   vPos = (modelMatrix * vec4(position, 1.0)).xyz;
   vAt = position;
   vColor = aColor;
   vLand = uLandEye + vPos.xz * uLandMeter;
+  vTown = townAround(vPos.xz);
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
 }`;
 
@@ -34,11 +37,13 @@ in vec3 vPos;
 in vec3 vAt;
 in vec2 vLand;
 flat in vec4 vColor;
+in float vTown;
 out vec4 color;
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LIGHT}
 ${GLSL_LAND}
+${GLSL_TOWN_WALLS}
 void main() {
   vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
   if (dot(n, vPos) > 0.0) n = -n;
@@ -47,13 +52,18 @@ void main() {
   vec2 land = landLight(vLand);
   float sun = land.x * cloudShadow(vPos) * sceneShadow(vPos, n);
   vec3 c = pow(vColor.rgb / 255.0, vec3(2.2)) * 0.82;
+  bool sign_ = vColor.a > 254.5;
   vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y;
   lit += uSunColor * max(uSunDir.y, 0.0) * sun * 0.10 * (1.0 - n.y);
+  lit += townOnWalls(vTown, vAt.y, n.y) * land.y;
+  // How high above the ground is not known; lamps reach the lower walls.
+  lit += lampLight(vPos + vec3(n.x, 0.0, n.z) * 4.0, 2.0) * (n.y > 0.35 ? 0.15 : 0.55) + beamLight(vPos, n);
   c = inWeather(c, n.y);
   vec3 shown = c * lit;
+  if (sign_) shown += c * uWindows.z * 1.3;
   // Walls of this color are glass from the ground to the roof.
   bool hall = distance(vColor.rgb, vec3(46.0, 56.0, 62.0)) < 0.5;
-  if ((hall || vColor.a > 0.5) && abs(n.y) < 0.6) {
+  if ((hall || vColor.a > 0.5) && !sign_ && abs(n.y) < 0.6) {
     // Bands of windows, one for each floor. Far away they are a mean gray.
     float high = hall ? 3.6 : vColor.a * 0.05;
     float w = max(fwidth(vAt.y) / high, 0.002);
@@ -75,6 +85,15 @@ void main() {
     float mirror = 0.22 + 0.7 * pow(1.0 - max(dot(-dir, n), 0.0), 5.0);
     vec3 street = vec3(hall ? 0.34 : 0.09) * (uSunColor * max(uSunDir.y, 0.0) * sun * 0.7 + uAmbientUp * 0.5);
     vec3 glass = vec3(0.03, 0.036, 0.042) * (hall ? 2.4 : 1.0) * lit + mix(skyColor(normalize(ray)), street, down) * mirror;
+    if (uWindows.z > 0.0) {
+      // Halls are lit as a whole, floors of towers in parts.
+      float along = dot(vAt.xz, normalize(vec2(-n.z, n.x)));
+      vec2 room = floor(vec2(along / 9.0, vAt.y / high));
+      float luck = fract(sin(dot(room, vec2(12.9898, 78.233))) * 43758.5453);
+      float many = smoothstep(0.3, 0.9, w);
+      float share = hall ? 0.8 + 0.2 * f : mix(step(luck, uWindows.y * 0.9), uWindows.y * 0.7, many) * (0.6 + 0.6 * f);
+      glass += mix(vec3(1.0, 0.84, 0.60), vec3(0.95, 0.97, 1.0), fract(luck * 9.0) * 0.6) * share * uWindows.z * (hall ? 0.42 : 0.7);
+    }
     shown = mix(shown, glass, band);
   }
   color = vec4(shown, 1.0);

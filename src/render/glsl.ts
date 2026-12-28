@@ -31,6 +31,8 @@ vec3 skyColor(vec3 dir) { return mix(textureLod(uSky, skyUv(dir), 0.0).rgb, uGra
 export const GLSL_HAZE = /* glsl */ `
 uniform vec4 uHaze;
 uniform vec3 uHazeTint;
+/** Color of the low air after sunset, and how far it takes the place of the glowing horizon. */
+uniform vec4 uLowAir;
 /** Share of light that still arrives, per color. Mist lies low, plain air reaches up much farther. */
 vec3 hazeThrough(vec3 dir, float dist) {
   vec2 dh = dir.y * dist / vec2(uHaze.y, 8000.0);
@@ -38,10 +40,14 @@ vec3 hazeThrough(vec3 dir, float dist) {
   vec2 met = (1.0 - exp(-dh)) / dh * uHaze.zw * dist;
   return exp(-uHaze.x * met.x - uHazeTint * met.y);
 }
-/** Color of the air itself: the sky just above the horizon in the same direction. */
+/**
+ * Color of the air itself: the sky just above the horizon in the same direction. After sunset that glows high up and far
+ * away, while the air over the land lies in the shadow of the earth and only has the light of the whole sky.
+ */
 vec3 hazeColor(vec3 dir) {
   vec2 flat2 = normalize(dir.xz + 1e-5);
-  return skyColor(normalize(vec3(flat2.x, max(dir.y, 0.012), flat2.y)));
+  vec3 there = skyColor(normalize(vec3(flat2.x, max(dir.y, 0.012), flat2.y)));
+  return mix(there, min(there, uLowAir.rgb), uLowAir.a);
 }
 `;
 

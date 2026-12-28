@@ -51,6 +51,8 @@ export interface PackIndex {
   landmarks?: LandmarkIndex;
   /** List of the piers and boats. */
   harbors?: string;
+  /** List of the lamps and of the roads with far traffic. */
+  lamps?: string;
   /** List of the trees. */
   trees?: string;
   /** The coarse map of the whole region. */

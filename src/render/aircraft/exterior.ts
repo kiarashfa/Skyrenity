@@ -1,9 +1,11 @@
 import * as THREE from 'three';
+import { SPARK_FRAGMENT } from '../lamps/spark.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { SunShadow } from '../sun-shadow.ts';
 import type { ExteriorModel } from './load.ts';
 import { drawPaint, type PaintScheme, type SheetLines } from './paint.ts';
 import {
+  CRAFT_LAMP_VERTEX,
   DEPTH_VERTEX,
   DISC_FRAGMENT,
   DISC_VERTEX,
@@ -28,7 +30,8 @@ export interface AircraftPose {
   /** How far each wheel is pushed up, m, and how far it has rolled, rad: nose, left, right. */
   wheels: { up: number; rolled: number }[];
   /** Brightness of the position lights and the beacon. */
-  lamps: { position: number; beacon: number };
+  /** Brightness of the position lights, of the red beacon and of the white flashes; landing light on or off. */
+  lamps: { position: number; beacon: number; strobe: number; landing: number };
 }
 
 export const restingPose = (): AircraftPose => ({
@@ -40,7 +43,7 @@ export const restingPose = (): AircraftPose => ({
   steer: 0,
   propeller: { angle: 0, speed: 0 },
   wheels: [0, 1, 2].map(() => ({ up: 0, rolled: 0 })),
-  lamps: { position: 0.6, beacon: 0 },
+  lamps: { position: 0.6, beacon: 0, strobe: 0, landing: 0 },
 });
 
 /** The shutter stays open for this long, s. */
@@ -68,6 +71,13 @@ export class Exterior {
   private readonly inside = { value: 0 };
   private readonly spin = { value: new THREE.Vector3(0, 1, TIP) };
   private readonly lamps = { value: new THREE.Vector2() };
+  /** Position lights, beacon, flashes and landing light, as they shine around. */
+  private readonly seen = { value: 1 };
+  private readonly shining = { value: new THREE.Vector4() };
+  /** The glow around its lamps, seen from outside. */
+  readonly glow: THREE.Points;
+  /** Height above the ground, m. */
+  readonly over = { value: 100 };
   private readonly colors = {
     uBase: { value: new THREE.Color() },
     uSecond: { value: new THREE.Color() },
@@ -127,6 +137,9 @@ export class Exterior {
           uShade: { value: model.shade },
           uInside: this.inside,
           uLamps: this.lamps,
+          uLampSeen: this.seen,
+          uOver: this.over,
+          ...pick(shared, 'uLampMap', 'uLampAt', 'uLampSize', 'uLampLayer', 'uLampPower'),
         },
         { side: THREE.FrontSide },
       ),
@@ -141,10 +154,23 @@ export class Exterior {
         blended,
       ),
     );
+    this.glow = new THREE.Points(
+      lampShape(model.skin),
+      program(
+        CRAFT_LAMP_VERTEX,
+        SPARK_FRAGMENT,
+        { ...pick(shared, 'uSpark'), uShining: this.shining },
+        {
+          ...blended,
+          blendDst: THREE.OneFactor,
+        },
+      ),
+    );
+    this.glow.frustumCulled = false;
     this.disc.position.copy(model.hinges['blades']!.at);
     const inner = new THREE.Group();
     inner.position.copy(center).negate();
-    inner.add(this.skin, this.glass, this.disc);
+    inner.add(this.skin, this.glass, this.disc, this.glow);
     this.group.add(inner);
     for (const m of [this.skin, this.glass, this.disc]) m.frustumCulled = false;
 
@@ -204,7 +230,11 @@ export class Exterior {
     turn('noseWheel', -nose.rolled, strut);
     turn('wheelLeft', -left.rolled, turn('gearLeft', -left.up / LEG));
     turn('wheelRight', -right.rolled, turn('gearRight', right.up / LEG));
+    // In the sun a lamp of an aircraft hardly shows.
+    this.seen.value = 0.25 + 0.75 * this.shared.uNight.value;
     this.lamps.value.set(p.lamps.position, p.lamps.beacon);
+    this.shining.value.set(p.lamps.position, p.lamps.beacon / 5, p.lamps.strobe, p.lamps.landing);
+    this.glow.visible = !inside;
     this.inside.value = inside ? 1 : 0;
     this.glass.visible = !inside;
   }
@@ -237,4 +267,44 @@ export class Exterior {
     this.model.shade.dispose();
     for (const m of [this.skin, this.glass, this.disc]) m.geometry.dispose();
   }
+}
+
+/** Finds the lamps in the shape and puts a point of light just outside of each; white flashes sit at the tips. */
+function lampShape(skin: THREE.BufferGeometry): THREE.BufferGeometry {
+  const [place, info] = [skin.getAttribute('position'), skin.getAttribute('aInfo')];
+  const found: { kind: number; at: THREE.Vector3; n: number }[] = [];
+  const v = new THREE.Vector3();
+  for (let k = 0; k < (info?.count ?? 0); k++) {
+    // As the shape numbers them: 4 red, 5 green, 6 white, 7 beacon.
+    const kind = Math.round(info.getY(k)) - 4;
+    if (kind < 0 || kind > 3) continue;
+    v.fromBufferAttribute(place, k);
+    let f = found.find(
+      (o) => o.kind === kind && o.at.clone().divideScalar(o.n).distanceTo(v) < 0.4,
+    );
+    if (!f) found.push((f = { kind, at: new THREE.Vector3(), n: 0 }));
+    f.at.add(v);
+    f.n++;
+  }
+  const [places, kinds]: [number[], number[]] = [[], []];
+  const add = (kind: number, x: number, y: number, z: number) => {
+    places.push(x, y, z);
+    kinds.push(kind);
+  };
+  for (const { kind, at, n } of found) {
+    at.divideScalar(n);
+    const side = Math.sign(at.x);
+    if (kind < 2) {
+      // Only those at the tips of the wings.
+      if (Math.abs(at.x) < 4 || kinds.includes(kind)) continue;
+      add(kind, at.x + side * 0.06, at.y, at.z - 0.04);
+      add(4, at.x + side * 0.05, at.y + 0.02, at.z + 0.12);
+    } else if (kind === 2) add(2, at.x, at.y, at.z + 0.08);
+    else add(3, at.x, at.y + 0.08, at.z);
+  }
+  add(5, 0, -0.3, 0.15);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(places, 3));
+  g.setAttribute('aKind', new THREE.Float32BufferAttribute(kinds, 1));
+  return g;
 }

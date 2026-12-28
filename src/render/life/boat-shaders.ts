@@ -94,6 +94,7 @@ uniform vec3 uOwn[${2 * BLOCKS}];
 uniform int uOwnCount;
 /** Height of the red bottom above the water, m. */
 uniform float uBoot;
+uniform vec3 uWindows;
 ${GLSL_LIGHT}
 ${GLSL_BLOCKS}
 const vec3 PAINT[8] = vec3[8](vec3(0.62), vec3(0.62), vec3(0.58, 0.56, 0.50), vec3(0.62), vec3(0.02, 0.04, 0.13), vec3(0.30, 0.02, 0.02),
@@ -176,6 +177,8 @@ void main() {
   n *= side;
   vec3 base = pow(vRaw / 255.0, vec3(2.2)) * 0.85;
   float gloss = 0.035;
+  /** Light behind windows. */
+  float shine = 0.0;
   float through = 0.0;
   vec3 p = vModel;
   // One answer for a whole face, also where it stands at just 45 degrees.
@@ -203,11 +206,13 @@ void main() {
     base = mix(base, vec3(0.20, 0.09, 0.04), smoothstep(0.66, 0.9, stain.y) * 0.35);
     base = mix(base, vec3(0.014, 0.018, 0.022), pane);
     gloss = mix(0.035, 0.12, pane);
+    shine = pane * step(0.35, chance(vec3(floor(q), vChance * 60.0)));
   } else if (vPart == 5) {
     float px = fwidth(u);
     float bar = stripe(fract(u / 1.45), 0.5, 0.045, px * 0.5 + 0.004);
     base = mix(vec3(0.012, 0.017, 0.021), vec3(0.5), bar * (1.0 - smoothstep(0.4, 1.5, px)));
     gloss = 0.13;
+    shine = 0.35 * (1.0 - bar);
   } else if (vPart == 6) {
     base = SIDES[int(fract(vChance * 3.0) * 6.99)];
     float px = fwidth(p.y);
@@ -279,6 +284,9 @@ void main() {
   vec3 sky = skyColor(normalize(vec3(ray.x, abs(ray.y) + 0.03, ray.z)));
   c += sky * gloss * (1.0 + 7.0 * glance) * vLit.y * open;
   c += uSunColor * lit * step(0.06, gloss) * 1.2 * pow(max(dot(ray, uSunDir), 0.0), 90.0);
+  // Somebody is on board of every sixth small boat.
+  if (uOwnCount == 0) shine *= step(fract(vChance * 13.0), 0.17);
+  c += vec3(1.0, 0.78, 0.48) * shine * uWindows.z;
   color = vec4(c, 1.0);
 }`;
 

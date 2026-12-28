@@ -109,6 +109,47 @@ vec4 mirroredLand(vec3 ray, vec2 land, float level, vec3 lightFlat) {
   return vec4(mix(far, c, air), best);
 }
 
+/**
+ * Lamps of the towns in the mirror: each wave sends the eye along its own ray, and the ray gathers the lamps that it
+ * passes at their height. spread is how far the slopes within a pixel scatter it.
+ */
+vec3 mirroredLamps(vec3 ray, vec2 land, float level, float spread) {
+  if (uLampPower <= 0.0 || ray.y > 0.32) return vec3(0.0);
+  vec2 way = normalize(ray.xz);
+  float rise = ray.y / max(length(ray.xz), 0.1);
+  vec3 sum = vec3(0.0);
+  float left = 1.0;
+  // Looks at the same distances from everywhere would show copies of the map: each wave begins with another one.
+  float ripple = texture(uNoise, vGround * 0.23 + uTime * vec2(0.031, 0.022)).z - 0.5;
+  // Far away only longer waves can still be told apart.
+  ripple += texture(uNoise, vGround.yx * 0.029 - uTime * vec2(0.005, 0.007)).x - 0.5;
+  float t = 46.0 * pow(1.75, clamp(ripple * 2.0 + 0.5, 0.0, 1.0));
+  for (int k = 0; k < 9; k++) {
+    // Too high above all lamps by now.
+    if (rise * t > 60.0 + 260.0 * spread + t * (spread * 2.0 + 0.03)) break;
+    vec2 q = (vPos.xz + way * t - uLampAt.zw) / uLampSize.y;
+    if (max(abs(q.x), abs(q.y)) > 0.49) break;
+    vec3 e = textureLod(uLampMap, vec3(q + 0.5, uLampLayer.y), 0.0).rgb;
+    float bright = max(e.r, e.g);
+    if (bright > 0.004) {
+      float ground = textureLod(uLandHeights, land + way * t * uLandMeter, max(0.0, log2(t * 0.004))).r + ${LAND_LOW.toFixed(1)};
+      // Lamps over the water hang on bridges, much higher than this.
+      e *= smoothstep(0.4, 1.6, ground);
+      bright = max(e.r, e.g);
+      // How far above or below the lamps the ray goes by, against how blurred it is there.
+      float off = rise * t + level - ground - 9.0;
+      float wide = 7.0 + t * (0.012 + spread * 0.9);
+      sum += left * e * exp(-off * off / (wide * wide)) * 9.0 / wide;
+      // Houses of the first rows hide those behind.
+      left *= exp(-bright * 2.2);
+    }
+    t *= 1.75;
+  }
+  // Many lamps side by side do not get brighter than a lamp.
+  sum *= 13.0;
+  return sum * uLampPower / (1.0 + 1.9 * max(sum.r, sum.g));
+}
+
 /** Clouds in the mirror: one look at the middle of their layer. */
 vec4 mirroredCloud(vec3 ray) {
   if (ray.y < 0.04 || uCloudBox.x <= 0.0) return vec4(0.0);
@@ -177,6 +218,7 @@ vec3 water(vec3 dir, float dist, vec2 at, vec2 land, float level, float share, f
     vec4 hill = mirroredLand(ray, land, level, flatLight * 0.55);
     image = mix(image, hill.rgb, hill.a);
   }
+  image += mirroredLamps(ray, land, level, sigma);
 
   // Lagoons, canals and ponds are deeper than the map of the sea floor knows, except at their edge.
   depth = max(depth, ${LEAST_DEPTH.toFixed(2)} * (1.0 - ocean) * smoothstep(0.3, 0.75, share));

@@ -25,8 +25,15 @@ import { pick, type Shared } from './shared.ts';
 const SUN = 20;
 /** Light of the full moon against the sun. */
 const MOON = 2.1e-6;
+/** From 0 at `a` to 1 at `b`, softly. */
+const step = (a: number, b: number, v: number): number => {
+  const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
 /** The sky is never quite black: the air glows a little, and far lamps shine on it. */
 const NIGHT: Rgb = [0.9e-7, 1.15e-7, 1.6e-7];
+/** What the air over a large town adds to that. */
+const TOWN: Rgb = [1.35e-6, 0.95e-6, 0.65e-6];
 /** Light that clouds and bright things around send into the shade, as share of the sunlight. */
 const FILL = 0.1;
 /** Mean brightness of a view over land and sea at noon, as the final picture measures it. */
@@ -314,6 +321,14 @@ export class Sky {
     Object.assign(this.clouds, { shut, base, top, middle, middleM });
   }
 
+  /** How much light of towns the air around holds, 0 to about 1. */
+  private town = 0;
+  setTown(share: number): void {
+    if (Math.abs(share - this.town) < 0.015 && (share > 0 || !this.town)) return;
+    this.town = share;
+    this.last.h = -1e9;
+  }
+
   /** Redraws the table when sun, moon or height changed enough to be seen. */
   update(renderer: THREE.WebGLRenderer, height: number): boolean {
     const { shared, last } = this;
@@ -346,7 +361,8 @@ export class Sky {
     // While the sun is up the light of the moon does not count.
     const moonPower = sun.y < 0 && moon.y > -0.2 ? SUN * MOON * this.share : 0;
     if (moonPower) air.skyLight(0, moon.y).forEach((v, c) => (sky[c]! += v * moonPower));
-    NIGHT.forEach((v, c) => (sky[c]! += v * Math.PI));
+    const dark = NIGHT.map((v, c) => v + TOWN[c]! * this.town * (1 + 2 * this.clouds.shut)) as Rgb;
+    dark.forEach((v, c) => (sky[c]! += v * Math.PI));
     const key = byMoon ? moon : sun;
     const power = byMoon ? moonPower : SUN;
     const direct = (h: number) => air.sunlight(h, key.y).map((v) => v * power) as Rgb;
@@ -391,6 +407,10 @@ export class Sky {
     up.lerp(new THREE.Vector3(0.96, 1, 1.09).multiplyScalar(pale), 0.85 * shut * shut);
     this.plain.up.copy(up);
     this.plain.gray.copy(up).multiplyScalar(0.9);
+    // From about 1 degree below the horizon on the low air is in the shadow, until night has the same dark everywhere.
+    const deg = (Math.asin(sun.y) * 180) / Math.PI;
+    const share = step(-1, -7, deg) * (1 - step(-14, -19, deg));
+    shared.uLowAir.value.set(up.x * 1.6, up.y * 1.6, up.z * 1.6, share * 0.8);
     const g = this.plain.gray;
     shared.uGray.value.set(g.x, g.y, g.z, shut ** 2 * below);
     shared.uAmbientDown.value
@@ -402,7 +422,7 @@ export class Sky {
     u.uSunAt.value.copy(sun);
     u.uMoonAt.value.copy(moon);
     u.uPower.value.set(sun.y > -0.35 ? SUN * eye : 0, moonPower * eye);
-    u.uGlowing.value.fromArray(NIGHT).multiplyScalar(eye);
+    u.uGlowing.value.fromArray(dark).multiplyScalar(eye);
     u.uHeight.value = height;
     u.uDisk.value.fromArray(air.sunlight(height, sun.y)).multiplyScalar(Math.min(SUN * out, 60));
     // Pale by day; at night as bright as the eye bears while it still sees the dark plains.

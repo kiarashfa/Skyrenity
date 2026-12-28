@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Fullscreen } from './fullscreen.ts';
 import { GLSL_DEPTH, GLSL_HAZE, GLSL_SKY } from './glsl.ts';
+import { Glow } from './glow.ts';
 import { DEPTH_KEYS, HAZE_KEYS, pick, type Shared } from './shared.ts';
 
 const BLEND = /* glsl */ `
@@ -82,19 +83,22 @@ vec3 blend(vec2 uv, vec3 c, float d) {
 const TONE = /* glsl */ `
 uniform float uExposure;
 uniform float uNight;
+uniform vec3 uTrueSun;
 uniform sampler2D uAdapted;
 /** How far the eye has opened for what is in view. The cabin follows only half the way. */
 float opened(bool cabin) {
   float a = texelFetch(uAdapted, ivec2(0), 0).r;
   return uExposure * (cabin ? sqrt(a) : a);
 }
-/** Film-like curve: a soft shoulder that keeps bright skies colored. */
-vec3 tone(vec3 c, float exposure) {
+/** Film-like curve: a soft shoulder that keeps bright skies colored. lamps is 0 in the cabin, 1 outside. */
+vec3 tone(vec3 c, float exposure, float lamps) {
   c *= exposure;
   c = max(c, 0.0);
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   // In dim light the eye loses colors, and what is left looks blue. Lamps keep theirs.
-  float dim = uNight * 0.55 * (1.0 - smoothstep(0.02, 0.26, l));
+  // What a lamp lights is warm; moonlight is not. The last glow of the sun is no lamp.
+  float lamp = smoothstep(1.25, 2.2, c.r / max(c.b, 1e-4)) * smoothstep(-0.17, -0.26, uTrueSun.y) * lamps;
+  float dim = uNight * 0.55 * (1.0 - smoothstep(0.02, 0.26, l)) * (1.0 - lamp);
   c = mix(c, l * vec3(0.72, 0.97, 1.5), dim);
   vec3 m = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
   float ml = (l * (2.51 * l + 0.03)) / (l * (2.43 * l + 0.59) + 0.14);
@@ -107,12 +111,37 @@ vec3 toScreen(vec3 c) {
 float grain(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))) - 0.5; }
 `;
 
+/** What shines so brightly that the eye sees a glow around it, in the units of the finished picture. */
+const BRIGHT = /* glsl */ `
+in vec2 vUv;
+out vec4 color;
+${BLEND}
+${TONE}
+void main() {
+  float d = textureLod(uDepth, vUv, 0.0).r;
+  color = vec4(0.0, 0.0, 0.0, 1.0);
+  // The cabin has small lamps of its own that must stay sharp.
+  if (isCockpit(d)) return;
+  // Four looks between pixels see all sixteen that belong to this one: no lamp is missed, so none flickers.
+  vec3 c = vec3(0.0);
+  for (int k = 0; k < 4; k++) c += textureLod(uScene, vUv + (vec2(float(k & 1), float(k >> 1)) * 2.0 - 1.0) * uPixel, 0.0).rgb;
+  c = blend(vUv, c * 0.25, d) * opened(false);
+  float l = max(c.r, max(c.g, c.b));
+  color.rgb = min(c * max(l - 0.35, 0.0) / max(l, 1e-4), vec3(6.0));
+}`;
+
+const GLOWING = /* glsl */ `
+uniform sampler2D uGlow;
+uniform float uGlows;
+`;
+
 const DIRECT = /* glsl */ `
 in vec2 vUv;
 out vec4 color;
 uniform float uSharpen;
 ${BLEND}
 ${TONE}
+${GLOWING}
 void main() {
   vec3 c = textureLod(uScene, vUv, 0.0).rgb;
   float d = textureLod(uDepth, vUv, 0.0).r;
@@ -126,7 +155,12 @@ void main() {
     // Held inside the range of the neighbors, so edges get crisp without halos.
     c = clamp(c + (c - (a + b + e + f) * 0.25) * uSharpen, lo, hi);
   }
-  vec3 o = toScreen(tone(blend(vUv, c, d), opened(isCockpit(d))));
+  bool cabin = isCockpit(d);
+  float open = opened(cabin);
+  c = blend(vUv, c, d);
+  // A window frame before a bright town gets some of it as well: it is the eye that glows, not the town.
+  if (uGlows > 0.0) c += textureLod(uGlow, vUv, 0.0).rgb * uGlows * (cabin ? 0.4 : 1.0) / open;
+  vec3 o = toScreen(tone(c, open, cabin ? 0.0 : 1.0));
   vec2 v = vUv - 0.5;
   o *= 1.0 - dot(v, v) * 0.22;
   color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
@@ -247,14 +281,16 @@ uniform sampler2D uPictureIn;
 uniform vec2 uPixel;
 uniform float uSharpen;
 ${TONE}
+${GLOWING}
 void main() {
   float e = opened(false);
-  vec3 c = tone(textureLod(uPictureIn, vUv, 0.0).rgb, e);
-  vec3 s = tone(textureLod(uPictureIn, vUv + vec2(uPixel.x, 0.0), 0.0).rgb, e)
-    + tone(textureLod(uPictureIn, vUv - vec2(uPixel.x, 0.0), 0.0).rgb, e)
-    + tone(textureLod(uPictureIn, vUv + vec2(0.0, uPixel.y), 0.0).rgb, e)
-    + tone(textureLod(uPictureIn, vUv - vec2(0.0, uPixel.y), 0.0).rgb, e);
+  vec3 c = tone(textureLod(uPictureIn, vUv, 0.0).rgb, e, 1.0);
+  vec3 s = tone(textureLod(uPictureIn, vUv + vec2(uPixel.x, 0.0), 0.0).rgb, e, 1.0)
+    + tone(textureLod(uPictureIn, vUv - vec2(uPixel.x, 0.0), 0.0).rgb, e, 1.0)
+    + tone(textureLod(uPictureIn, vUv + vec2(0.0, uPixel.y), 0.0).rgb, e, 1.0)
+    + tone(textureLod(uPictureIn, vUv - vec2(0.0, uPixel.y), 0.0).rgb, e, 1.0);
   c = clamp(c + (c - s * 0.25) * uSharpen, 0.0, 1.0);
+  if (uGlows > 0.0) c = 1.0 - (1.0 - c) * exp(-textureLod(uGlow, vUv, 0.0).rgb * uGlows);
   vec3 o = toScreen(c);
   vec2 v = vUv - 0.5;
   o *= 1.0 - dot(v, v) * 0.22;
@@ -268,6 +304,11 @@ export class FinalPicture {
   private readonly temporal: Fullscreen;
   private readonly show: Fullscreen;
   private readonly adapt: Fullscreen;
+  private readonly bright: Fullscreen;
+  private readonly glow: Glow;
+  /** How strongly bright things glow; nothing is drawn for it at 0. */
+  shine = 0;
+  private glowed = false;
   private readonly eyes = [0, 1].map(
     () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false }),
   );
@@ -297,22 +338,28 @@ export class FinalPicture {
     uAdapted: { value: null as THREE.Texture | null },
     uBeforeEye: { value: null as THREE.Texture | null },
     uPassed: { value: 0 },
+    uGlow: { value: null as THREE.Texture | null },
+    uGlows: { value: 0 },
   };
   private mixed: THREE.WebGLRenderTarget | null = null;
   private past: THREE.WebGLRenderTarget[] = [];
   private turn = 0;
   private fresh = true;
+  /** Fog lies on the land: it can stand behind the own aircraft from everywhere. */
+  foggy = false;
 
   constructor(private readonly shared: Shared) {
     const all = {
       ...this.u,
-      ...pick(shared, 'uExposure', 'uNight', 'uKey', ...DEPTH_KEYS, ...HAZE_KEYS),
+      ...pick(shared, 'uExposure', 'uNight', 'uTrueSun', 'uKey', ...DEPTH_KEYS, ...HAZE_KEYS),
     };
     this.direct = new Fullscreen(DIRECT, all);
     this.combine = new Fullscreen(COMBINE, all);
     this.temporal = new Fullscreen(TEMPORAL, all);
     this.show = new Fullscreen(SHOW, all);
     this.adapt = new Fullscreen(ADAPT, all);
+    this.bright = new Fullscreen(BRIGHT, all);
+    this.glow = new Glow(this.bright);
   }
 
   cut(): void {
@@ -346,7 +393,7 @@ export class FinalPicture {
     u.uFront.value = front;
     u.uHasFront.value = front ? 1 : 0;
     const [box, eye] = [this.shared.uCloudBox.value, this.shared.uCloudShift.value.y];
-    const among = eye > box.y - 50 && eye < box.z + 50;
+    const among = this.foggy || (eye > box.y - 50 && eye < box.z + 50);
     // 7 m reach around the whole aircraft. From the cabin its parts can be anywhere.
     const c = craft && craft.clone().applyMatrix4(camera.matrixWorldInverse);
     if (!among) u.uCraft.value.z = 0;
@@ -365,6 +412,11 @@ export class FinalPicture {
     this.adapt.draw(renderer, this.eyes[this.eye]!);
     u.uAdapted.value = this.eyes[this.eye]!.texture;
     this.blink = false;
+    u.uGlows.value = this.shine;
+    // Drawn once by day too, while the flight is being prepared: its programs must be there when night falls.
+    const due = this.shine > 0 || !this.glowed;
+    u.uGlow.value = due ? this.glow.draw(renderer, scene.width, scene.height) : null;
+    this.glowed = true;
     if (!temporal) {
       this.direct.draw(renderer, null);
       return;
@@ -397,6 +449,7 @@ export class FinalPicture {
 
   dispose(): void {
     this.mixed?.dispose();
+    this.glow.dispose();
     for (const t of [...this.past, ...this.eyes]) t.dispose();
   }
 }

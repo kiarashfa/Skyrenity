@@ -41,5 +41,8 @@ export class PoseKeeper {
     // One flash a second, fading like a lamp.
     const t = this.time % 1;
     pose.lamps.beacon = t < 0.28 ? Math.sin((t / 0.28) * Math.PI) * 5 : 0;
+    // White flashes at the tips: two short ones, then a pause.
+    const s = (this.time * 0.87 + 0.4) % 1;
+    pose.lamps.strobe = s < 0.05 || (s > 0.14 && s < 0.19) ? 1 : 0;
   }
 }

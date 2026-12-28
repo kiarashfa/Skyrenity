@@ -40,6 +40,7 @@ const line = (
 };
 
 const NOON = Date.UTC(2026, 5, 21, 19, 40);
+const NIGHT = Date.UTC(2026, 5, 22, 5, 30);
 
 const FINAL = line(37.5985, -122.3225, 172, 298, 34, -1.8, 0, -1);
 
@@ -71,7 +72,17 @@ export const SCENES: Record<string, BenchScene> = {
   'woods-low': { timeUtc: NOON, inside: false, at: line(37.43, -122.33, 700, 130, 50, 0) },
   'cockpit-final': { timeUtc: NOON, inside: true, at: FINAL },
   // The same approach two hours after sunset, with moon and stars.
-  'night-final': { timeUtc: Date.UTC(2026, 5, 22, 5, 30), inside: true, at: FINAL },
+  'night-final': { timeUtc: NIGHT, inside: true, at: FINAL },
+  // Over the city at the same hour, toward downtown.
+  'night-city': { timeUtc: NIGHT, inside: false, at: line(37.7735, -122.455, 275, 62, 55, 0, 0.4) },
+  // Over the lit aprons of San Francisco airport.
+  'night-gate': {
+    timeUtc: NIGHT,
+    inside: false,
+    at: line(37.61714, -122.37844, 38, 276, 28, 0, 0, -4),
+  },
+  // Three thousand feet above the Bay: the lamps of all towns around it.
+  'night-high': { timeUtc: NIGHT, inside: false, at: line(37.735, -122.375, 914, 318, 60, 0, 1.2) },
   // In and out of the clouds of a broken sky.
   'in-cloud': {
     timeUtc: NOON,
@@ -95,6 +106,8 @@ export const SCENES: Record<string, BenchScene> = {
   },
   // The approach again: in rain, over wet ground, behind wet windows.
   'rain-final': { timeUtc: NOON, inside: true, sky: 'rain', at: FINAL },
+  // The same at night: lamps mirrored in the wet runway.
+  'night-rain': { timeUtc: NIGHT, inside: true, sky: 'rain', at: FINAL },
   // Over the city in a thunderstorm.
   'storm-city': {
     timeUtc: NOON,

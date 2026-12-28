@@ -11,7 +11,13 @@ File "SKO1": length of the header, header (JSON), then packed with deflate, for 
 south from the airport's origin at sea level (three 32 bit numbers), then their colors (sRGB and a spare byte), then the
 triangles (32 bit numbers), thin parts last. The header lists the places of aircraft (class of PLACES, east,
 up, south, heading in degrees, a number by chance: which aircraft it is, the simulator decides) and the glide path lights (east, up, south, heading of
-the landing aircraft, angle at which red turns to white).
+the landing aircraft, angle at which red turns to white). The spare byte of a color is 255 for signs, which shine
+at night by themselves.
+
+File "SKL3" holds the lamps: their number, then packed with deflate east, up and south of all (three 32 bit numbers
+each), then five bytes each: kind (order of LIGHTS), the direction in which one moves who sees the first color (1/256
+of a turn, clockwise from north), the first color and the one seen from the other side (order of COLORS), and a number
+that depends on the kind: the turn in a row of flashes. Which lamps a runway has comes from the FAA airport data.
 """
 
 import argparse
@@ -45,6 +51,12 @@ STEP = 0.5
 WHITE, GRAY, STEEL, DARK = (226, 226, 222), (150, 152, 152), (128, 132, 136), (40, 42, 45)
 YELLOW, ORANGE, RED, BLACK = (222, 170, 30), (222, 98, 30), (176, 34, 30), (22, 22, 24)
 EARTH = 6.371e6
+LIGHTS = ("edge", "inset", "approach", "flash", "taxi", "taxiline", "mast", "beacon", "guard", "red")
+EDGE, INSET, APPROACH, FLASH, TAXI, TAXILINE, MAST, BEACON, GUARD, WARN = range(10)
+COLORS = ("none", "white", "yellow", "red", "green", "blue")
+NONE, L_WHITE, L_YELLOW, L_RED, L_GREEN, L_BLUE = range(6)
+# Spare byte of the color of things that shine by themselves.
+SHINES = 255
 
 # Large aircraft away from the gates, as they stood in the aerial pictures: class, place, direction.
 SFO_PARKED = [
@@ -57,9 +69,9 @@ OAK_PARKED = [
 
 # What the open data does not tell. Places in the space of each airport, m.
 HAND = {
-    "KSFO": {"wide": ("A", "G"), "socks": [(330, -160), (1500, 170), (-1500, 175)], "parked": SFO_PARKED},
+    "KSFO": {"wide": ("A", "G"), "socks": [(330, -160), (1500, 170), (-1500, 175)], "parked": SFO_PARKED, "beacon": (-515.0, -603.0, 67.5)},
     "KOAK": {"parked": OAK_PARKED},
-    "KSQL": {"socks": [(-5, 100)]},
+    "KSQL": {"socks": [(-5, 100)], "beacon": (78.0, -126.0, 17.2)},
     # Rows of tie-downs that were empty on the day of the picture: middle, direction, places on each side.
     "KHAF": {"socks": [(30, 113)], "rows": [(249, 356, 98, 3), (287, 367, 98, 3), (321, 374, 98, 3), (100, 396, 98, 3), (131, 405, 98, 3), (163, 412, 98, 3)]},
 }
@@ -232,6 +244,8 @@ class Field:
         self.random = np.random.default_rng(sum(map(ord, self.ident)))
         self.taken = np.zeros((self.h, self.w), bool)
         self.aircraft, self.lamps, self.shape = [], [], Shape()
+        # Place, direction, kind, first and second color, number.
+        self.lights, self.masts_at, self.holds = [], [], []
 
     def blank(self):
         return Image.new("1", (self.w, self.h))
@@ -535,6 +549,8 @@ class Field:
         for q, z in zip(placed, self.height(placed) if placed else []):
             self.shape.tube(*q, [(z, 0.30 if large else 0.14), (z + high, 0.14 if large else 0.08)], 6, GRAY)
             self.box(*q, self.random.random() * 3.14, (3.2 if large else 1.3, 0.6, 0.5), z + high, STEEL)
+            self.masts_at.append((*q, z + high))
+            self.lights.append((*q, z + high, 0, MAST, L_WHITE, L_WHITE, round(high)))
 
     def text(self, words, middle, right, ahead, size, color):
         """Letters from strokes on an upright face."""
@@ -548,7 +564,7 @@ class Field:
                 side = np.array([-d[1], d[0]]) * size * 0.075
                 a, b = a - d * size * 0.07, b + d * size * 0.07
                 p = [middle + right * (q[0] + x0 + n * wide * 1.35) + np.array([0, 0, q[1]]) + ahead * 0.03 for q in (a - side, b - side, b + side, a + side)]
-                self.shape.add(p, [(0, 1, 2), (0, 2, 3)], color, thin=True)
+                self.shape.add(p, [(0, 1, 2), (0, 2, 3)], color, SHINES * 0.05, thin=True)
 
     def sign(self, x, y, facing, words, board, color):
         """A sign that is read by someone who looks along `facing`."""
@@ -558,7 +574,7 @@ class Field:
         self.box(x, y, facing, (0.22, wide, 0.85), z + 0.35, DARK)
         c, s = math.cos(facing), math.sin(facing)
         face = [(x - 0.115 * c - v * wide / 2 * s, y - 0.115 * s + v * wide / 2 * c, z + h) for v, h in ((-1, 0.37), (1, 0.37), (1, 1.18), (-1, 1.18))]
-        self.shape.add(face, [(0, 1, 2), (0, 2, 3)], board, thin=True)
+        self.shape.add(face, [(0, 1, 2), (0, 2, 3)], board, SHINES * 0.05, thin=True)
         for v in (-0.35, 0.35):
             self.box(x - v * wide * math.sin(facing), y + v * wide * math.cos(facing), facing, (0.08, 0.08, 0.4), z, STEEL)
         ahead = -np.array([math.cos(facing), math.sin(facing), 0])
@@ -632,6 +648,14 @@ class Field:
         if at < 90 or at > r["length"] - 90:
             words = a if at < 90 else b
         facing = math.atan2(d[1], d[0])
+        if r["width"] > 40:
+            # Two yellow lamps in turn on each side warn of the runway.
+            for v, h in ((1, half[1]), (-1, half[0])):
+                c = q + side * v * (h + 1.6)
+                z = float(self.height([c])[0])
+                self.box(*c, facing, (0.3, 0.7, 0.5), z + 0.25, YELLOW)
+                for n in (0, 1):
+                    self.lights.append((*(c - d * 0.2 + side * (n - 0.5) * 0.36), z + 0.5, facing, GUARD, L_YELLOW, NONE, n * 128))
         for v, h in ((1, half[1]), (-1, half[0])):
             c = q + side * v * (h + 3.2)
             if not self.look(self.built, *c) and (v > 0 or not small):
@@ -639,23 +663,143 @@ class Field:
                 if name and len(name) < 4:
                     self.sign(*(c + side * v * (len(words) * 0.24 + 1.5)), facing, name.upper(), BLACK, YELLOW)
 
+    def shine(self, q, up, angle, kind, first, second=NONE, number=0, z=None):
+        """A lamp `up` above the ground, or above `z`."""
+        z = float(self.height([q])[0]) if z is None else z
+        self.lights.append((float(q[0]), float(q[1]), z + up, angle, kind, first, second, number))
+
     def runway_lights(self, facts):
-        s = self.shape
         for r in self.runways:
             normal = np.array([-r["way"][1], r["way"][0]])
-            n = int(r["length"] / 60)
+            code = next((f["row"] for e in r["ends"] if (f := facts.get(e["name"]))), "")
+            n, angle = int(r["length"] / 60), math.atan2(r["way"][1], r["way"][0])
+            shift = [e["displacedFt"] * 0.3048 for e in r["ends"]]
             for v in (-1, 1):
-                p = np.array([r["start"] + r["way"] * r["length"] * k / n + normal * v * (r["width"] / 2 + 1.5) for k in range(n + 1)])
-                for q, z in zip(p, self.height(p)):
-                    if not self.look(self.rolled, *q):
+                s = r["length"] * np.arange(n + 1) / n
+                p = r["start"] + r["way"] * s[:, None] + normal * v * (r["width"] / 2 + 1.5)
+                for q, at, z in zip(p, s, self.height(p)):
+                    free = not self.look(self.rolled, *q)
+                    if free:
                         self.box(*q, 0, (0.22, 0.22, 0.38), z, WHITE)
+                    if not code or not 5 < at < r["length"] - 5:
+                        continue
+
+                    def color(way, before, left):
+                        # Red before the threshold, yellow for the last 600 m of a runway for instruments.
+                        if way < before - 5:
+                            return L_RED
+                        return L_YELLOW if code == "HIGH" and left < min(610, r["length"] / 2) else L_WHITE
+
+                    there, back = color(at, shift[0], r["length"] - at), color(r["length"] - at, shift[1], at)
+                    self.lights.append((*q, z + (0.45 if free else 0.05), angle, EDGE, there, back, 0))
             for k, e in enumerate(r["ends"]):
                 fact = facts.get(e["name"], {})
                 d = r["way"] * (1 if k == 0 else -1)
-                foot = (r["start"] if k == 0 else r["start"] + r["way"] * r["length"]) + d * e["displacedFt"] * 0.3048
+                edge = r["start"] if k == 0 else r["start"] + r["way"] * r["length"]
+                foot = edge + d * shift[k]
                 left, a = np.array([-d[1], d[0]]), math.atan2(d[1], d[0])
                 self.glide(fact, r, foot, d, left, a)
                 self.approach(fact.get("lights", ""), foot, d, left, a, float(self.height([foot])[0]))
+                if code:
+                    self.end_lights(r, fact, edge, foot, d, left, a, shift)
+
+    def end_lights(self, r, fact, edge, foot, d, left, a, shift):
+        """Threshold, end, middle and touchdown lamps for one direction."""
+        half = r["width"] / 2
+        same = shift[0 if (d == r["way"]).all() else 1] < 5
+        for v in (-1, 1):
+            for n in range(4):
+                # A shifted threshold has its green lamps beside the runway.
+                off = half + 1.5 - n * 3.05 if same else half + 2.5 + n * 3.05
+                self.shine(foot + left * v * off - d * (1.5 if same else 0), 0.45 if same else 0.4, a, EDGE, L_GREEN, L_RED if same else NONE)
+                if not same:
+                    self.shine(edge + left * v * (half + 1.5 - n * 3.05) - d * 1.5, 0.45, a, EDGE, NONE, L_RED)
+            if fact.get("flash"):
+                self.shine(foot + left * v * (half + 12), 0.6, a, FLASH, L_WHITE, NONE, 255)
+        if fact.get("lights"):
+            # A green bar across the whole width.
+            for off in np.linspace(-half, half, 2 * int(half / 3.05) + 1):
+                self.shine(foot - d * 2 + left * off, 0.1, a, INSET, L_GREEN)
+        length = r["length"]
+        if fact.get("middle") and (d == r["way"]).all():
+
+            def color(ahead):
+                # 900 m before the end every second one is red, then all of them.
+                n = int(ahead / 15.24)
+                return L_WHITE if n >= 59 else L_RED if n < 20 or n % 2 else L_WHITE
+
+            s = np.arange(15.24 / 2, length, 15.24)
+            p = r["start"] + r["way"] * s[:, None] + left * 0.75
+            for q, at, z in zip(p, s, self.height(p)):
+                self.shine(q, 0.03, a, INSET, color(length - at), color(at), z=float(z))
+        if fact.get("touchdown"):
+            for way in np.arange(30.48, 915, 30.48):
+                for v in (-1, 1):
+                    for n in range(3):
+                        self.shine(foot + d * way + left * v * (11 + 1.52 * n), 0.03, a, INSET, L_WHITE)
+
+    def taxi_lights(self, bright):
+        """Blue lamps along the edges of taxiways; green ones on their middle at airports for thick fog."""
+        spots = []
+        runway = self.blank()
+        for r in self.runways:
+            self.stroke(runway, np.array([r["start"], r["start"] + r["way"] * r["length"]]), r["width"] + 6)
+        runway, paved = np.asarray(runway), self.rolled | self.apron
+        for pts, _, kind in self.lines:
+            if kind != "taxiway":
+                continue
+            way = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+            if way[-1] < 8:
+                continue
+            fine = np.arange(0, way[-1], 2.0)
+            p = np.stack([np.interp(fine, way, pts[:, k]) for k in (0, 1)], 1)
+            step = np.gradient(p, axis=0)
+            step /= np.maximum(np.hypot(*step.T), 1e-6)[:, None]
+            turn = np.unwrap(np.arctan2(step[:, 1], step[:, 0]))
+            if bright:
+                for k in range(4, len(p), 8):
+                    self.shine(p[k], 0.03, 0, TAXILINE, L_GREEN, L_GREEN)
+            due = 0.0
+            for k in range(2, len(p) - 2):
+                # Closer together where the way bends.
+                due += 2.0 / (45.0 if abs(turn[min(k + 6, len(p) - 1)] - turn[max(k - 6, 0)]) < 0.06 else 14.0)
+                if due < 1:
+                    continue
+                due = 0.0
+                for v in (-1, 1):
+                    side, off = np.array([-step[k][1], step[k][0]]) * v, 2.0
+                    while off < 21 and self.look(paved, *(p[k] + side * off)):
+                        off += 0.5
+                    q = p[k] + side * (off + 1.0)
+                    if off < 21 and not self.look(paved, *q) and not self.look(runway, *q) and not self.look(self.built, *q):
+                        spots.append(q)
+        kept = []
+        for q in spots:
+            if all(abs(q[0] - o[0]) > 11 or abs(q[1] - o[1]) > 11 for o in kept):
+                kept.append(q)
+        for q, z in zip(kept, self.height(kept) if kept else []):
+            self.box(*q, 0, (0.18, 0.18, 0.32), float(z), (60, 84, 150))
+            self.shine(q, 0.4, 0, TAXI, L_BLUE, L_BLUE, z=float(z))
+
+    def beacon(self):
+        """The lamp that turns above every airport at night, white and green."""
+        spot = HAND.get(self.ident, {}).get("beacon")
+        if spot:
+            self.shine(spot[:2], spot[2], 0, BEACON, L_WHITE, L_GREEN)
+            return
+        # Without a tower that we know it stands on a mast of its own beside the apron.
+        near = distance(~(self.rolled | self.apron | self.built))
+        good = (near > 6) & (near < 20) & self.inside
+        apron = distance(~self.apron)
+        j, i = np.nonzero(good & (apron < 60))
+        if not len(j):
+            return
+        k = int(np.argmin(np.hypot(self.low[0] + i * STEP, self.low[1] + j * STEP)))
+        x, y = self.low[0] + (i[k] + 0.5) * STEP, self.low[1] + (j[k] + 0.5) * STEP
+        z = float(self.height([(x, y)])[0])
+        self.shape.tube(x, y, [(z, 0.35), (z + 16, 0.2)], 6, WHITE)
+        self.box(x, y, 0, (1.0, 1.0, 0.9), z + 16, ORANGE)
+        self.shine((x, y), 16.8, 0, BEACON, L_WHITE, L_GREEN)
 
     def glide(self, fact, r, foot, d, left, a):
         code = fact.get("slope", "")
@@ -698,8 +842,22 @@ class Field:
             over = ground < 1.0
             wide = 4.2 if abs(way - 304.8) > 1 else 15 if step > 40 else 30
             s.beam((*(q - left * wide / 2), top), (*(q + left * wide / 2), top), 0.25, 0.25, STEEL)
-            for v in np.linspace(-wide / 2, wide / 2, 5 if wide < 5 else 11):
+            n = round(way / 30.48)
+            # The outer bars of the shorter systems are only flashes that run toward the runway.
+            steady = code.startswith("ALSF") or way < 430
+            for v in np.linspace(-wide / 2, wide / 2, 5 if wide < 5 else 21 if wide > 20 else 11):
                 self.box(*(q + left * v), a, (0.25, 0.25, 0.3), top + 0.1, WHITE)
+                if steady:
+                    self.shine(q + left * v, 0.3, a, APPROACH, L_WHITE, z=top)
+            if code.startswith("ALSF"):
+                if way < 300:
+                    for v in (-1, 1):
+                        for m in range(3):
+                            self.shine(q + left * v * (11 + 1.5 * m), 0.3, a, APPROACH, L_RED, z=top)
+                else:
+                    self.shine(q, 0.7, a, FLASH, L_WHITE, NONE, (24 - n) * 8, z=top)
+            elif (code == "MALSR" and way > 430) or (code == "MALSF" and way > 300):
+                self.shine(q, 0.7, a, FLASH, L_WHITE, NONE, round((reach - way) / 60.96) * 16, z=top)
             for v in (-1.6, 1.6):
                 s.beam((*(q + left * v), ground - (4 if over else 0.3)), (*(q + left * v), top), 0.42 if over else 0.12, 0.42 if over else 0.12, (112, 104, 92) if over else ORANGE)
             if over and before is not None:
@@ -823,14 +981,23 @@ class Field:
         c = zlib.compressobj(9, zlib.DEFLATED, -15)
         return b"SKO1" + struct.pack("<I", len(head)) + head + c.compress(points.tobytes() + colors.tobytes() + faces.tobytes()) + c.flush()
 
+    def pack_lights(self):
+        v = np.array(self.lights, float).reshape(-1, 8)
+        places = self.place(v[:, :3]).astype("<f4")
+        turn = np.round((self.head["headingDeg"] - np.degrees(v[:, 3])) / 360 * 256).astype(int) & 255
+        looks = np.column_stack([v[:, 4], turn, v[:, 5:]]).astype(np.uint8)
+        c = zlib.compressobj(9, zlib.DEFLATED, -15)
+        return b"SKL3" + struct.pack("<I", len(v)) + c.compress(places.tobytes() + looks.tobytes()) + c.flush()
+
 
 def facts_of(raw):
-    """Glide path and approach lights of each runway end (FAA airport data)."""
+    """Lamps of each runway end (FAA airport data)."""
     out = {}
     archive = zipfile.ZipFile(max((raw / "runways").glob("*.zip")))
+    rows = {(r["SITE_NO"], r["RWY_ID"]): r["RWY_LGT_CODE"] for r in csv.DictReader(io.TextIOWrapper(archive.open("APT_RWY.csv"), "latin1"))}
     for e in csv.DictReader(io.TextIOWrapper(archive.open("APT_RWY_END.csv"), "latin1")):
         angle = e["VISUAL_GLIDE_PATH_ANGLE"]
-        out.setdefault("K" + e["ARPT_ID"], {})[e["RWY_END_ID"].lstrip("0")] = {"slope": e["VGSI_CODE"], "angle": float(angle) if angle else None, "lights": e["APCH_LGT_SYSTEM_CODE"]}
+        out.setdefault("K" + e["ARPT_ID"], {})[e["RWY_END_ID"].lstrip("0")] = {"slope": e["VGSI_CODE"], "angle": float(angle) if angle else None, "lights": e["APCH_LGT_SYSTEM_CODE"], "row": rows.get((e["SITE_NO"], e["RWY_ID"]), ""), "flash": e["RWY_END_LGTS_FLAG"] == "Y", "middle": e["CNTRLN_LGTS_AVBL_FLAG"] == "Y", "touchdown": e["TDZ_LGT_AVBL_FLAG"] == "Y"}
     return out
 
 
@@ -857,14 +1024,17 @@ def furnish(entry):
     f.find_small()
     f.jet_bridges()
     f.hold_lines()
-    f.runway_lights(facts.get(entry["ident"], {}))
+    own = facts.get(entry["ident"], {})
+    f.runway_lights(own)
     f.masts()
+    f.taxi_lights(any(e["lights"].startswith("ALSF") for e in own.values()))
     f.windsocks()
     f.fences()
     f.roofs()
     f.more_halls()
+    f.beacon()
     data = f.pack()
-    return entry["ident"], data, f"{liners} airliners, {len(f.aircraft) - liners} small aircraft, {len(f.shape.faces)} triangles, {len(f.lamps)} glide path lights, {len(data) / 1e3:.0f} KB, {time.time() - start:.0f} s"
+    return entry["ident"], data, f.pack_lights(), f"{liners} airliners, {len(f.aircraft) - liners} small aircraft, {len(f.shape.faces)} triangles, {len(f.lamps)} glide path lights, {len(f.lights)} lamps, {len(data) / 1e3:.0f} KB, {time.time() - start:.0f} s"
 
 
 def main():
@@ -880,12 +1050,13 @@ def main():
     wanted.sort(key=lambda e: -(pack / "airports" / e["file"]).stat().st_size)
     # A large airport needs gigabytes, which only a new process gives back for certain.
     with ProcessPoolExecutor(workers(min(6, len(wanted))), initializer=begin, initargs=(pack, raw), max_tasks_per_child=1) as pool:
-        for ident, data, told in pool.map(furnish, wanted):
-            for old in (pack / "airports").glob(f"{ident.lower()}.*.things"):
-                old.unlink()
-            name = f"{ident.lower()}.{hashlib.sha256(data).hexdigest()[:10]}.things"
-            (pack / "airports" / name).write_bytes(data)
-            next(e for e in entries if e["ident"] == ident).update(things=name, thingsBytes=len(data))
+        for ident, things, lamps, told in pool.map(furnish, wanted):
+            for kind, data in (("things", things), ("lamps", lamps)):
+                for old in (pack / "airports").glob(f"{ident.lower()}.*.{kind}"):
+                    old.unlink()
+                name = f"{ident.lower()}.{hashlib.sha256(data).hexdigest()[:10]}.{kind}"
+                (pack / "airports" / name).write_bytes(data)
+                next(e for e in entries if e["ident"] == ident).update({kind: name, f"{kind}Bytes": len(data)})
             print(f"{ident}: {told}", flush=True)
     (pack / "airports" / "index.json").write_text(json.dumps(entries, separators=(",", ":")), "utf-8")
 

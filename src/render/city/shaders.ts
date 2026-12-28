@@ -1,8 +1,10 @@
 import { PLANS } from '../../world/facade-plan.ts';
 import { HEIGHTS, TURNS } from '../../world/city.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_TOWN, GLSL_TOWN_WALLS } from '../lamps/light.ts';
 import { GLSL_PHOTO } from '../terrain/ground.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
+import { GLSL_ROOMS, ROOMS } from './rooms.ts';
 
 const COUNT = PLANS.length;
 
@@ -31,6 +33,7 @@ out vec3 vSpot;
 out vec2 vLand;
 flat out vec4 vLook;
 flat out vec2 vAxis;
+${GLSL_TOWN}
 void main() {
   vWall = aWall / 64.0;
   vLook = aLook;
@@ -65,6 +68,7 @@ void main() {
 #endif
   vPos = q;
   vLand = uLandEye + q.xz * uLandMeter;
+  vTown = townAround(q.xz);
   gl_Position = projectionMatrix * viewMatrix * vec4(q, 1.0);
 }`;
 
@@ -76,6 +80,7 @@ in vec3 vSpot;
 in vec2 vLand;
 flat in vec4 vLook;
 flat in vec2 vAxis;
+in float vTown;
 #ifdef PARTS
 flat in vec4 vStuff;
 #endif
@@ -94,7 +99,7 @@ ${GLSL_CLOUD_SHADOW}
 ${GLSL_LIGHT}
 ${GLSL_PHOTO}
 ${GLSL_LAND}
-
+${GLSL_TOWN_WALLS}
 float chance(vec3 v) { return fract(sin(dot(v, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
 /** The same number wherever the same building is drawn. */
 float luckOf(vec4 look) {
@@ -128,6 +133,52 @@ vec3 trimOf(int plan, vec3 paint, float luck) {
   if (plan >= 6 && plan != 9 && plan != 12) return mix(paint, vec3(0.50, 0.49, 0.46), 0.5);
   return fract(luck * 97.0) < 0.22 ? paint * 0.45 : vec3(0.60, 0.59, 0.56);
 }
+
+${GLSL_ROOMS}
+/** Lamps in homes are warm, a screen now and then is blue. */
+vec3 homeLight(float a) {
+  float b = fract(a * 91.0);
+  vec3 c = mix(vec3(1.0, 0.56, 0.22), vec3(1.0, 0.76, 0.46), fract(a * 23.0));
+  if (b > 0.93) c = vec3(0.45, 0.62, 1.0) * 0.6;
+  return c * (0.25 + 0.75 * fract(a * 57.0));
+}
+#ifndef PARTS
+/** Light behind the windows of a wall; "high" is the height within the opening. */
+vec3 windowLight(int style, bool low, float luck, float high) {
+  vec2 px = fwidth(vWall);
+  // Every building has its own corner of the table.
+  vec2 own = floor(vec2(fract(luck * 91.0), fract(luck * 53.0)) * ${ROOMS}.0);
+  float many;
+  float share;
+  vec3 c;
+  if (low && (style == 3 || style == 4 || style == 7)) {
+    // Shops and entrances: bright, some of them closed.
+    vec4 r = roomsAt(vec2(vWall.x / 4.0, 0.5) + own, vec2(px.x / 4.0, 0.0), many);
+    share = litShare(r.r, 0.25 + 0.75 * uWindows.x, many);
+    c = mix(vec3(1.0, 0.80, 0.55), vec3(0.95, 0.97, 1.0), r.g) * (0.8 + 0.9 * r.b);
+  } else if (style == 3 || style == 7 || style == 6) {
+    // Offices go by tenant: a run of three to ten fields on a floor belongs together and has one tone.
+    float run = 3.0 + floor(fract(luck * 7.0) * 8.0);
+    float floor_ = mix(floor(vWall.y), vWall.y, smoothstep(0.35, 1.1, px.y));
+    vec4 r = roomsAt(vec2(vWall.x / run + floor_ * 0.37, vWall.y) + own, vec2(px.x / run, px.y), many);
+    float want = clamp(uWindows.y * (style == 6 ? 0.5 : 0.5 + 0.9 * fract(luck * 11.0)), 0.0, 0.95);
+    share = litShare(r.r, want, many);
+    // Where nobody works any more a lamp stays on in the corridor.
+    share = max(share, 0.10 * litShare(r.a, 0.45, many));
+    vec3 tone = mix(mix(vec3(1.0, 0.66, 0.36), vec3(1.0, 0.86, 0.66), smoothstep(0.25, 0.45, r.g)), vec3(0.86, 0.94, 1.0), smoothstep(0.68, 0.88, r.g));
+    c = tone * (0.35 + 0.5 * r.b);
+  } else {
+    vec4 r = roomsAt(vWall + own, px, many);
+    float want = clamp(uWindows.x * (style > 3 ? 0.35 : 1.0) * (0.5 + fract(luck * 19.0)), 0.0, 0.95);
+    share = litShare(r.r, want, many);
+    c = mix(homeLight(r.g), vec3(0.62, 0.40, 0.20), many);
+  }
+  // Ceilings are brighter than floors, curtains hide a part.
+  float in_ = clamp((high - 0.27) / 0.73, 0.0, 1.0);
+  c *= mix(0.35 + 0.95 * in_ * in_, 0.8, max(many, smoothstep(150.0, 400.0, length(vPos))));
+  return c * share;
+}
+#endif
 
 /** Shingles, tiles, sheets and gravel, on the color that the roof has from above. */
 vec3 roof(vec3 seen, vec3 n, float dist, float luck, vec4 stain, vec4 fine) {
@@ -189,6 +240,8 @@ void main() {
   vec3 c;
   float glass = 0.0;
   float blind = 0.0;
+  /** Light from inside. */
+  vec3 shine = vec3(0.0);
   float open = land.y;
   vec4 stain = texture(uNoise, vSpot.xz * 0.043);
   vec4 fine = texture(uNoise, vSpot.xz * 0.31);
@@ -196,6 +249,7 @@ void main() {
   vec3 trim = trimOf(plan, paint, luck);
   vec3 seen = fromPhoto(pow(vLook.rgb / 255.0, vec3(2.2)));
 #ifdef PARTS
+  float over = 5.0;
   int kind = int(vStuff.a + 0.5);
   float light = vStuff.r / 128.0;
   float fade = 1.0 - smoothstep(90.0, 300.0, dist);
@@ -211,6 +265,8 @@ void main() {
     c = trim;
     glass = vStuff.g > 1.5 ? 0.55 : 1.0 - frame;
     blind = vStuff.g > 0.5 ? 0.0 : step(0.55 + 0.4 * chance(floor(vSpot * 0.4) + luck), vWall.y) * 0.8;
+    float here = chance(floor(vSpot * vec3(0.27, 0.34, 0.27)) + luck);
+    if (vStuff.g < 1.5) shine = homeLight(here) * step(fract(here * 7.0), uWindows.x) * (0.6 + 0.4 * vWall.y) * (1.0 - 0.4 * blind);
   } else {
     c = pow(vStuff.rgb / 255.0, vec3(2.2));
     if (kind == 5) {
@@ -236,6 +292,7 @@ void main() {
   }
   c *= 1.0 - 0.18 * smoothstep(0.45, 0.75, stain.z);
 #else
+  float over = vWall.y * 3.2;
   if (n.y > 0.35) c = roof(seen, n, dist, luck, stain, fine);
   else {
     vec3 size = uFacadeSize[plan];
@@ -272,6 +329,7 @@ void main() {
     float room = chance(vec3(floor(vWall), luck));
     blind = smoothstep(0.26, 0.3, f.a) * step(1.02 - 0.75 * max(0.0, room - 0.35), (f.a - 0.27) / 0.73);
     blind *= style == 7 || style == 4 ? 0.0 : 0.75 * (1.0 - smoothstep(300.0, 700.0, dist));
+    if (uWindows.z > 0.0 && glass > 0.0) shine = windowLight(style, low, luck, f.a);
     // Rain leaves its marks below the roof, streets theirs at the foot.
     c *= 1.0 - (0.18 * smoothstep(0.5, 0.75, stain.z) + 0.20 * exp(-vWall.y * 3.0));
     // Down between the houses less of the sky is open.
@@ -281,6 +339,9 @@ void main() {
   vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * open;
   // Light that comes back from the street and the houses across.
   lit += (uSunColor * max(uSunDir.y, 0.0) * sun * 0.10) * (1.0 - n.y) * open;
+  // Lamps of the street light the walls from a little way before them.
+  lit += townOnWalls(vTown, over, n.y) * open;
+  lit += lampLight(vPos + vec3(n.x, 0.0, n.z) * 3.5, over) * (n.y > 0.35 ? 1.0 : 0.62) + beamLight(vPos, n);
   c = inWeather(c, n.y) * lit;
   if (glass > 0.0) {
     vec3 ray = reflect(dir, n);
@@ -302,7 +363,7 @@ void main() {
     // The sun flashes in windows that face it.
     float flash = pow(max(dot(reflect(dir, n), uSunDir), 0.0), 900.0);
     pane += uSunColor * sun * flash * 6.0;
-    c = mix(c, pane, glass);
+    c = mix(c, pane + shine * uWindows.z, glass);
   }
   color = vec4(c, 1.0);
 }`;

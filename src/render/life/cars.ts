@@ -17,10 +17,14 @@ import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { away, type Square } from '../squares.ts';
 import { shadeMaterial, shadeShape } from './shade.ts';
 import { loadShapes, type Shapes, ShapeStore } from './shapes.ts';
+import { SPARK_FRAGMENT } from '../lamps/spark.ts';
 import {
+  CAR_BEAM_FRAGMENT,
+  CAR_BEAM_VERTEX,
   CAR_BODY_FRAGMENT,
   CAR_BODY_VERTEX,
   CAR_FRAGMENT,
+  CAR_LAMP_VERTEX,
   CAR_SHADE_FRAGMENT,
   CAR_SHADE_VERTEX,
   CAR_VERTEX,
@@ -131,6 +135,10 @@ export class Cars {
   private readonly shade: THREE.ShaderMaterial;
   private readonly shades: THREE.InstancedBufferGeometry[] = [];
   private readonly body: THREE.ShaderMaterial;
+  /** Lamps of moving cars and their light on the road. */
+  private readonly shining: { geometry: THREE.InstancedBufferGeometry; mesh: THREE.Object3D }[] =
+    [];
+  private readonly glare: [THREE.ShaderMaterial, THREE.ShaderMaterial];
   /** Fine and simpler shapes of each kind. */
   private readonly shaped: [Shaped, Shaped][] = [];
   private readonly near = { value: PLAIN };
@@ -143,6 +151,8 @@ export class Cars {
     ground: Record<string, THREE.IUniform>,
     private readonly heights: GroundHeights,
     shapes: CarShapes,
+    /** How many lamps are on, and how they look: `uLit` and `uSpark`. */
+    private readonly lamps: { uLit: { value: number }; uSpark: THREE.IUniform },
   ) {
     const { corners, faces } = carShape();
     const position = new THREE.Float32BufferAttribute(corners, 3);
@@ -209,6 +219,50 @@ export class Cars {
       ...uniforms,
       uFar: { value: SHADED },
     });
+    const added: THREE.ShaderMaterialParameters = {
+      glslVersion: THREE.GLSL3,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+    };
+    this.glare = [
+      new THREE.ShaderMaterial({
+        ...added,
+        vertexShader: CAR_LAMP_VERTEX,
+        fragmentShader: SPARK_FRAGMENT,
+        uniforms: { ...uniforms, ...lamps },
+      }),
+      new THREE.ShaderMaterial({
+        ...added,
+        vertexShader: CAR_BEAM_VERTEX,
+        fragmentShader: CAR_BEAM_FRAGMENT,
+        uniforms,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -4,
+      }),
+    ];
+    const numbersOf = ['aCar', 'aMove', 'aLook'] as const;
+    const pair = new THREE.InstancedBufferGeometry();
+    pair.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([1, 0, -1, 1, 0, 1, -1, 0, -1, -1, 0, 1], 3),
+    );
+    for (const n of numbersOf) pair.setAttribute(n, this.moving.getAttribute(n));
+    const beam = shadeShape(numbersOf.map((n) => [n, this.moving.getAttribute(n)]));
+    for (const [geometry, mesh, order] of [
+      [beam, new THREE.Mesh(beam, this.glare[1]), 22],
+      [pair, new THREE.Points(pair, this.glare[0]), 34],
+    ] as const) {
+      mesh.frustumCulled = false;
+      mesh.renderOrder = order;
+      mesh.onBeforeRender = () => this.onDraw();
+      this.group.add(mesh);
+      this.shining.push({ geometry, mesh });
+    }
     for (const [g, m] of [
       [this.moving, this.material],
       [this.still, this.stillMaterial],
@@ -278,6 +332,10 @@ export class Cars {
     const way = Math.hypot(at.x - this.chosenAt.x, at.z - this.chosenAt.z);
     if (moved || !(way < 40) || ++this.age > 60) this.choose(near, at);
     [this.moving, this.still].forEach((g, k) => (this.shades[k]!.instanceCount = g.instanceCount));
+    for (const { geometry, mesh } of this.shining) {
+      geometry.instanceCount = this.moving.instanceCount;
+      mesh.visible = this.lamps.uLit.value > 0;
+    }
     this.dress(at, time);
   }
 
@@ -558,5 +616,7 @@ export class Cars {
     for (const { mesh } of this.shaped.flat()) mesh.geometry.dispose();
     this.shade.dispose();
     for (const g of this.shades) g.dispose();
+    for (const { geometry } of this.shining) geometry.dispose();
+    for (const m of this.glare) m.dispose();
   }
 }

@@ -10,6 +10,9 @@ export interface AirportEntry {
   /** What stands on it, see scripts/pipeline/airfield.py. */
   things?: string;
   thingsBytes?: number;
+  /** Its lamps. */
+  lamps?: string;
+  lampsBytes?: number;
 }
 
 export interface Runway {

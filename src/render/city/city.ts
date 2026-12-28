@@ -8,6 +8,7 @@ import { castMaterial } from '../scene-shadow.ts';
 import { away, layOut, passing, type Square, square } from '../squares.ts';
 import { facadeSizes, facadeTexture } from './facades.ts';
 import { BuildingParts } from './parts.ts';
+import { roomTable } from './rooms.ts';
 import { CITY_FRAGMENT, CITY_VERTEX } from './shaders.ts';
 
 /**
@@ -94,6 +95,7 @@ export class City {
         ...pick(shared, 'uSky', 'uGray', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
         ...ground,
         uFacades: { value: index ? facadeTexture() : null },
+        uRooms: { value: index ? roomTable() : null },
         uFacadeSize: { value: facadeSizes() },
         uPaint: { value: PLAIN.map((p) => new THREE.Vector3().fromArray(p)) },
         uBright: { value: BRIGHT.map((p) => new THREE.Vector3().fromArray(p)) },
@@ -289,7 +291,9 @@ export class City {
     for (const { worker } of this.workers) worker.terminate();
     for (const p of this.parts) this.drop(p);
     this.details.dispose();
-    (this.material.uniforms['uFacades']!.value as THREE.Texture | null)?.dispose();
+    for (const n of ['uFacades', 'uRooms']) {
+      (this.material.uniforms[n]!.value as THREE.Texture | null)?.dispose();
+    }
     this.material.dispose();
     this.cast.dispose();
   }

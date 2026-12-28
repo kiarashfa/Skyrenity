@@ -33,6 +33,7 @@
     ['M, K', 'Mark a moment, save the flight'],
     ['H', 'Landing light on, off'],
     ['J', 'Change the weather'],
+    ['B', 'See the air: orange rises, blue sinks'],
     ['L', 'Relaxed, Assisted or Real'],
     ['O', 'Sound on, sound off'],
   ];
@@ -454,6 +455,11 @@
         </svg>
         <b>{hud.windKt.toFixed(0)}</b> kt wind
       </span>
+      {#if hud.airFpm !== null}
+        <span class={hud.airFpm > 60 ? 'rising' : hud.airFpm < -60 ? 'sinking' : ''}>
+          air <b>{hud.airFpm >= 10 ? '+' : ''}{Math.round(hud.airFpm / 20) * 20 || 0}</b> ft/min
+        </span>
+      {/if}
       <span><b>{(hud.power * 100).toFixed(0)}</b>% power</span>
       <span><b>{(Math.round(hud.rpm / 10) * 10).toLocaleString('en-US')}</b> rpm</span>
       <span><b>{hud.flapsDeg.toFixed(0)}</b>° flaps</span>
@@ -707,6 +713,12 @@
     fill: none;
     stroke: currentcolor;
     stroke-width: 2.2;
+  }
+  .rising {
+    color: #ffb27a;
+  }
+  .sinking {
+    color: #9cc6ff;
   }
   .panel {
     position: absolute;

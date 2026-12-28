@@ -32,6 +32,7 @@ import { Fog } from './clouds/fog.ts';
 import { Bolt } from './weather/bolt.ts';
 import { Front } from './weather/front.ts';
 import { Rain } from './weather/rain.ts';
+import { type AirField, Threads } from './weather/threads.ts';
 import { Splashes } from './weather/splashes.ts';
 import { CELL, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
@@ -134,6 +135,11 @@ export class WorldView {
   private readonly clouds: Clouds;
   private readonly fog: Fog;
   private readonly rain: Rain;
+  private readonly threads: Threads;
+  /** The air that is shown as threads, or null. */
+  air: AirField | null = null;
+  /** How far the world has stepped back for it, 0 to 1. */
+  private focus = 0;
   private readonly splashes: Splashes;
   private readonly front = new Front();
   private readonly bolt: Bolt;
@@ -235,6 +241,7 @@ export class WorldView {
 
     this.sky = new Sky(this.shared, this.reversed);
     this.rain = new Rain(this.shared, this.front.depth);
+    this.threads = new Threads(this.shared, this.front.depth);
     this.splashes = new Splashes(this.shared, this.front.depth);
     this.bolt = new Bolt(this.shared, this.front.depth);
     this.stars = ground.stars && new Stars(this.shared, ground.stars);
@@ -427,7 +434,13 @@ export class WorldView {
     this.aircraft.glow.renderOrder = 42;
     this.aircraft.glow.onBeforeRender = this.aircraft.disc.onBeforeRender;
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
-    this.front.scene.add(this.bolt.halo, this.splashes.mesh, this.rain.mesh, this.cockpit.drops);
+    this.front.scene.add(
+      this.threads.mesh,
+      this.bolt.halo,
+      this.splashes.mesh,
+      this.rain.mesh,
+      this.cockpit.drops,
+    );
     add('sky', 32, [this.bolt.mesh], world);
     this.scene.add(this.bolt.mesh);
     // After the last draw the samples of each pixel are joined; that time gets its own name.
@@ -533,6 +546,7 @@ export class WorldView {
       this.gusts.x += shift.x;
       this.gusts.y += shift.z;
       this.lastEye.sub(new THREE.Vector3(shift.x, shift.y, shift.z));
+      this.threads.shift(shift);
       this.shadow.cut();
       this.cars.cut();
     }
@@ -853,6 +867,22 @@ export class WorldView {
       this.clouds.draw(renderer, camera, target.depthTexture!, moved, this.previous, steps);
     }
     this.timers.part('rain');
+    // Half a second to come, as long to go.
+    const to = this.air ? 1 : 0;
+    this.focus += Math.max(-2 * shot.dt, Math.min(2 * shot.dt, to - this.focus));
+    const focus = this.focus * this.focus * (3 - 2 * this.focus);
+    this.final.focus = focus;
+    this.threads.update(
+      this.air,
+      this.frame,
+      eye,
+      a,
+      this.going,
+      ({ lat, lon }) => this.terrain.ground.at(lon, latToV(lat)),
+      shot.dt,
+      (2 * Math.tan((camera.fov * Math.PI) / 360)) / target.height,
+      focus,
+    );
     const front = this.front.draw(renderer, camera, target);
     this.timers.part('final');
     this.final.foggy = this.volume.now.fog > 0;
@@ -1019,6 +1049,7 @@ export class WorldView {
     this.clouds.dispose();
     this.fog.dispose();
     this.rain.dispose();
+    this.threads.dispose();
     this.splashes.dispose();
     this.front.dispose();
     this.bolt.dispose();

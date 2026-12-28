@@ -55,6 +55,11 @@ vec4 besideCraft(vec2 uv, float d) {
   }
   return count > 0.0 ? sum / count : textureLod(uClouds, uv, 0.0);
 }
+/** While the air is shown the world steps back: dark and almost gray, a little less so at night. */
+uniform float uFocus;
+uniform float uFocusNight;
+/** Set at the start by passes that show the picture. The eye does not open for a world that only looks dark. */
+float focus = 0.0;
 vec3 blend(vec2 uv, vec3 c, float d) {
   if (isCockpit(d)) return c;
   vec3 view = vec3((uv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
@@ -71,6 +76,10 @@ vec3 blend(vec2 uv, vec3 c, float d) {
   if (uHasClouds > 0.5) {
     vec4 k = length((uv - uCraft.xy) * vec2(uRay.x / uRay.y, 1.0)) < uCraft.z ? besideCraft(uv, d) : textureLod(uClouds, uv, 0.0);
     c = c * k.a + k.rgb;
+  }
+  if (focus > 0.0) {
+    vec3 gray = dot(c, vec3(0.2126, 0.7152, 0.0722)) * vec3(0.86, 0.98, 1.16);
+    c = mix(c, mix(gray, c, 0.22) * mix(0.25, 0.75, uFocusNight), focus);
   }
   if (uHasFront > 0.5) {
     vec4 f = textureLod(uFront, uv, 0.0);
@@ -118,6 +127,7 @@ out vec4 color;
 ${BLEND}
 ${TONE}
 void main() {
+  focus = uFocus;
   float d = textureLod(uDepth, vUv, 0.0).r;
   color = vec4(0.0, 0.0, 0.0, 1.0);
   // The cabin has small lamps of its own that must stay sharp.
@@ -157,12 +167,15 @@ void main() {
   }
   bool cabin = isCockpit(d);
   float open = opened(cabin);
+  focus = uFocus;
   c = blend(vUv, c, d);
   // A window frame before a bright town gets some of it as well: it is the eye that glows, not the town.
   if (uGlows > 0.0) c += textureLod(uGlow, vUv, 0.0).rgb * uGlows * (cabin ? 0.4 : 1.0) / open;
   vec3 o = toScreen(tone(c, open, cabin ? 0.0 : 1.0));
   vec2 v = vUv - 0.5;
-  o *= 1.0 - dot(v, v) * 0.22;
+  o *= 1.0 - dot(v, v) * (0.22 + 0.5 * focus);
+  // The panel stays readable, but no longer outshines the world.
+  if (cabin) o *= 1.0 - 0.3 * focus * (1.0 - uFocusNight);
   color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
 }`;
 
@@ -171,6 +184,7 @@ in vec2 vUv;
 out vec4 color;
 ${BLEND}
 void main() {
+  focus = uFocus;
   float d = textureLod(uDepth, vUv, 0.0).r;
   color = vec4(blend(vUv, textureLod(uScene, vUv, 0.0).rgb, d), 1.0);
 }`;
@@ -309,6 +323,8 @@ export class FinalPicture {
   /** How strongly bright things glow; nothing is drawn for it at 0. */
   shine = 0;
   private glowed = false;
+  /** How far the world steps back behind the threads of the air, 0 to 1. */
+  focus = 0;
   private readonly eyes = [0, 1].map(
     () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false }),
   );
@@ -340,6 +356,7 @@ export class FinalPicture {
     uPassed: { value: 0 },
     uGlow: { value: null as THREE.Texture | null },
     uGlows: { value: 0 },
+    uFocus: { value: 0 },
   };
   private mixed: THREE.WebGLRenderTarget | null = null;
   private past: THREE.WebGLRenderTarget[] = [];
@@ -351,6 +368,7 @@ export class FinalPicture {
   constructor(private readonly shared: Shared) {
     const all = {
       ...this.u,
+      uFocusNight: shared.uNight,
       ...pick(shared, 'uExposure', 'uNight', 'uTrueSun', 'uKey', ...DEPTH_KEYS, ...HAZE_KEYS),
     };
     this.direct = new Fullscreen(DIRECT, all);
@@ -412,6 +430,7 @@ export class FinalPicture {
     this.adapt.draw(renderer, this.eyes[this.eye]!);
     u.uAdapted.value = this.eyes[this.eye]!.texture;
     this.blink = false;
+    u.uFocus.value = this.focus;
     u.uGlows.value = this.shine;
     // Drawn once by day too, while the flight is being prepared: its programs must be there when night falls.
     const due = this.shine > 0 || !this.glowed;

@@ -223,6 +223,8 @@ export class AirFlow {
   private readonly mean = { x: 0, z: 0 };
   private readonly swirl: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly spot: Geo = { lat: 0, lon: 0, height: 0 };
+  /** The same for places away from the aircraft. */
+  private readonly elsewhere = { eddies: new Eddies(), bent: { ...FLAT }, mean: { x: 0, z: 0 } };
   /** Way that the air has gone, m. */
   private readonly gone = { x: 0, z: 0 };
   private time = NaN;
@@ -255,6 +257,24 @@ export class AirFlow {
     out.z = mean.z + gusts * swirl.z;
   }
 
+  /**
+   * The air at any other place, some seconds from now or ago. The flight goes on as if nobody had asked.
+   * Gusts and clouds go on with the wind until then, the weather stays as it is.
+   */
+  probe(p: Geo, ahead: number, out: Vec3): void {
+    const { eddies, bent: b, mean } = this.elsewhere;
+    this.across ||= EARTH_A * Math.cos(p.lat);
+    this.bend(p, this.time || 0, b, eddies, ahead);
+    this.blend(p, b, mean);
+    const { gone, ease } = this;
+    const go = { x: gone.x + this.mean.x * ahead, z: gone.z + this.mean.z * ahead };
+    eddies.at(p.lon * this.across - go.x, p.height, -p.lat * EARTH_A - go.z, out);
+    const gusts = b.rough * ease;
+    out.x = mean.x + gusts * out.x;
+    out.y = b.up + gusts * out.y;
+    out.z = mean.z + gusts * out.z;
+  }
+
   /** The wind at the last place without its gusts: what an instrument would show after a while. */
   get steady(): { x: number; z: number } {
     return this.mean;
@@ -265,33 +285,39 @@ export class AirFlow {
     const fresh = !(dt >= 0 && dt < 1);
     this.time = time;
     this.across ||= EARTH_A * Math.cos(p.lat);
-    const { bent: b, goal, mean, ease } = this;
+    const { bent: b, goal, mean } = this;
     if (fresh || time - this.looked > LOOK || time < this.looked) {
       this.looked = time;
-      this.look(p, time);
+      this.bend(p, time, goal, this.eddies);
     }
     const s = fresh ? 1 : 1 - Math.exp(-dt / EASE);
     for (const k of Object.keys(b) as (keyof Bent)[]) b[k] += (goal[k] - b[k]) * s;
-    windAt(this.winds(), p.height - b.ground, mean);
-    // A gentler day also has less wind, or a landing across it would stay as hard.
-    const less = b.open * (0.55 + 0.45 * ease);
-    mean.x = mean.x * less + b.outE * ease;
-    mean.z = mean.z * less + b.outS * ease;
+    this.blend(p, b, mean);
     if (fresh) return;
     this.gone.x += mean.x * dt;
     this.gone.z += mean.z * dt;
   }
 
+  /** Wind without gusts, as the land and the showers leave it. */
+  private blend(p: Geo, b: Bent, mean: { x: number; z: number }): void {
+    const { ease } = this;
+    windAt(this.winds(), p.height - b.ground, mean);
+    // A gentler day also has less wind, or a landing across it would stay as hard.
+    const less = b.open * (0.55 + 0.45 * ease);
+    mean.x = mean.x * less + b.outE * ease;
+    mean.z = mean.z * less + b.outS * ease;
+  }
+
   /** Looks at the land and the sky around, and works out what they do to the air here. */
-  private look(p: Geo, time: number): void {
-    const { scene, goal, spot } = this;
+  private bend(p: Geo, time: number, goal: Bent, eddies: Eddies, ahead = 0): void {
+    const { scene, spot } = this;
     const w = this.winds();
     const across = EARTH_A * Math.cos(p.lat);
     const ground = (x: number, z: number) => scene.ground(p.lat - z / EARTH_A, p.lon + x / across);
     const here = ground(0, 0);
     const over = Math.max(0.5, p.height - here);
     goal.ground = here;
-    this.eddies.settle(over);
+    eddies.settle(over);
     const water = scene.water(p.lat, p.lon);
 
     // Over hills: the air follows the slope, less and less with height.
@@ -323,14 +349,24 @@ export class AirFlow {
     const sun = share(1.7 * scene.sun());
     const base = Math.max(250, w.baseM - here);
     const deep = over / base;
-    const sky = w.cover > 0.02 ? scene.over(p) : null;
+    // Clouds that will stand here in some seconds are still upwind.
+    const back = { x: 0, z: 0 };
+    if (ahead) windAt(w, w.baseM + 300, back);
+    const above = (x: number, z: number) => {
+      spot.height = p.height;
+      spot.lat = p.lat - (z - back.z * ahead) / EARTH_A;
+      spot.lon = p.lon + (x - back.x * ahead) / across;
+      return scene.over(spot);
+    };
+    const sky = w.cover > 0.02 ? above(0, 0) : null;
     // Under a closed sky no place is warmer than another, but thunderclouds draw air all the same.
     const apart = Math.max(smooth(1, 0.85, w.cover), Math.min(1, 2 * w.storm));
     const heap = sky ? Math.min(1, sky.heap) * apart : 0;
     const warm = (w.thermals * (water ? 0.2 : 1) + 1.8 * w.storm) * LIFT;
     const { lat, lon } = p;
     const drift = this.gone;
-    const own = blue(lon * across - drift.x, -lat * EARTH_A - drift.z, time) * sun;
+    const [east, south] = [lon * this.across - drift.x, -lat * EARTH_A - drift.z];
+    const own = blue(east - back.x * ahead, south - back.z * ahead, time + ahead) * sun;
     const free = own * share(1.35 * deep ** 0.4) * (1 - smooth(0.75, 1.05, deep));
     // Clouds that are there keep on drawing air even when the sun is low.
     const shape = Math.max(-0.28, Math.min(1, heap)) * (0.35 + 0.65 * sun);
@@ -345,12 +381,7 @@ export class AirFlow {
     up -= beat * falls * smooth(20, 500, over) * (1 - smooth(1, 1.4, deep));
     goal.outE = goal.outS = 0;
     if (w.showers > 0 && over < 900) {
-      spot.height = p.height;
-      const rain = (x: number, z: number) => {
-        spot.lat = p.lat - z / EARTH_A;
-        spot.lon = p.lon + x / across;
-        return (scene.over(spot)?.rain ?? 0) * w.showers;
-      };
+      const rain = (x: number, z: number) => (above(x, z)?.rain ?? 0) * w.showers;
       const run = (2.5 + 9 * w.storm) * Math.exp(-over / 350);
       goal.outE = run * (rain(-450, 0) - rain(450, 0));
       goal.outS = run * (rain(0, -450) - rain(0, 450));

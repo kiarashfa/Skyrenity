@@ -222,6 +222,76 @@ describe('land and sky bend the air', () => {
   });
 });
 
+describe('asking for the air at other places', () => {
+  const near = (a: { x: number; y: number; z: number }, b: typeof a, off: number) =>
+    expect(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)).toBeLessThan(off);
+
+  it('gives what the aircraft would feel there', () => {
+    const p = at(300, 400, -200);
+    const flow = settled(SKIES.fair, {}, p);
+    const [felt, told] = [
+      { x: 0, y: 0, z: 0 },
+      { x: 9, y: 9, z: 9 },
+    ];
+    flow.at(p, 0, felt);
+    flow.probe(p, 0, told);
+    near(told, felt, 0.02);
+    // The same air a while later, where the wind has carried it.
+    const { x, z } = flow.steady;
+    const later = { x: 0, y: 0, z: 0 };
+    flow.probe(at(300 + 2 * x, 400, -200 + 2 * z), 2, later);
+    near(later, felt, 0.15);
+  });
+
+  it('does not change the flight', () => {
+    const [alone, asked] = [
+      settled(SKIES.towers, {}, at(0, 300, 0)),
+      settled(SKIES.towers, {}, at(0, 300, 0)),
+    ];
+    const [a, b, other] = [
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
+    ];
+    for (let k = 1; k < 200; k++) {
+      const p = at(k * 0.25, 300, 0);
+      alone.at(p, k / 240, a);
+      asked.at(p, k / 240, b);
+      if (k % 7 === 0) asked.probe(at(k * 9, 20, 500), 5, other);
+    }
+    expect(b).toEqual(a);
+  });
+
+  it('finds round thermals that stay in their place, wherever one comes from', () => {
+    const flow = settled({ ...STILL, thermals: 1 }, {}, at(-3000, 500, 4000));
+    const up = (x: number, z: number) => {
+      const v = { x: 0, y: 0, z: 0 };
+      flow.probe(at(x, 500, z), 0, v);
+      return flow['elsewhere'].bent.up;
+    };
+    let best = { x: 0, z: 0, up: 0 };
+    for (let k = 0; k < 2500; k++) {
+      const [x, z] = [(k % 50) * 90, Math.floor(k / 50) * 90];
+      const u = up(x, z);
+      if (u > best.up) best = { x, z, up: u };
+    }
+    for (const step of [30, 10, 3]) {
+      for (let k = 0; k < 49; k++) {
+        const [x, z] = [best.x + ((k % 7) - 3) * step, best.z + (Math.floor(k / 7) - 3) * step];
+        const u = up(x, z);
+        if (u > best.up) best = { x, z, up: u };
+      }
+    }
+    const sides = [
+      up(best.x + 150, best.z),
+      up(best.x - 150, best.z),
+      up(best.x, best.z + 150),
+      up(best.x, best.z - 150),
+    ];
+    expect(Math.max(...sides) - Math.min(...sides)).toBeLessThan(0.15 * best.up);
+  });
+});
+
 it('turns degrees the right way', () => {
   expect(windFrom(0, 5).from).toBeCloseTo(0, 5);
   expect(windFrom(-5, 0).from).toBeCloseTo(90, 5);

@@ -64,6 +64,8 @@ export interface HudState {
   /** Wind without its gusts: where it comes from, degrees, and its speed. */
   windFrom: number;
   windKt: number;
+  /** How fast the air rises here apart from gusts, ft/min, while it is shown; otherwise null. */
+  airFpm: number | null;
   /** Position of the power lever, 0 to 1. */
   power: number;
   rpm: number;
@@ -145,7 +147,7 @@ const limit = (v: number, most: number) => Math.max(-most, Math.min(most, v));
 const share = (v: number) => Math.max(0, Math.min(1, v));
 
 /** What only the keyboard can ask for. */
-type OwnAction = 'mouse' | 'save' | 'help' | 'sound' | 'landingLight';
+type OwnAction = 'mouse' | 'save' | 'help' | 'sound' | 'landingLight' | 'air';
 
 /** One moment of the flight, for drawing between two steps. */
 interface Moment {
@@ -541,6 +543,7 @@ export class Simulator {
     KeyX: 'cowlFlaps',
     KeyO: 'sound',
     KeyH: 'landingLight',
+    KeyB: 'air',
   };
 
   private key(code: string): void {
@@ -566,6 +569,9 @@ export class Simulator {
     } else if (action === 'landingLight') {
       this.landingLight = !(this.landingLight ?? this.view.isDark);
       this.tell(this.landingLight ? 'Landing light on' : 'Landing light off');
+    } else if (action === 'air') {
+      this.view.air = this.view.air ? null : this.world.flow;
+      this.tell(this.view.air ? 'Seeing the air: orange rises, blue sinks' : 'Air hidden');
     } else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
     else if (this.fixed) return;
     else if (action === 'restart') this.restart();
@@ -1044,6 +1050,7 @@ export class Simulator {
     this.on.hud({
       windFrom: from,
       windKt: speed / KNOT,
+      airFpm: this.view.air && !this.fixed ? this.world.flow.bent.up * 196.85 : null,
       speedKt: indicated(model.data, model.calibrated) * 1.94384,
       altitudeFt: this.now.at.height * 3.28084,
       headingDeg: quatToAttitude(this.now.attitude).heading / DEG,

@@ -1,8 +1,9 @@
 """
 Makes the list of stars for the night sky from the Bright Star Catalogue, 5th revised edition (Hoffleit and
-Warren, 1991), table V/50 of the Centre de Donnees astronomiques de Strasbourg.
+Warren, 1991), in the text form that the Smithsonian Astrophysical Observatory keeps
+(http://tdc-www.harvard.edu/catalogs/bsc5.html).
 
-    python stars.py --catalog <catalog.gz> --out <built>/assets-core/scenery/sky
+    python stars.py --catalog <bsc5.dat.gz> --out <built>/assets-core/scenery/sky
 
 Output, little endian: the number of stars, then six bytes for each star, the brightest first:
 right ascension (16 bits for the whole circle), declination (16 bits, signed, for 90 degrees),
@@ -16,7 +17,7 @@ from pathlib import Path
 
 CREDIT = """# Sky
 
-- **Stars:** Bright Star Catalogue, 5th Revised Ed. (Hoffleit D., Warren W.H. Jr., 1991), from the Astronomical Data Center, NASA, by way of the Centre de Donnees astronomiques de Strasbourg (table V/50). Places, brightness and colors, packed.
+- **Stars:** Bright Star Catalogue, 5th Revised Ed. (Hoffleit D., Warren W.H. Jr., 1991), kept by the [Smithsonian Astrophysical Observatory](http://tdc-www.harvard.edu/catalogs/bsc5.html). Places, brightness and colors, packed.
 """
 
 

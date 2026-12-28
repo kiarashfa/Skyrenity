@@ -49,6 +49,7 @@ void main() {
   vec3 c = pow(vColor.rgb / 255.0, vec3(2.2)) * 0.82;
   vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y;
   lit += uSunColor * max(uSunDir.y, 0.0) * sun * 0.10 * (1.0 - n.y);
+  c = inWeather(c, n.y);
   vec3 shown = c * lit;
   // Walls of this color are glass from the ground to the roof.
   bool hall = distance(vColor.rgb, vec3(46.0, 56.0, 62.0)) < 0.5;
@@ -96,7 +97,7 @@ export function markMaterial(
     glslVersion: THREE.GLSL3,
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
-    uniforms: { ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground },
+    uniforms: { ...pick(shared, 'uSky', 'uGray', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground },
     side: THREE.DoubleSide,
   });
 }

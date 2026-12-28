@@ -234,7 +234,7 @@ export class Sky {
       g,
       new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
-        uniforms: { ...pick(shared, 'uSky', 'uNoise', 'uTrueSun', 'uMoonDir'), ...u },
+        uniforms: { ...pick(shared, 'uSky', 'uGray', 'uNoise', 'uTrueSun', 'uMoonDir'), ...u },
         vertexShader: /* glsl */ `
           out vec3 vDir;
           void main() {
@@ -273,6 +273,23 @@ export class Sky {
     this.shared.uHazeTint.value.fromArray(RAYLEIGH as Rgb);
     this.noon = Y(air.skyLight(0, 0.95)) + Y(air.sunlight(0, 0.95)) * 0.95;
     this.last.h = -1e9;
+  }
+
+  /** Light of the sky without lightning. */
+  private readonly plain = { up: new THREE.Vector3(), gray: new THREE.Vector3() };
+
+  /** Lightning adds to the light of the sky for a moment. */
+  flash(light: number): void {
+    const { uAmbientUp, uGray } = this.shared;
+    const add = new THREE.Vector3(0.72, 0.82, 1.15).multiplyScalar(light);
+    uAmbientUp.value.copy(this.plain.up).add(add);
+    const g = add.multiplyScalar(0.8).add(this.plain.gray);
+    uGray.value.set(g.x, g.y, g.z, uGray.value.w);
+  }
+
+  /** What the mist of clear weather takes from light in one meter. */
+  get mist(): number {
+    return this.air.mist;
   }
 
   /** Places sun, moon and stars. The light follows with the next `update`. */
@@ -369,7 +386,13 @@ export class Sky {
     ).multiplyScalar(out);
     // Below a closed sky the far distance is gray like the clouds, not blue.
     const below = Math.max(0, Math.min(1, (top - height) / Math.max(1, top - base)));
-    shared.uGray.value.set(up.x * 0.9, up.y * 0.9, up.z * 0.9, shut ** 2 * below * 0.85);
+    // Light that has come through a thick deck has lost its colors.
+    const pale = Y(up.toArray() as Rgb);
+    up.lerp(new THREE.Vector3(0.96, 1, 1.09).multiplyScalar(pale), 0.85 * shut * shut);
+    this.plain.up.copy(up);
+    this.plain.gray.copy(up).multiplyScalar(0.9);
+    const g = this.plain.gray;
+    shared.uGray.value.set(g.x, g.y, g.z, shut ** 2 * below);
     shared.uAmbientDown.value
       .copy(shared.uSunColor.value)
       .multiplyScalar(Math.max(0, key.y))

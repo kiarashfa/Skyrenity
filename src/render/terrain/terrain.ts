@@ -14,6 +14,7 @@ import { AircraftShadow } from './aircraft-shadow.ts';
 import { AirportPaint } from './airport-paint.ts';
 import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX, WATER_FRAGMENT } from './shaders.ts';
 import type { Land } from '../../world/land.ts';
+import type { Fog } from '../clouds/fog.ts';
 import { LandShadow } from './land-shadow.ts';
 import { Water } from './water.ts';
 import { GROUND_REPEAT, type GroundScans, groundUniforms } from './ground.ts';
@@ -85,8 +86,9 @@ export class Terrain {
     shadow: SunShadow,
     scans: GroundScans,
     land: Land | null,
+    fog: Fog,
   ) {
-    this.land = new LandShadow(land);
+    this.land = new LandShadow(land, fog.uniforms);
     this.water = new Water(land, this.land.heights);
     this.craft = new AircraftShadow(shadow);
     this.airports = new AirportPaint(airports, renderer, 8);

@@ -10,6 +10,7 @@ import {
   CABIN_FRAGMENT,
   CABIN_VERTEX,
   PANE_FRAGMENT,
+  PANE_RAIN_FRAGMENT,
   PANE_VERTEX,
   PARTS,
 } from './shaders.ts';
@@ -145,6 +146,8 @@ export class Cockpit {
   readonly group = new THREE.Group();
   readonly solid: THREE.Mesh;
   readonly glass: THREE.Mesh;
+  /** Rain on the windows, drawn apart from the cabin. */
+  readonly drops: THREE.Mesh;
   readonly pose = restingCockpit();
   readonly shadow: SunShadow;
   private readonly parts = Array.from({ length: PARTS }, () => new THREE.Matrix4());
@@ -152,6 +155,7 @@ export class Cockpit {
   private readonly around = { value: DIRECTIONS.map(() => new THREE.Vector3()) };
   private readonly sunInside = { value: new THREE.Vector3() };
   private readonly glow = { value: new THREE.Vector3() };
+  private readonly pane = { value: new THREE.Vector2() };
   private readonly lamp = { value: 1 };
   private readonly shadowScene = new THREE.Scene();
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
@@ -174,7 +178,7 @@ export class Cockpit {
     this.textures = [...model.light, print, grain];
     const part = { value: this.parts };
     const uniforms = {
-      ...pick(shared, 'uSky', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      ...pick(shared, 'uSky', 'uGray', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
       uSunColor: shared.uSunHere,
       uNear: this.near,
       uPart: part,
@@ -190,6 +194,8 @@ export class Cockpit {
       uSunInside: this.sunInside,
       uGlow: this.glow,
       uLamp: this.lamp,
+      uTime: shared.uTime,
+      uPane: this.pane,
     };
     const material = (
       vertexShader: string,
@@ -215,6 +221,19 @@ export class Cockpit {
         blendDst: THREE.OneMinusSrcAlphaFactor,
       }),
     );
+    this.drops = new THREE.Mesh(
+      model.glass,
+      material(PANE_VERTEX, PANE_RAIN_FRAGMENT, {
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneMinusSrcAlphaFactor,
+      }),
+    );
+    this.drops.frustumCulled = false;
+    this.drops.matrixAutoUpdate = false;
     const inner = new THREE.Group();
     inner.position.copy(center).negate();
     inner.add(this.solid, this.glass);
@@ -228,6 +247,18 @@ export class Cockpit {
   }
 
   /** The cabin uses its own near plane when depth is not reversed. */
+  /** Rain on the windows. `rain` is how hard it falls, `speed` that of the air, m/s. */
+  wetPanes(rain: number, speed: number, dt: number): void {
+    const p = this.pane.value;
+    const wet = Math.min(1, rain * 1.3);
+    p.x += (wet - p.x) * (1 - Math.exp(-dt / (wet > p.x ? 4 : 25)));
+    if (p.x < 0.002) p.x = 0;
+    // Standing still the drops run down; from about 15 m/s the air pushes them up and back.
+    p.y = (p.y + dt * Math.min(0.55, -0.03 + 0.00016 * speed ** 2 + 0.002 * speed)) % 500;
+    this.drops.visible = this.group.visible && p.x > 0.003;
+    if (this.drops.visible) this.drops.matrixWorld.copy(this.glass.matrixWorld);
+  }
+
   setProjection(m: THREE.Matrix4): void {
     this.near.value.copy(m);
   }

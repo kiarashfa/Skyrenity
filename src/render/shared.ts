@@ -38,7 +38,11 @@ export function createShared() {
     uMoonDir: u(new THREE.Vector3(0, -1, 0)),
     uAmbientUp: u(new THREE.Vector3()),
     uAmbientDown: u(new THREE.Vector3()),
+    /** Lightning: place from the camera, and its light. */
+    uFlash: u(new THREE.Vector4()),
     uTime: u(0),
+    /** How wet and how white the ground is, how hard it rains and snows; 0 to 1 each. */
+    uWeather: u(new THREE.Vector4()),
     uExposure: u(1),
     /** How far the eye has opened before anything is drawn. All light of the world contains it. */
     uEye: u(1),
@@ -54,7 +58,7 @@ export const pick = <K extends keyof Shared>(s: Shared, ...keys: K[]): Pick<Shar
   Object.fromEntries(keys.map((k) => [k, s[k]])) as Pick<Shared, K>;
 
 export const DEPTH_KEYS = ['uDepthK', 'uDepthRange'] as const;
-export const HAZE_KEYS = ['uSky', 'uHaze', 'uHazeTint', 'uGray'] as const;
+export const HAZE_KEYS = ['uSky', 'uGray', 'uHaze', 'uHazeTint'] as const;
 export const SHADOW_KEYS = [
   'uCloudA',
   'uCloudB',
@@ -63,7 +67,7 @@ export const SHADOW_KEYS = [
   'uCloudShift',
   'uSunDir',
 ] as const;
-export const LIGHT_KEYS = ['uSunColor', 'uAmbientUp', 'uAmbientDown'] as const;
+export const LIGHT_KEYS = ['uSunColor', 'uAmbientUp', 'uAmbientDown', 'uWeather'] as const;
 
 /** Values that turn a depth sample back into a distance, for either depth direction. */
 export function updateDepth(s: Shared, near: number, far: number, reversed: boolean): void {

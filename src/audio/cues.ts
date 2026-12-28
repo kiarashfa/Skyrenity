@@ -44,6 +44,11 @@ export interface Cues {
   pan: number;
   /** How far beside the propeller axis the listener is: 0 ahead or behind, 1 abeam. */
   beside: number;
+  /** How hard it rains, 0 to 1. */
+  rain: number;
+  /** Strength of thunder that has just arrived, 0 at all other times, and how near it was, 0 to 1. */
+  thunder: number;
+  near: number;
   /** 0 while the flight stands still. */
   awake: number;
 }
@@ -72,6 +77,9 @@ export const restingCues = (): Cues => ({
   echo: 14,
   pan: 0,
   beside: 0.3,
+  rain: 0,
+  thunder: 0,
+  near: 0,
   awake: 0,
 });
 
@@ -104,6 +112,11 @@ export interface Tone {
   squeal: number;
   thump: number;
   warning: number;
+  rain: number;
+  /** How deep or bright rain in the cabin is, and how many single drops one hears in it. */
+  rainPitch: number;
+  rainDrops: number;
+  thunder: number;
   muffler: number;
   pipes: number;
   uneven: number;
@@ -128,6 +141,10 @@ export const plainTone = (): Tone => ({
   squeal: 1,
   thump: 1,
   warning: 1,
+  rain: 1,
+  rainPitch: 1,
+  rainDrops: 1,
+  thunder: 1,
   muffler: 1,
   pipes: 1,
   uneven: 1,

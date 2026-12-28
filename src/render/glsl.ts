@@ -17,19 +17,20 @@ bool isSky(float d) { return uDepthRange.w > 0.5 ? d <= 0.0 : d >= 1.0; }
 
 export const GLSL_SKY = /* glsl */ `
 uniform sampler2D uSky;
+/** Light of a closed sky, and how much of it takes the place of the open one. */
+uniform vec4 uGray;
 /** The table stores more rows near the horizon, where the color changes fastest. */
 vec2 skyUv(vec3 dir) {
   float a = atan(dir.x, -dir.z) * 0.15915494 + 0.5;
   float e = asin(clamp(dir.y, -1.0, 1.0)) * 0.63661977;
   return vec2(a, 0.5 + 0.5 * sign(e) * sqrt(abs(e)));
 }
-vec3 skyColor(vec3 dir) { return textureLod(uSky, skyUv(dir), 0.0).rgb; }
+vec3 skyColor(vec3 dir) { return mix(textureLod(uSky, skyUv(dir), 0.0).rgb, uGray.rgb, uGray.a); }
 `;
 
 export const GLSL_HAZE = /* glsl */ `
 uniform vec4 uHaze;
 uniform vec3 uHazeTint;
-uniform vec4 uGray;
 /** Share of light that still arrives, per color. Mist lies low, plain air reaches up much farther. */
 vec3 hazeThrough(vec3 dir, float dist) {
   vec2 dh = dir.y * dist / vec2(uHaze.y, 8000.0);
@@ -40,8 +41,7 @@ vec3 hazeThrough(vec3 dir, float dist) {
 /** Color of the air itself: the sky just above the horizon in the same direction. */
 vec3 hazeColor(vec3 dir) {
   vec2 flat2 = normalize(dir.xz + 1e-5);
-  vec3 c = skyColor(normalize(vec3(flat2.x, max(dir.y, 0.012), flat2.y)));
-  return mix(c, uGray.rgb, uGray.a);
+  return skyColor(normalize(vec3(flat2.x, max(dir.y, 0.012), flat2.y)));
 }
 `;
 
@@ -69,7 +69,13 @@ export const GLSL_LIGHT = /* glsl */ `
 uniform vec3 uSunColor;
 uniform vec3 uAmbientUp;
 uniform vec3 uAmbientDown;
+uniform vec4 uWeather;
 vec3 ambient(vec3 n) { return mix(uAmbientDown, uAmbientUp, 0.5 + 0.5 * n.y); }
+/** Color of something that rain has made dark or snow has covered; up is how level it lies. */
+vec3 inWeather(vec3 c, float up) {
+  c *= 1.0 - 0.28 * uWeather.x * smoothstep(-0.2, 0.6, up);
+  return mix(c, vec3(0.78, 0.82, 0.88), uWeather.y * smoothstep(0.35, 0.8, up));
+}
 `;
 
 /** One triangle that covers the screen. */

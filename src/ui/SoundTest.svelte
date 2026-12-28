@@ -49,6 +49,15 @@
       ],
     },
     {
+      name: 'Weather',
+      rows: [
+        { id: 'rain', name: 'Rain', ask: 'Loudness of drops on roof and windows' },
+        { id: 'rainPitch', name: 'Rain color', ask: 'Left dull, right bright' },
+        { id: 'rainDrops', name: 'Single drops', ask: 'Left an even wash, right more knocking' },
+        { id: 'thunder', name: 'Thunder', ask: 'Loudness after a flash' },
+      ],
+    },
+    {
       name: 'Ground',
       rows: [
         { id: 'tires', name: 'Rolling', ask: 'Tires on pavement and grass' },
@@ -89,6 +98,7 @@
       show: (v) => `${(v / KNOT).toFixed(0)} knots`,
     },
     { id: 'rough', name: 'Grass', ask: '', most: 1, show: percent },
+    { id: 'rain', name: 'Rain', ask: '', most: 1, show: percent },
   ];
 
   let playing = $state(false);
@@ -102,6 +112,8 @@
   let picture = $state<HTMLCanvasElement>();
   let sound: Sound | null = null;
   let blow = 0;
+  /** Nearness of the next thunder, 0 to 1. */
+  let flash = 0;
   let begun = 0;
   let frame = 0;
   const changed = $derived(
@@ -147,6 +159,8 @@
     }
     if (blow) cues.impact = blow;
     blow = 0;
+    if (flash) Object.assign(cues, { thunder: 1, near: flash });
+    flash = 0;
     sound.cue(cues);
     draw();
   }
@@ -288,6 +302,18 @@
   >
   <button type="button" class="plain" disabled={!playing} onclick={() => (blow = 1)}>firmly</button>
   <button type="button" class="plain" disabled={!playing} onclick={() => (blow = 2.5)}>hard</button>
+</div>
+<div class="bar">
+  <span>Thunder:</span>
+  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 0.92)}
+    >close by</button
+  >
+  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 0.6)}
+    >5 km away</button
+  >
+  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 0.2)}
+    >far away</button
+  >
 </div>
 
 <h2>Shape the sound</h2>

@@ -93,6 +93,29 @@ export const SCENES: Record<string, BenchScene> = {
     sky: 'overcast',
     at: line(37.7735, -122.455, 275, 62, 55, 0, 0.4),
   },
+  // The approach again: in rain, over wet ground, behind wet windows.
+  'rain-final': { timeUtc: NOON, inside: true, sky: 'rain', at: FINAL },
+  // Over the city in a thunderstorm.
+  'storm-city': {
+    timeUtc: NOON,
+    inside: false,
+    sky: 'storm',
+    at: line(37.7735, -122.455, 275, 62, 55, 0, 0.4),
+  },
+  // From the ocean over the morning fog toward the Golden Gate.
+  'fog-gate': {
+    timeUtc: Date.UTC(2026, 5, 21, 14, 30),
+    inside: false,
+    sky: 'fog',
+    at: line(37.79, -122.56, 330, 62, 50, 0, 0, -3),
+  },
+  // Over the redwoods in snow.
+  'snow-woods': {
+    timeUtc: NOON,
+    inside: false,
+    sky: 'snow',
+    at: line(37.43, -122.33, 700, 130, 50, 0),
+  },
   // Over the Bay toward the city, just after sunset.
   'dusk-high': {
     timeUtc: Date.UTC(2026, 5, 22, 3, 50),

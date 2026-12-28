@@ -169,7 +169,33 @@ void main() {
   // Ground that the water has just left is darker.
   photo *= 1.0 - 0.45 * smoothstep(0.02, 0.35, s.b) * (1.0 - paved);
   vec3 n = normalize(vec3(tilt.x, sqrt(max(0.05, 1.0 - dot(tilt, tilt))), -tilt.y));
-  vec3 c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y * aircraftCover(vPos));
+  float open = land.y * aircraftCover(vPos);
+  float white = 0.0;
+  if (uWeather.y > 0.0) {
+    // Snow stays on level ground, leaves steep slopes and is cleared from pavement.
+    float steep = 1.0 - n.y;
+    white = smoothstep(0.30, 0.75, uWeather.y * 1.35 - (e.x - 0.5) * 0.5 - steep * 1.6) * (1.0 - 0.72 * paved);
+    white *= 1.0 - 0.45 * smoothstep(0.35, 0.9, kinds.g) * (1.0 - paved);
+    photo = mix(photo, vec3(0.78, 0.82, 0.88) * (0.94 + 0.12 * a.x), white);
+  }
+  float wet = uWeather.x * (1.0 - white);
+  photo *= 1.0 - wet * mix(0.26, 0.42, paved);
+  vec3 c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * open);
+  if (wet > 0.0) {
+    // Wet pavement mirrors the sky, puddles more than the rest; soil and plants hardly do.
+    vec3 dir = vPos / dist;
+    float pool = smoothstep(0.50, 0.62, b.x * 0.55 + e.y * 0.45);
+    // Drops ruffle the puddles close by.
+    float ruffle = uWeather.z * (1.0 - smoothstep(8.0, 60.0, dist));
+    vec2 rings = ruffle > 0.0 ? texture(uNoise, vGround * 1.7 + vec2(uTime * 0.9, -uTime * 0.7)).yz - 0.5 : vec2(0.0);
+    vec3 m = normalize(vec3(rings.x * ruffle * 0.10, 1.0, rings.y * ruffle * 0.10));
+    float edge = pow(1.0 - max(dot(-dir, m), 0.0), 5.0);
+    float mirror = (0.02 + 0.75 * edge) * wet * mix(0.07, mix(0.45, 1.0, pool), paved) * open;
+    vec3 ray = reflect(dir, m);
+    ray.y = max(ray.y, 0.02);
+    c = mix(c, skyColor(normalize(ray)), mirror);
+    c += uSunColor * sun * paved * wet * 1.5 * pow(max(dot(ray, uSunDir), 0.0), 60.0);
+  }
   color = vec4(c, 1.0);
 }`;
 

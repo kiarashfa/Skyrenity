@@ -231,3 +231,49 @@ it('reads stored settings and ignores nonsense', () => {
   expect('other' in read).toBe(false);
   expect(restingCues().awake).toBe(0);
 });
+
+describe('rain and thunder', () => {
+  it('rain is heard over the engine, but does not drown it', () => {
+    const dry = loudness(play(() => scene('cruise')));
+    const wet = loudness(play(() => scene('rain')));
+    expect(wet - dry).toBeGreaterThan(0.5);
+    expect(wet - dry).toBeLessThan(5);
+  });
+
+  it('rain in the cabin knocks and never scratches', () => {
+    const rain = () => ({ ...restingCues(), awake: 1, inside: 1, rain: 0.7 });
+    const x = play(rain, 3);
+    // Differences between neighbors are large for sharp sounds. Two softened copies would be alike.
+    const steps = x.map((v, k) => (k ? v - x[k - 1]! : 0));
+    expect(loudness(steps) - loudness(x)).toBeLessThan(-20);
+    // Single knocks stand out from the wash, but never as clicks.
+    const crest = x.reduce((a, v) => Math.max(a, Math.abs(v)), 0) / 10 ** (loudness(x) / 20);
+    expect(crest).toBeGreaterThan(3.5);
+    expect(crest).toBeLessThan(12);
+    expect(loudness(play(() => ({ ...rain(), rain: 0 }), 1))).toBeLessThan(loudness(x) - 35);
+  });
+
+  it('thunder rolls, is louder close by, and ends', () => {
+    const quiet = { ...restingCues(), awake: 1, inside: 1 };
+    const roll = (near: number) => {
+      let first = true;
+      return play(
+        () => {
+          const c = { ...quiet, thunder: first ? 1 : 0, near };
+          first = false;
+          return c;
+        },
+        22,
+        new Synth(RATE, CARDINAL_VOICE),
+        0,
+      );
+    };
+    const [close, far] = [roll(0.92), roll(0.2)];
+    const part = (x: Float32Array, from: number, to: number) =>
+      loudness(x.subarray(from * RATE, to * RATE));
+    expect(part(close, 0, 2)).toBeGreaterThan(part(far, 0, 2) + 5);
+    expect(part(far, 0.5, 4)).toBeGreaterThan(-60);
+    expect(part(close, 20, 22)).toBeLessThan(part(close, 0, 2) - 25);
+    for (const x of [close, far]) expect(x.every((v) => Math.abs(v) <= 1)).toBe(true);
+  });
+});

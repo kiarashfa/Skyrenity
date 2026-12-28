@@ -12,6 +12,8 @@ uniform vec2 uRayShift;
 uniform mat3 uToWorld;
 uniform vec2 uPixel;
 uniform float uHasClouds;
+uniform sampler2D uFront;
+uniform float uHasFront;
 /** Place and size of the own aircraft in the picture; no size while there are no clouds around it. */
 uniform vec3 uCraft;
 ${GLSL_DEPTH}
@@ -40,7 +42,17 @@ vec4 besideCraft(vec2 uv, float d) {
     count += w;
   }
   if (count > 0.0) return sum / count;
-  return here ? vec4(0.0, 0.0, 0.0, 1.0) : textureLod(uClouds, uv, 0.0);
+  if (here) return vec4(0.0, 0.0, 0.0, 1.0);
+  // Right beside a thin part all four belong to the aircraft: the next ones know the cloud behind it.
+  for (int k = 0; k < 8; k++) {
+    float a = float(k) * 0.7854;
+    vec2 q = uv + vec2(cos(a), sin(a)) * 2.3 / size;
+    if (!atHand(textureLod(uDepth, q, 0.0).r)) {
+      sum += textureLod(uClouds, (floor(q * size) + 0.5) / size, 0.0);
+      count += 1.0;
+    }
+  }
+  return count > 0.0 ? sum / count : textureLod(uClouds, uv, 0.0);
 }
 vec3 blend(vec2 uv, vec3 c, float d) {
   if (isCockpit(d)) return c;
@@ -58,6 +70,10 @@ vec3 blend(vec2 uv, vec3 c, float d) {
   if (uHasClouds > 0.5) {
     vec4 k = length((uv - uCraft.xy) * vec2(uRay.x / uRay.y, 1.0)) < uCraft.z ? besideCraft(uv, d) : textureLod(uClouds, uv, 0.0);
     c = c * k.a + k.rgb;
+  }
+  if (uHasFront > 0.5) {
+    vec4 f = textureLod(uFront, uv, 0.0);
+    c = c * (1.0 - f.a) + f.rgb;
   }
   return c;
 }
@@ -266,6 +282,8 @@ export class FinalPicture {
     uRayShift: { value: new THREE.Vector2() },
     uToWorld: { value: new THREE.Matrix3() },
     uHasClouds: { value: 0 },
+    uFront: { value: null as THREE.Texture | null },
+    uHasFront: { value: 0 },
     uCraft: { value: new THREE.Vector3() },
     uSharpen: { value: 0.35 },
     uPixel: { value: new THREE.Vector2() },
@@ -307,6 +325,7 @@ export class FinalPicture {
     camera: THREE.PerspectiveCamera,
     scene: THREE.WebGLRenderTarget,
     clouds: THREE.Texture | null,
+    front: THREE.Texture | null,
     dt: number,
     /** The own aircraft from the camera, or null inside of it. */
     craft: THREE.Vector3 | null,
@@ -324,6 +343,8 @@ export class FinalPicture {
     u.uDepth.value = scene.depthTexture;
     u.uClouds.value = clouds;
     u.uHasClouds.value = clouds ? 1 : 0;
+    u.uFront.value = front;
+    u.uHasFront.value = front ? 1 : 0;
     const [box, eye] = [this.shared.uCloudBox.value, this.shared.uCloudShift.value.y];
     const among = eye > box.y - 50 && eye < box.z + 50;
     // 7 m reach around the whole aircraft. From the cabin its parts can be anywhere.

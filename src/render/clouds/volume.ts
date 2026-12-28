@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Fullscreen } from '../fullscreen.ts';
-import { type CloudWeather, driftTo, SKIES } from '../../world/weather.ts';
+import { driftTo, SKIES, type Weather } from '../../world/weather.ts';
 import type { Shared } from '../shared.ts';
 
 export const WIDE = 256;
@@ -214,8 +214,8 @@ export class CloudVolume {
   private shown = 0;
   private fading = false;
   /** The sky as it is, and the one that it turns into. */
-  readonly now: CloudWeather = { ...SKIES.fair };
-  private goal: CloudWeather = { ...SKIES.fair };
+  readonly now: Weather = { ...SKIES.fair };
+  private goal: Weather = { ...SKIES.fair };
   private shapeDone = false;
   /** Seconds that the next change takes, and since the last one. */
   private fade = 4;
@@ -249,7 +249,7 @@ export class CloudVolume {
   }
 
   /** Turns the sky into another one, slowly while somebody watches. */
-  setWeather(w: CloudWeather, atOnce = false): void {
+  setWeather(w: Weather, atOnce = false): void {
     this.goal = { ...w };
     if (atOnce) Object.assign(this.now, w);
     this.shapeDone = false;

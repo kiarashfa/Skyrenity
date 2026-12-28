@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { EARTH_A } from '../../sim/math/geo.ts';
 import { vToLat } from '../../sim/math/mercator.ts';
 import type { GroundMap } from '../../sim/math/ground-map.ts';
-import type { Land, LandEntry } from '../../world/land.ts';
+import { type Land, LAND_LOW, type LandEntry } from '../../world/land.ts';
 import { forgetPixels } from '../forget.ts';
 import { Fullscreen } from '../fullscreen.ts';
+import { GLSL_FOG } from '../clouds/fog.ts';
 import { GLSL_SCENE_SHADOW } from '../scene-shadow.ts';
 
 /** Rows of the shadow map that are worked out for one picture. */
@@ -24,6 +25,7 @@ uniform float uCell;
 uniform float uSlope;
 /** Highest ground of the region, m. */
 uniform float uTop;
+${GLSL_FOG}
 void main() {
   float here = textureLod(uHeights, vUv, 0.0).r;
   float steepest = -1.0;
@@ -41,7 +43,15 @@ void main() {
   // The sun is a disk, and the map is coarse: edges are soft, and softer when the sun is low.
   float soft = 0.012 + 0.05 * uSlope;
   float lit = smoothstep(-soft, soft, uSlope - steepest);
-  color = vec4(lit, textureLod(uOpen, vUv, 0.0).r, 0.0, 1.0);
+  float open = textureLod(uOpen, vUv, 0.0).r;
+  if (uFog.y > 0.0) {
+    // Below the fog there is no sun, only the light that seeps through it.
+    vec3 f = fogAt(vUv);
+    float thick = max(0.0, f.x - max(here + ${LAND_LOW.toFixed(1)}, f.y)) * f.z;
+    lit *= exp(-thick * 0.02);
+    open *= 0.55 + 0.45 * exp(-thick * 0.012);
+  }
+  color = vec4(lit, open, 0.0, 1.0);
 }`;
 
 /** Half precision numbers for whole meters. */
@@ -77,7 +87,13 @@ export class LandShadow {
   /** Next row of the copy in the making; -1 when nothing is to do. */
   private row = -1;
 
-  constructor(land: Land | null) {
+  /** Fog that the present shadows were made for. */
+  private readonly foggy = new THREE.Vector3();
+
+  constructor(
+    land: Land | null,
+    private readonly fog: { uFogMap: THREE.IUniform; uFog: { value: THREE.Vector3 } },
+  ) {
     this.entry = land?.entry ?? null;
     this.columns = land?.width ?? 0;
     this.rows = land?.height ?? 0;
@@ -124,6 +140,7 @@ export class LandShadow {
       uCell: { value: 1 },
       uSlope: { value: 1 },
       uTop: { value: top },
+      ...fog,
     });
   }
 
@@ -150,8 +167,9 @@ export class LandShadow {
   update(renderer: THREE.WebGLRenderer, sun: THREE.Vector3, all = false): void {
     if (!this.pass) return;
     if (this.row < 0) {
-      if (this.uniforms.uLand.value && this.sun.angleTo(sun) < MOVED) return;
+      if (this.uniforms.uLand.value && this.sun.angleTo(sun) < MOVED && !this.fogMoved()) return;
       this.sun.copy(sun);
+      this.foggy.copy(this.fog.uFog.value);
       this.aim(sun);
       this.row = 0;
     }
@@ -165,6 +183,11 @@ export class LandShadow {
     this.row = -1;
     this.shown = 1 - this.shown;
     this.uniforms.uLand.value = target.texture;
+  }
+
+  private fogMoved(): boolean {
+    const [a, b] = [this.foggy, this.fog.uFog.value];
+    return Math.abs(a.y - b.y) > 0.03 || (b.y > 0 && Math.abs(a.x - b.x) > 4);
   }
 
   private aim(sun: THREE.Vector3): void {

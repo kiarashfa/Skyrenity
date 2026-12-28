@@ -262,3 +262,81 @@ void main() {
   vec3 c = skyColor(r) * f * 0.35 + uSunColor * sun * (0.010 + mark * 0.05) + uAmbientUp * mark * 0.004;
   color = vec4(c, clamp(f * 0.35 + mark * 0.02 + 0.015, 0.0, 1.0));
 }`;
+
+/** Rain on the windows alone. It is laid over the world after haze and clouds. */
+export const PANE_RAIN_FRAGMENT = /* glsl */ `
+in vec3 vRest;
+in vec3 vWorld;
+flat in int vKind;
+out vec4 color;
+uniform float uTime;
+/** How wet the windows are, and how far the air has driven the drops, m. */
+uniform vec2 uPane;
+${GLSL_SKY}
+${GLSL_LIGHT}
+vec4 any4(vec2 p) {
+  vec4 q = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
+  q += dot(q, q.wzxy + 33.33);
+  return fract((q.xxyz + q.yzzw) * q.zywx);
+}
+/** Drops that sit still, grow and vanish. Gives the place within the drop (-1 to 1) and its share. */
+vec3 beads(vec2 g, float cell, float wet) {
+  vec2 c = floor(g / cell);
+  vec4 h = any4(c);
+  float life = fract(uTime * (0.05 + 0.07 * h.w) + h.z * 7.0);
+  float size = (0.13 + 0.24 * h.z * h.z) * smoothstep(0.0, 0.12, life) * (1.0 - smoothstep(0.86, 1.0, life));
+  if (h.w > wet * 1.15 || size <= 0.02) return vec3(0.0);
+  vec2 o = (fract(g / cell) - 0.5 - (h.xy - 0.5) * 0.5) / size;
+  float r = length(o);
+  return vec3(o, 1.0 - smoothstep(0.80, 1.0, r));
+}
+/** Drops that the air drives along, each with a thin trail behind it. */
+vec3 runners(vec2 g, float cell, float wet, float way) {
+  float lane = floor(g.x / cell);
+  vec4 h = any4(vec2(lane, 17.0));
+  float s = g.y - way * (0.55 + 0.9 * h.x) + h.y * 3.0;
+  const float LONG = 0.17;
+  float k = floor(s / LONG);
+  vec4 q = any4(vec2(lane, k));
+  if (q.w > wet * 0.95) return vec3(0.0);
+  float along = (fract(s / LONG) - 0.72) * LONG;
+  // The way is never quite straight.
+  float x = (fract(g.x / cell) - 0.5 - (q.x - 0.5) * 0.5) * cell + 0.0014 * sin(g.y * 60.0 + q.y * 9.0);
+  float size = 0.0017 + 0.0016 * q.z;
+  vec2 o = vec2(x, along) / vec2(size, size * 1.35);
+  float head = 1.0 - smoothstep(0.80, 1.0, length(o));
+  float behind = clamp(-along / (LONG * 0.6), 0.0, 1.0);
+  float thin = size * 0.42 * (1.0 - behind);
+  float trail = along < 0.0 && behind < 1.0 ? (1.0 - smoothstep(thin * 0.6, thin + 1e-4, abs(x))) * 0.55 * (1.0 - behind) : 0.0;
+  return head > trail ? vec3(o, head) : vec3(clamp(x / max(thin, 1e-4), -1.0, 1.0), 0.0, trail);
+}
+void main() {
+  if (vKind == 1) discard;
+  vec3 dir = normalize(vWorld);
+  vec4 rain = vec4(0.0);
+  {
+    vec3 flat_ = normalize(cross(dFdx(vRest), dFdy(vRest)));
+    bool aside = abs(flat_.x) > 0.6;
+    // Across the way of the air, and along it: up the windshield, backward on the side windows.
+    vec2 g = aside ? vec2(vRest.y, vRest.z) : vec2(vRest.x, (vRest.y + vRest.z) * 0.72);
+    vec3 a = beads(g, 0.0115, uPane.x);
+    vec3 b = beads(g * 1.9 + 3.7, 0.0115, uPane.x * 0.9);
+    vec3 r1 = runners(g, 0.021, uPane.x, uPane.y);
+    vec3 r2 = runners(g * 1.55 + 1.3, 0.021, uPane.x, uPane.y * 1.3);
+    vec3 drop = a.z > b.z ? a : b;
+    drop = r1.z > drop.z ? r1 : drop;
+    drop = r2.z > drop.z ? r2 : drop;
+    if (drop.z > 0.0) {
+      // A drop is a small lens: it shows the world upside down.
+      float up = aside ? drop.x : drop.y;
+      vec3 above = skyColor(normalize(vec3(dir.x, 0.35, dir.z)));
+      vec3 seen = mix(above * 1.05, uAmbientUp * 0.16, smoothstep(-0.55, 0.65, up));
+      float rim = smoothstep(0.55, 1.0, length(drop.xy));
+      seen *= 1.0 - 0.45 * rim;
+      seen += above * 0.9 * smoothstep(0.30, 0.0, length(drop.xy - vec2(-0.35, 0.45)));
+      rain = vec4(seen, 0.82) * drop.z;
+    }
+  }
+  if (rain.a <= 0.0) discard;
+  color = rain;
+}`;

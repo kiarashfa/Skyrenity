@@ -24,11 +24,12 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | [CTrees](https://ctrees.org), tree heights of California 2020 | Places, heights and widths of the trees | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); single trees worked out from the height map, those on roads, in buildings and in water left out |
 | [Overture Maps](https://overturemaps.org), release 2026-12-16 | Outlines and heights of buildings, roads, railways, bridges and piers, joined from OpenStreetMap, Microsoft and Esri community maps | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors, Overture Maps Foundation, Microsoft, Esri; simplified and packed into files that are offered under the same license |
 
-## Ground materials
+## Ground materials and sky
 
 | Name | Used for | Terms |
 | --- | --- | --- |
 | [Poly Haven](https://polyhaven.com): Withered Grass, Grass Ground, Forest Leaves 02, Dry Ground Rocks, Aerial Beach 01, Aerial Rocks 02, Aerial Asphalt 01, Gravel Concrete | The ground seen from close by | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); recolored and joined into larger pieces |
+| [Bright Star Catalogue, 5th Revised Ed.](http://tdc-www.harvard.edu/catalogs/bsc5.html) (Hoffleit and Warren, 1991) | The stars of the night sky | Places, brightness and colors of the stars, packed |
 
 ## Models
 

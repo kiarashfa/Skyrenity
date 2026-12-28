@@ -4,6 +4,7 @@ import { EngineVoice } from './engine.ts';
 import { GroundVoice } from './ground.ts';
 import { Noise, Resonance, Soft, Way } from './parts.ts';
 import { PropellerVoice } from './propeller.ts';
+import { WeatherVoice } from './weather.ts';
 
 const SOUND_SPEED = 340;
 /** Sound from farther away than this is not kept, m. */
@@ -40,6 +41,7 @@ export class Synth {
   private readonly propeller: PropellerVoice;
   private readonly air: AirVoice;
   private readonly ground: GroundVoice;
+  private readonly weather: WeatherVoice;
   private readonly room: Resonance[];
   private readonly wall: Soft[];
   private readonly boom: Resonance;
@@ -66,6 +68,7 @@ export class Synth {
     this.propeller = new PropellerVoice(rate, data.blades, noise);
     this.air = new AirVoice(rate, data, noise);
     this.ground = new GroundVoice(rate, noise);
+    this.weather = new WeatherVoice(rate, noise);
     this.room = data.cabin.map(([hz, sharp]) => new Resonance(rate).set(hz, sharp));
     this.wall = [new Soft(rate), new Soft(rate)];
     this.boom = new Resonance(rate).set(85, 0.75);
@@ -79,6 +82,7 @@ export class Synth {
     // A jump to another place is not a fast flight: it would whistle.
     if (Math.abs(next.distance - this.goal.distance) > 15) this.jump = true;
     if (next.impact > 0) this.ground.strike(next.impact);
+    if (next.thunder > 0) this.weather.strike(next.thunder, next.near);
     this.goal = next;
   }
 
@@ -128,6 +132,8 @@ export class Synth {
     propeller.set(now);
     air.set(now, tone);
     ground.set(now, tone);
+    const { weather } = this;
+    weather.set(now, tone);
     for (const w of this.wall) w.set(1250 * tone.cabin);
     if (this.ways?.block !== n) {
       const way = () => new Way(this.rate, n, SOUND_SPEED, FARTHEST);
@@ -167,6 +173,7 @@ export class Synth {
       propeller.run(engine.crank);
       air.run();
       ground.run();
+      weather.run();
       const thump = ground.thump * tone.thump;
       const squeal = ground.squeal * tone.squeal;
 
@@ -211,12 +218,17 @@ export class Synth {
       const horn = hornLoud * air.horn;
 
       const cabin = CABIN * inside;
+      // Heard where the listener is, not where the aircraft is. The cabin keeps half of it out.
+      const around =
+        weather.thunder * tone.thunder * (0.75 - 0.35 * inside) + weather.outside * (1 - inside);
       const l =
-        (wallLeft + middle + wind * air.left + horn) * cabin +
-        there * (1 - 0.65 * Math.max(0, pan));
+        (wallLeft + middle + wind * air.left + weather.left + horn) * cabin +
+        there * (1 - 0.65 * Math.max(0, pan)) +
+        around;
       const r =
-        (wallRight + middle + wind * air.right + 0.45 * horn) * cabin +
-        there * (1 + 0.65 * Math.min(0, pan));
+        (wallRight + middle + wind * air.right + weather.right + 0.45 * horn) * cabin +
+        there * (1 + 0.65 * Math.min(0, pan)) +
+        around;
       left[k] = Math.tanh((l - drift[0]!.run(l)) * loud);
       right[k] = Math.tanh((r - drift[1]!.run(r)) * loud);
     }

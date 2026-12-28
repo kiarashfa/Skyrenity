@@ -21,7 +21,14 @@ import { Exterior } from './aircraft/exterior.ts';
 import type { ExteriorModel } from './aircraft/load.ts';
 import type { SheetLines } from './aircraft/paint.ts';
 import { Clouds } from './clouds/clouds.ts';
-import { type CloudWeather, shut, type SkyKind, SKIES } from '../world/weather.ts';
+import { mistFor } from '../world/atmosphere.ts';
+import { fogOfHour } from '../world/fog.ts';
+import { shut, type SkyKind, SKIES, Soak, type Weather } from '../world/weather.ts';
+import { Storm, type Thunder } from '../world/storm.ts';
+import { Fog } from './clouds/fog.ts';
+import { Bolt } from './weather/bolt.ts';
+import { Front } from './weather/front.ts';
+import { Rain } from './weather/rain.ts';
 import { CELL, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
 import type { PanelFaces } from './cockpit/dials.ts';
@@ -114,6 +121,19 @@ export class WorldView {
   private readonly stars: Stars | null;
   private readonly volume: CloudVolume;
   private readonly clouds: Clouds;
+  private readonly fog: Fog;
+  private readonly rain: Rain;
+  private readonly front = new Front();
+  private readonly bolt = new Bolt();
+  private readonly storm = new Storm();
+  /** Thunder that has reached the eye since the last picture. */
+  thunder: Thunder[] = [];
+  /** Speed of the camera, m/s. */
+  private readonly going = new THREE.Vector3();
+  /** Wet and white ground. */
+  private readonly soak = new Soak();
+  /** Hour of the local day; fog follows it. */
+  private hour = 12;
   readonly cockpit: Cockpit;
   readonly aircraft: Exterior;
   private readonly final: FinalPicture;
@@ -186,11 +206,11 @@ export class WorldView {
     this.shared.uNoise.value = createNoise();
 
     this.sky = new Sky(this.shared, this.reversed);
+    this.rain = new Rain(this.shared, this.front.depth);
     this.stars = ground.stars && new Stars(this.shared, ground.stars);
     this.volume = new CloudVolume(this.shared);
     if (options.sky) this.volume.setWeather(SKIES[options.sky], true);
-    this.tellClouds();
-    this.clouds = new Clouds(this.shared);
+    this.fog = new Fog(ground.land);
     const { x, y, z } = craft.center;
     const center = new THREE.Vector3(y, -z, -x);
     this.aircraft = new Exterior(this.shared, craft.model, craft.lines, center, this.reversed);
@@ -218,8 +238,16 @@ export class WorldView {
       this.aircraft.shadow,
       ground.scans,
       ground.land,
+      this.fog,
     );
     const { mesh, land, water } = this.terrain;
+    this.clouds = new Clouds(this.shared, {
+      ...this.fog.uniforms,
+      uLandEye: land.uniforms.uLandEye,
+      uLandMeter: water.uniforms.uLandMeter,
+    });
+    this.soak.settle(this.volume.now);
+    this.tellClouds();
     this.shadow = new SceneShadow(this.reversed);
     this.shadow.prepare(this.renderer);
     Object.assign(mesh.material.uniforms, this.shadow.uniforms);
@@ -346,6 +374,9 @@ export class WorldView {
     add('aircraft', 40, [this.aircraft.glass], world);
     add('aircraft', 41, [this.aircraft.disc], world);
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
+    this.front.scene.add(this.rain.mesh, this.cockpit.drops);
+    add('sky', 32, [this.bolt.mesh], world);
+    this.scene.add(this.bolt.mesh);
     // After the last draw the samples of each pixel are joined; that time gets its own name.
     const { glass, disc } = this.aircraft;
     for (const m of [this.sky.mesh, glass, disc, this.cockpit.glass]) {
@@ -360,8 +391,9 @@ export class WorldView {
   }
 
   /** Turns the sky into another one over the next minute, or at once. */
-  setWeather(w: CloudWeather, atOnce = false): void {
+  setWeather(w: Weather, atOnce = false): void {
     this.volume.setWeather(w, atOnce);
+    if (atOnce) this.soak.settle(w);
     this.tellClouds();
   }
 
@@ -371,9 +403,18 @@ export class WorldView {
     const box = this.shared.uCloudBox.value;
     const sheets = this.shared.uCloudSheets.value;
     this.sky.setClouds(shut(now), box.y, box.z, now.middle, sheets.y);
+    this.fog.set(now.fog, now.fogTopM * fogOfHour(this.hour));
+    this.shared.uHaze.value.x = Math.max(this.sky.mist, mistFor(now.seeKm));
+    this.shared.uWeather.value.set(this.soak.wet, this.soak.white, now.rain, now.snow);
   }
 
-  setHeavens(h: Heavens): void {
+  /** The weather as it is right now. */
+  get weather(): Readonly<Weather> {
+    return this.volume.now;
+  }
+
+  setHeavens(h: Heavens, hour: number): void {
+    this.hour = hour;
     this.sky.set(h);
   }
 
@@ -493,7 +534,7 @@ export class WorldView {
     for (const m of [city, roads, boats, airfields].flatMap((p) => p.later).concat(casts)) {
       later.add(new THREE.Mesh(m.userData['normals'] ? turned : plain, m));
     }
-    const scenes = [this.scene, this.grass.scene, later];
+    const scenes = [this.scene, this.grass.scene, this.front.scene, later];
     const each = new Map<THREE.Material, THREE.Object3D>();
     for (const s of scenes) {
       s.traverse((o) => {
@@ -651,8 +692,10 @@ export class WorldView {
 
     this.timers.begin();
     this.timers.part('tables');
+    this.soak.step(shot.dt, this.volume.now);
     this.tellClouds();
     this.sky.update(renderer, shot.eye.height);
+    this.drawWeather(shot, eye);
     this.stars?.update(this.sky.starsToLocal, target.height);
     if (this.options.clouds !== 0) this.volume.update(renderer, shot.dt, 1);
     this.terrain.land.update(renderer, this.shared.uSunDir.value);
@@ -705,12 +748,15 @@ export class WorldView {
       const steps = this.options.steps ?? this.settings.cloudSteps;
       this.clouds.draw(renderer, camera, target.depthTexture!, moved, this.previous, steps);
     }
+    this.timers.part('rain');
+    const front = this.front.draw(renderer, camera, target);
     this.timers.part('final');
     this.final.draw(
       renderer,
       camera,
       target,
       cloudsOn ? this.clouds.texture : null,
+      front,
       shot.dt,
       shot.inside ? null : aircraft.group.position,
       temporal
@@ -732,6 +778,39 @@ export class WorldView {
     s.triangles = renderer.info.render.triangles;
     s.tiles = this.terrain.stats.drawn;
     s.memoryMB = this.gpuMemory() / 1e6;
+  }
+
+  /** Rain, snow and lightning around the eye. */
+  private drawWeather(shot: Shot, eye: THREE.Vector3): void {
+    const { shared, going, volume, storm } = this;
+    const { now } = volume;
+    const { dt } = shot;
+    if (shot.cut || dt <= 0) going.set(0, 0, 0);
+    else {
+      const speed = eye.clone().sub(this.lastEye).divideScalar(dt);
+      going.lerp(speed, 1 - Math.exp(-dt / 0.15));
+    }
+    // It falls out of the clouds: nothing above them.
+    const below = 1 - THREE.MathUtils.smoothstep(shot.eye.height, now.baseM + 50, now.baseM + 500);
+    const amount = { rain: now.rain * below, snow: now.snow * below };
+    const pixel = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / this.target!.height;
+    this.rain.update(amount, going, WIND, dt, pixel, shot.inside ? 2.4 : 0.4);
+    this.cockpit.wetPanes(amount.rain, going.length(), dt);
+
+    this.thunder.push(...storm.update(dt, now.storm));
+    const { strike, light } = storm;
+    // As bright for the eye at noon as at night: it has no time to get used to it.
+    const bright = (light * (1 + 2.2 * shared.uNight.value)) / shared.uExposure.value;
+    this.bolt.update(strike, storm.count, eye, now.baseM, bright * 12, pixel);
+    const f = shared.uFlash.value;
+    if (strike && light > 0.002) {
+      f.set(strike.x, now.baseM + 500 - shot.eye.height, strike.z, bright * 2.6);
+      const way = Math.hypot(strike.x, strike.z);
+      this.sky.flash(bright * 0.6 * Math.exp(-way / 7000));
+    } else {
+      if (f.w > 0) this.sky.flash(0);
+      f.w = 0;
+    }
   }
 
   private setCabinProjection(): void {
@@ -764,6 +843,10 @@ export class WorldView {
     this.trees.dispose();
     this.grass.dispose();
     this.clouds.dispose();
+    this.fog.dispose();
+    this.rain.dispose();
+    this.front.dispose();
+    this.bolt.dispose();
     this.sky.dispose();
     this.stars?.dispose();
     this.cockpit.dispose();

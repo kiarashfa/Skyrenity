@@ -168,7 +168,7 @@ export class Cars {
     this.moving = make(MOST_MOVING);
     this.still = make(MOST_PARKED);
     const uniforms = {
-      ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      ...pick(shared, 'uSky', 'uGray', ...SHADOW_KEYS, ...LIGHT_KEYS),
       ...ground,
       uEye: { value: new THREE.Vector3() },
       uNow: { value: 0 },

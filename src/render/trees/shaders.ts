@@ -165,6 +165,7 @@ vec3 leaves(vec3 n, float open, float leaf) {
   // Leaves let some light through: trees before a low sun glow at their edges.
   vec3 through = vColor * vec3(1.5, 1.35, 0.5) * uLeaves.x * (0.25 * max(-sun, 0.0) + vLit.z * 1.3) * open;
   vec3 base = mix(vec3(0.115, 0.09, 0.066), vColor * mix(vec3(0.86, 0.92, 0.95), vec3(1.10, 1.06, 0.92), open), leaf);
+  base = mix(base, inWeather(base, n.y * 0.6 + 0.35), mix(0.35, 1.0, open));
   // Without the sun, light of the sky wanders from leaf to leaf into the hollows.
   float sky = hollow * mix(1.0 + 0.7 * leaf, 1.0, clamp(vLit.x, 0.0, 1.0));
   vec3 c = base * (uSunColor * direct * vLit.x + ambient(n) * sky * vLit.y);

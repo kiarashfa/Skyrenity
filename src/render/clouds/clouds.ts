@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Fullscreen } from '../fullscreen.ts';
 import { GLSL_DEPTH, GLSL_HAZE, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { DEPTH_KEYS, HAZE_KEYS, LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { GLSL_FOG } from './fog.ts';
 import { CELL, WIDE } from './volume.ts';
 
 const MARCH = /* glsl */ `
@@ -16,6 +17,7 @@ uniform float uCloudMix;
 uniform float uCloudWear;
 uniform highp sampler3D uCloudFine;
 uniform vec4 uCloudSheets;
+uniform vec4 uFlash;
 uniform vec3 uSunHigh;
 uniform vec4 uCloudBox;
 uniform vec3 uCloudShift;
@@ -40,6 +42,9 @@ vec4 cloud(vec3 uvw) {
 float phase(float mu, float g) {
   return 0.0795775 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5);
 }
+${GLSL_FOG}
+uniform vec2 uLandEye;
+uniform vec2 uLandMeter;
 const float BEND = 1.0 / 12742000.0;
 /** Way to a height above the eye along a ray; the earth bends away below it. */
 float wayUp(float gap, float up) { return (sqrt(up * up + 4.0 * gap * BEND) - up) / (2.0 * BEND); }
@@ -129,6 +134,10 @@ vec4 block(vec3 dir, float limit, float dither, out float far) {
       // Thin edges scatter light only once and look darker from the lit side.
       float powder = 1.0 - 0.30 * exp(-density * 5.0);
       vec3 lit = uSunColor * sun * toward * powder * 0.86 + mix(uAmbientDown, uAmbientUp, 0.40 + 0.60 * h) * c.b;
+      if (uFlash.w > 0.0) {
+        vec3 to = uFlash.xyz - dir * t;
+        lit += vec3(0.72, 0.82, 1.15) * uFlash.w * exp(-dot(to, to) * 1.6e-7);
+      }
       float part = through * (1.0 - keep);
       light += lit * part;
       depthSum += t * part;
@@ -177,19 +186,84 @@ vec4 sheet(vec3 dir, float share, float height, bool ice, float limit, out float
     float solid = smoothstep(0.8, 1.0, share);
     a = max(a * 0.92, solid * (0.75 + 0.25 * grains));
     relief = clamp(1.0 + (grains - other) * 2.2, 0.5, 1.3) * (gap > 0.0 ? mix(1.0, 0.5, a) : 1.15);
+    a = mix(a, 0.999, solid);
   }
   // From the side one looks through more of it; close to the sheet it dissolves instead of cutting the eye.
-  a = 1.0 - pow(1.0 - min(a, 0.99), 0.6 + 0.4 / max(slant, 0.2));
+  a = 1.0 - pow(1.0 - min(a, 0.999), 0.6 + 0.4 / max(slant, 0.2));
   a *= smoothstep(15.0, 220.0, abs(gap));
   float mu = dot(dir, uSunDir);
   bool lower = gap > 0.0;
   float toward = ice ? 0.55 + phase(mu, 0.8) * 1.5 : mix(0.45, 1.0, lower ? 1.0 - a : 1.0) * forward(mu);
-  vec3 sun = uSunHigh;
+  // A closed layer shows no sun from below.
+  vec3 sun = uSunHigh * (gap > 0.0 && !ice ? 1.0 - smoothstep(0.6, 1.0, share) : 1.0);
   vec3 c = sun * toward * relief * 0.72 + uAmbientUp * (ice ? 0.35 : 0.62);
   vec3 clear = hazeThrough(dir, far);
   c = c * clear + hazeColor(dir) * (1.0 - clear);
   a *= 1.0 - smoothstep(120000.0, 260000.0, far);
   return vec4(c * a, a);
+}
+
+/** How dense the fog is at a place, given from the camera. */
+float mist(vec3 p, float height, float t, out float over) {
+  vec3 f = fogAt(uLandEye + p.xz * uLandMeter);
+  over = 0.0;
+  if (f.z <= 0.0) return 0.0;
+  vec3 w = vec3(p.x + uCloudShift.x, height, p.z + uCloudShift.z);
+  // Long swells on its top, and small heads where one is close enough to see them.
+  vec4 big = textureLod(uNoise, w.xz * (1.0 / 5120.0), 0.0);
+  float heads = 0.5;
+  if (t < 9000.0) heads = mix(textureLod(uCloudFine, w * (1.0 / 800.0), 0.0).r, 0.5, t / 9000.0);
+  float top = f.x + (big.x - 0.5) * 60.0 + (big.y * 0.4 + heads - 0.7) * 62.0 - (1.0 - f.z) * 60.0;
+  float foot = f.y + (f.y > 5.0 ? (heads - 0.5) * 40.0 : -20.0);
+  over = max(0.0, top - height);
+  return smoothstep(0.0, 26.0, over) * smoothstep(-15.0, 25.0, height - foot) * smoothstep(0.0, 0.5, f.z);
+}
+
+/** Fog between the eye and a limit: light and what is left of what lies behind. */
+vec4 fog(vec3 dir, float limit, float dither, out float far) {
+  far = 1e9;
+  const vec4 NOTHING = vec4(0.0, 0.0, 0.0, 1.0);
+  float eye = uCloudShift.y;
+  if (uFog.y <= 0.0 || (eye > uFog.z && dir.y >= 0.0)) return NOTHING;
+  float t = eye > uFog.z ? (eye - uFog.z) / -dir.y : 0.0;
+  float t1 = min(limit, 70000.0);
+  if (dir.y > 0.0) t1 = min(t1, (uFog.z - eye) / dir.y);
+  if (t >= t1) return NOTHING;
+  float first = t;
+  float toward = 0.75 + 0.25 * forward(dot(dir, uSunDir));
+  float through = 1.0;
+  vec3 light = vec3(0.0);
+  float depthSum = 0.0;
+  float weight = 0.0;
+  float over;
+  float base = 22.0;
+  t += base * dither * 0.8;
+  for (int i = 0; i < 44; i++) {
+    if (t >= t1) break;
+    base = 22.0 + (t - first) * 0.05 + t * 0.045;
+    vec3 p = dir * t;
+    float density = mist(p, eye + p.y + t * t * BEND, t, over);
+    if (density > 0.0) {
+      // Not farther than the ground: the last step only counts as far as it goes.
+      float keep = exp(-density * 0.014 * min(base, t1 - t + 1.0));
+      vec3 q = p + uSunDir * 120.0;
+      float before;
+      mist(q, eye + q.y, t, before);
+      float shade = 0.35 * exp(-over * 0.004) + 0.65 * exp(-(over * 0.35 + before) * 0.016);
+      vec3 lit = uSunColor * shade * toward * 0.80 + uAmbientUp * mix(0.62, 1.0, exp(-over * 0.008));
+      float part = through * (1.0 - keep);
+      light += lit * part;
+      depthSum += t * part;
+      weight += part;
+      through *= keep;
+      if (through < 0.015) { through = 0.0; break; }
+    }
+    t += base;
+  }
+  if (weight <= 0.0) return NOTHING;
+  far = depthSum / weight;
+  vec3 clear = hazeThrough(dir, far);
+  return vec4(light * clear + hazeColor(dir) * (1.0 - clear) * weight, through);
 }
 
 void main() {
@@ -218,6 +292,13 @@ void main() {
   if (low.a > 0.01) {
     vec4 high = sheet(dir, uCloudSheets.z, uCloudSheets.w, true, limit, way);
     low = vec4(low.rgb + high.rgb * low.a, low.a * (1.0 - high.a));
+  }
+  vec4 bank = fog(dir, limit, dither, way);
+  if (bank.a < 1.0) {
+    // From above it lies behind the clouds, from below or inside before them.
+    if (eye > uFog.z) low = vec4(low.rgb + bank.rgb * low.a, low.a * bank.a);
+    else low = vec4(bank.rgb + low.rgb * bank.a, low.a * bank.a);
+    far = min(far, way);
   }
   color = low;
   extra = vec4(min(far / 90000.0, 1.0), 0.0, 0.0, 0.0);
@@ -296,7 +377,7 @@ export class Clouds {
   private turn = 0;
   private fresh = true;
 
-  constructor(shared: Shared) {
+  constructor(shared: Shared, land: Record<string, THREE.IUniform>) {
     const ray = { uRay: this.uRay, uRayShift: this.uRayShift, uToWorld: this.uToWorld };
     this.march = new Fullscreen(MARCH, {
       ...pick(
@@ -305,6 +386,7 @@ export class Clouds {
         'uCloudWear',
         'uCloudFine',
         'uCloudSheets',
+        'uFlash',
         'uSunHigh',
         ...DEPTH_KEYS,
         ...HAZE_KEYS,
@@ -312,6 +394,7 @@ export class Clouds {
         ...LIGHT_KEYS,
       ),
       uSunColor: shared.uSunCloud,
+      ...land,
       ...ray,
       uDepth: this.uDepth,
       uFrame: this.uFrame,

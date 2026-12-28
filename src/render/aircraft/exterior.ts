@@ -88,7 +88,7 @@ export class Exterior {
     this.shadow = new SunShadow(1024, 6.2, new THREE.Vector3(0, 0.1, 4.2), reversed);
     const part = { value: this.parts };
     const light = {
-      ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      ...pick(shared, 'uSky', 'uGray', ...SHADOW_KEYS, ...LIGHT_KEYS),
       uSunColor: shared.uSunHere,
     };
     const program = (

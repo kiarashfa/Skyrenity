@@ -1,3 +1,9 @@
+const SKY_NAMES = [
+  ...(['clear', 'fair', 'broken', 'overcast', 'towers', 'high'] as const),
+  ...(['fog', 'rain', 'storm', 'snow'] as const),
+];
+type SkyName = (typeof SKY_NAMES)[number];
+
 /** Settings given in the address, for tests and measurements. */
 export interface Switches {
   bench: string | null;
@@ -21,7 +27,7 @@ export interface Switches {
   hour: number | null;
   /** How fast the time of day runs, 1 without it. */
   rate: number | null;
-  sky: 'clear' | 'fair' | 'broken' | 'overcast' | 'towers' | 'high' | null;
+  sky: SkyName | null;
   /** Color format of the scene: 32 or 64 bits per pixel. */
   color: 'small' | 'wide';
   view: 'cockpit' | 'outside' | null;
@@ -58,7 +64,7 @@ export function readSwitches(search: string): Switches {
     at: numbers(q.get('at')),
     hour: num('hour'),
     rate: num('rate'),
-    sky: one('sky', ['clear', 'fair', 'broken', 'overcast', 'towers', 'high']),
+    sky: one('sky', SKY_NAMES),
     color: one('color', ['small', 'wide']) ?? 'small',
     view: one('view', ['cockpit', 'outside']),
     pack: q.get('pack') ?? 'bay',

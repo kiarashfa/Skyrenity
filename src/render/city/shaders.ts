@@ -281,7 +281,7 @@ void main() {
   vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * open;
   // Light that comes back from the street and the houses across.
   lit += (uSunColor * max(uSunDir.y, 0.0) * sun * 0.10) * (1.0 - n.y) * open;
-  c *= lit;
+  c = inWeather(c, n.y) * lit;
   if (glass > 0.0) {
     vec3 ray = reflect(dir, n);
     // Seen from above, a wall of glass mirrors streets and houses; only flat views show the sky.

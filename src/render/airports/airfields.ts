@@ -82,7 +82,7 @@ export class Airfields {
     shapes: ParkedShapes,
   ) {
     this.solid = markMaterial(shared, ground);
-    const uniforms = { ...pick(shared, 'uSky', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground };
+    const uniforms = { ...pick(shared, 'uSky', 'uGray', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground };
     this.kinds = shapes.index.kinds;
     this.parked = this.kinds.map((k) => {
       const place = PLACES.indexOf(k.class as (typeof PLACES)[number]);

@@ -91,7 +91,7 @@ export class City {
       vertexShader: CITY_VERTEX,
       fragmentShader: CITY_FRAGMENT,
       uniforms: {
-        ...pick(shared, 'uSky', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
+        ...pick(shared, 'uSky', 'uGray', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
         ...ground,
         uFacades: { value: index ? facadeTexture() : null },
         uFacadeSize: { value: facadeSizes() },

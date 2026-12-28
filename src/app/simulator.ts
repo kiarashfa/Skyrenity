@@ -698,12 +698,15 @@ export class Simulator {
     const { lat, lon } = this.now.at;
     const t = this.timeUtc;
     const [sun, moon] = [sunDirection(t, lat, lon), moonDirection(t, lat, lon)];
-    this.view.setHeavens({
-      sun: bent(sun),
-      moon: bent(moon),
-      moonShare: moonShare(sun, moon),
-      stars: starsToLocal(t, lat, lon),
-    });
+    this.view.setHeavens(
+      {
+        sun: bent(sun),
+        moon: bent(moon),
+        moonShare: moonShare(sun, moon),
+        stars: starsToLocal(t, lat, lon),
+      },
+      t / 3_600_000 + lon / DEG / 15,
+    );
   }
 
   /** Height of the picture as an angle, rad. */
@@ -807,14 +810,22 @@ export class Simulator {
 
   /** Tells the sound what happens and where the listener is. */
   private listen({ eye, look }: CameraPose, dt: number, still: boolean): void {
-    if (!this.sound) return;
+    if (!this.sound) {
+      this.view.thunder.length = 0;
+      return;
+    }
     const outside = !this.inside && {
       eye,
       over: eye.height - this.world.groundHeight(eye),
       right: rotate(look, { x: 1, y: 0, z: 0 }),
     };
     const crashed = this.over !== null;
-    this.sound.cue(this.ears.update(this.model, dt, outside || null, !still, crashed));
+    const cues = this.ears.update(this.model, dt, outside || null, !still, crashed);
+    cues.rain = this.view.shared.uWeather.value.z;
+    const [thunder] = this.view.thunder.splice(0);
+    cues.thunder = thunder?.strength ?? 0;
+    if (thunder) cues.near = Math.max(0, 1 - thunder.way / 13_000);
+    this.sound.cue(cues);
   }
 
   /** Hands the readings and the controls to the cockpit. */

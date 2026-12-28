@@ -159,6 +159,7 @@ void main() {
 
 const FRAGMENT = /* glsl */ `
 in vec3 vColor;
+uniform vec4 uWeather;
 in vec3 vLight;
 in float vUp;
 flat in float vNear;
@@ -170,6 +171,7 @@ void main() {
   // Down between the blades it is dark; tips are dry and bright.
   vec3 c = vColor * mix(vec3(0.95), uBladeTint, smoothstep(0.0, 0.5, vUp) * vNear) * mix(mix(0.85, 0.55, vNear), mix(1.05, 1.25, vNear), vUp);
   if (vHead > 0.5) c = mix(c, uHead, smoothstep(0.72, 0.82, vUp));
+  c = mix(c * (1.0 - 0.25 * uWeather.x), vec3(0.74, 0.78, 0.84), uWeather.y * 0.92);
   color = vec4(c * vLight, 1.0);
 }`;
 

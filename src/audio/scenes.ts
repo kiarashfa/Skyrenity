@@ -14,6 +14,7 @@ export interface Sounding {
   roll: number;
   weight: number;
   rough: number;
+  rain: number;
 }
 
 const still: Sounding = {
@@ -27,6 +28,7 @@ const still: Sounding = {
   roll: 0,
   weight: 0,
   rough: 0,
+  rain: 0,
 };
 
 /** Pull and slipstream follow roughly from engine and speed. */
@@ -98,6 +100,12 @@ export const SCENES: Scene[] = [
     name: 'Cruise',
     text: '2,400 rpm, 23 inches, 120 knots',
     at: { ...still, rpm: 2400, intake: 0.77, speed: 62 },
+  },
+  {
+    id: 'rain',
+    name: 'Rain',
+    text: 'The same cruise in a strong shower',
+    at: { ...still, rpm: 2400, intake: 0.77, speed: 62, rain: 0.7 },
   },
   {
     id: 'glide',

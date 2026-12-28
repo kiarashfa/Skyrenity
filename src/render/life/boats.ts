@@ -123,7 +123,7 @@ export class Boats {
   ) {
     this.solid = markMaterial(shared, ground);
     const uniforms = {
-      ...pick(shared, 'uSky', 'uNoise', 'uTime', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      ...pick(shared, 'uSky', 'uGray', 'uNoise', 'uTime', ...SHADOW_KEYS, ...LIGHT_KEYS),
       ...ground,
       uNoiseOrigin: noiseOrigin,
     };

@@ -3,16 +3,16 @@
     "title": "San Francisco Bay",
     "kind": "region",
     "address": "/Skyrenity-region-california/bay/",
-    "index": "index.0e2b7f81c7.json",
-    "bytes": 770729849,
-    "first": 8392862
+    "index": "index.0c7513ac52.json",
+    "bytes": 770729785,
+    "first": 8392900
   },
   "assets-core": {
     "title": "Aircraft, trees and ground",
     "kind": "shared",
     "address": "/Skyrenity-assets-core/",
-    "index": "index.7f3fc3ee08.json",
-    "bytes": 25729627,
-    "first": 25729627
+    "index": "index.e087a8c4e7.json",
+    "bytes": 25729973,
+    "first": 25729973
   }
 }

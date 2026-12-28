@@ -35,9 +35,10 @@ GROUND_SOURCES = """# Ground
 - **Pictures:** USDA National Agriculture Imagery Program; far around the region U.S. Geological Survey, The National Map. U.S. public domain.
 - **Water and kinds of ground:** (c) ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Reduced to maps of water and of ground kinds, corrected with the heights.
 - **Runways:** Federal Aviation Administration. U.S. public domain.
-- **Landmarks:** own models, built from published dimensions.
+"""
+LANDMARK_SOURCES = """# Landmarks
 
-The folders `airports`, `city`, `harbors`, `roads` and `trees` have a `SOURCES.md` of their own.
+Own models, built from published dimensions.
 """
 REGION_CREDITS = """# Third-party material
 
@@ -63,10 +64,10 @@ Models and pictures for [Skyrenity](https://kiarashfa.github.io/Skyrenity/).
 
 | Folder | Name | Terms |
 | --- | --- | --- |
-| `cessna-177b` | ["Cessna 177 Cardinal"](https://sketchfab.com/3d-models/rainy-night-cessna-177-cardinal-0e04e712643041c3be6cdae51d1e3bba) by Escou | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); modified: scene removed, simplified, resized, split into moving parts, repainted; panel, instruments and radios built new |
-| `ground` | [Poly Haven](https://polyhaven.com): Withered Grass, Grass Ground, Forest Leaves 02, Dry Ground Rocks, Aerial Beach 01, Aerial Rocks 02, Aerial Asphalt 01, Gravel Concrete | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); recolored and joined into larger pieces |
+| `aircraft/cessna-177b` | ["Cessna 177 Cardinal"](https://sketchfab.com/3d-models/rainy-night-cessna-177-cardinal-0e04e712643041c3be6cdae51d1e3bba) by Escou | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); modified: scene removed, simplified, resized, split into moving parts, repainted; panel, instruments and radios built new |
+| `scenery/ground` | [Poly Haven](https://polyhaven.com): Withered Grass, Grass Ground, Forest Leaves 02, Dry Ground Rocks, Aerial Beach 01, Aerial Rocks 02, Aerial Asphalt 01, Gravel Concrete | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); recolored and joined into larger pieces |
 
-The folders `boats`, `cars`, `parked` and `trees` are own work of the project. The [license of Skyrenity](https://github.com/kiarashfa/Skyrenity/blob/main/LICENSE) applies to them.
+The folders `aircraft/parked`, `scenery/trees` and `vehicles` are own work of the project. The [license of Skyrenity](https://github.com/kiarashfa/Skyrenity/blob/main/LICENSE) applies to them.
 """
 WORKFLOW = """name: Deploy to GitHub Pages
 
@@ -119,7 +120,7 @@ def named(name, data):
 def region_files(pack):
     """All files of a region: those that are copied, with their sizes, and those that are written anew."""
     index = json.loads((pack / "index.json").read_text("utf-8"))
-    copied, written = {f"{z}/{x}/{y}.{tag}.tile": size for z, x, y, tag, size, *_ in index["tiles"]}, {"SOURCES.md": GROUND_SOURCES.encode()}
+    copied, written = {f"ground/{z}/{x}/{y}.{tag}.tile": size for z, x, y, tag, size, *_ in index["tiles"]}, {"ground/SOURCES.md": GROUND_SOURCES.encode(), "landmarks/SOURCES.md": LANDMARK_SOURCES.encode()}
     land = index["land"]
     for key in ("file", "sea", "color", "chart"):
         copied[land[key]] = land["bytes"] if key == "file" else None
@@ -207,16 +208,18 @@ def main():
 
     # Files of an older edition go; everything else in the folder of this pack must be ours.
     keep = {*copied, *written}
-    have = {f.relative_to(target).as_posix() for f in target.rglob("*") if f.is_file()} if region and target.exists() else set()
+    have = {f.relative_to(target).as_posix() for f in target.rglob("*") if f.is_file() and ".git" not in f.relative_to(target).parts}
     if not region:
-        folders = {n.split("/")[0] for n in written if "/" in n}
-        have = {f.relative_to(target).as_posix() for d in folders if (target / d).exists() for f in (target / d).rglob("*") if f.is_file()}
-        have |= {f.name for f in target.glob("index.*.json")}
-    strange = [n for n in have - keep if not MARK.search(n)]
+        # Shared files lie beside those that belong to the repository itself.
+        have = {n for n in have if MARK.search(n)}
+    strange = [n for n in have - keep if not MARK.search(n) and Path(n).name != "SOURCES.md"]
     if strange:
         raise SystemExit("Files that no edition wrote:\n" + "\n".join(strange[:20]))
     for name in have - keep:
         (target / name).unlink()
+    for folder in sorted({f for n in have - keep for f in (target / n).parents if target in f.parents}, reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
     for folder in {(target / n).parent for n in keep}:
         folder.mkdir(parents=True, exist_ok=True)
 

@@ -298,7 +298,7 @@ export class Trees {
   /** Everything the first picture needs has arrived. */
   get settled(): boolean {
     if (!this.parts.length) return true;
-    return this.count > 0 && this.stats.waiting === 0 && this.ready.length === 0;
+    return this.count > 0 && this.stats.waiting === 0 && !(this.ready.length && this.free.length);
   }
 
   /**
@@ -445,13 +445,21 @@ export class Trees {
     for (const p of this.parts) {
       const d = away(p, at);
       if (p.state === 'here' && d > far * 1.15 + 500) this.drop(p);
-      if (d > far + 300) continue;
-      if (p.state === 'idle') wanted.push({ p, d });
-      if (this.count <= 1) this.planned += p.bytes;
-      if (p.state !== 'here') this.stats.waiting++;
+      if (d <= far + 300) wanted.push({ p, d });
     }
     wanted.sort((a, b) => a.d - b.d);
-    for (const { p } of wanted.slice(0, SLOTS)) {
+    // There is room for so many squares only: farther ones make way for nearer ones.
+    wanted.splice(SLOTS);
+    const missing = wanted.filter((w) => w.p.state !== 'here');
+    if (missing.length > this.free.length) {
+      const near = new Set(wanted.map((w) => w.p));
+      for (const p of this.shown) if (!near.has(p)) this.drop(p);
+    }
+    for (const { p } of missing) {
+      if (this.count <= 1) this.planned += p.bytes;
+      this.stats.waiting++;
+    }
+    for (const { p } of missing.filter((w) => w.p.state === 'idle')) {
       const slot = this.workers.reduce((a, b) => (b.busy < a.busy ? b : a));
       if (slot.busy >= 2) break;
       slot.busy++;
@@ -468,7 +476,7 @@ export class Trees {
       z,
       x,
       y,
-      url: new URL(`${this.tiles}${z}/${x}/${y}.${hash}.tile`, location.href).href,
+      url: new URL(`${this.tiles}ground/${z}/${x}/${y}.${hash}.tile`, location.href).href,
     });
     for (let z = this.zoom; z > 0; z--) {
       const k = 2 ** (this.zoom - z);

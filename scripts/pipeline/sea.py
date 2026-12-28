@@ -145,9 +145,9 @@ def write(height, water, tiles, raw, out):
     picture = color_map(raw, box)
     entry = {}
     for kind, content, end in (("sea", data, "map"), ("color", picture, "webp")):
-        for old in out.glob(f"{kind}.*.{end}"):
+        for old in out.glob(f"ground/{kind}.*.{end}"):
             old.unlink()
-        entry[kind] = f"{kind}.{hashlib.sha256(content).hexdigest()[:10]}.{end}"
+        entry[kind] = f"ground/{kind}.{hashlib.sha256(content).hexdigest()[:10]}.{end}"
         (out / entry[kind]).write_bytes(content)
     print(f"sea: {columns} x {rows} cells, {len(data) / 1e6:.1f} MB, colors {len(picture) / 1e6:.1f} MB", flush=True)
     return entry
@@ -159,7 +159,7 @@ def read_tiles(pack, index):
 
     def one(t):
         z, x, y, tag = t[:4]
-        d = (pack / str(z) / str(x) / f"{y}.{tag}.tile").read_bytes()
+        d = (pack / "ground" / str(z) / str(x) / f"{y}.{tag}.tile").read_bytes()
         n, _, low, step = struct.unpack("<IIff", d[4:20])
         raw = np.frombuffer(zlib.decompress(d[20 : 20 + n], -15), np.uint8)
         side = CELLS + 3

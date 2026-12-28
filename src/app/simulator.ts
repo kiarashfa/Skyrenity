@@ -259,7 +259,7 @@ export class Simulator {
     ]);
     void this.showChart(address, index);
     const s = this.switches;
-    const models = assets(AIRCRAFT.id);
+    const models = assets(`aircraft/${AIRCRAFT.id}`);
     const [
       fields,
       exterior,
@@ -282,17 +282,17 @@ export class Simulator {
       }),
       loadExterior(models),
       loadCockpit(models),
-      loadGround(assets('ground'), canPackGround(probe)),
+      loadGround(assets('scenery/ground'), canPackGround(probe)),
       loadLand(address, index.land),
       loadList<CityIndex>(address, index.city),
       loadList<RoadIndex>(address, index.roads),
       loadLandmarks(address, index.landmarks),
       loadList<TreeIndex>(address, index.trees),
-      loadTreeShapes(assets('trees'), canPackGround(probe)),
-      loadParked(assets('parked')),
+      loadTreeShapes(assets('scenery/trees'), canPackGround(probe)),
+      loadParked(assets('aircraft/parked')),
       loadList<HarborIndex>(address, index.harbors),
-      loadBoats(assets('boats')),
-      loadCars(assets('cars')),
+      loadBoats(assets('vehicles/boats')),
+      loadCars(assets('vehicles/cars')),
     ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;

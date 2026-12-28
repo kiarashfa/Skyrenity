@@ -433,7 +433,7 @@ def encode(args):
     data = b"SKT1" + struct.pack("<IIff", len(packed), len(picture), low, step) + packed + picture
     tag = hashlib.sha256(data).hexdigest()[:10]
     z, x, y = tile
-    folder = out / str(z) / str(x)
+    folder = out / "ground" / str(z) / str(x)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{y}.{tag}.tile").write_bytes(data)
     inner = heights[1:-1, 1:-1]

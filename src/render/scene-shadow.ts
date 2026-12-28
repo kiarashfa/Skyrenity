@@ -218,7 +218,8 @@ export class SceneShadow {
     }
     for (const [m] of before) {
       const cast = m.userData['cast'] as THREE.Material | undefined;
-      if (cast) m.material = cast;
+      // Small things would be lost between the pixels of the wide map.
+      if (cast && !(k && m.userData['small'])) m.material = cast;
       else m.visible = false;
     }
     for (const g of groups) renderer.render(g as THREE.Scene, c);

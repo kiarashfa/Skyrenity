@@ -59,7 +59,7 @@ export function away(s: Square, at: Vec3): number {
 
 /** Buffer data that the page lets go of once the graphics chip has it. */
 export function passing(
-  data: Float32Array | Int16Array | Uint16Array | Uint8Array | Uint32Array,
+  data: Float32Array | Int8Array | Int16Array | Uint16Array | Uint8Array | Uint32Array,
   size: number,
   each = 0,
 ): THREE.BufferAttribute {

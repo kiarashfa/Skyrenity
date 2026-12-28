@@ -7,6 +7,7 @@ import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { castMaterial } from '../scene-shadow.ts';
 import { away, layOut, passing, type Square, square } from '../squares.ts';
 import { facadeSizes, facadeTexture } from './facades.ts';
+import { BuildingParts } from './parts.ts';
 import { CITY_FRAGMENT, CITY_VERTEX } from './shaders.ts';
 
 /**
@@ -70,13 +71,14 @@ export class City {
   private readonly shown = new Set<Part>();
   private readonly material: THREE.ShaderMaterial;
   private readonly cast: THREE.ShaderMaterial;
-  /** Counts up whenever squares come or go. */
-  version = 0;
+  private readonly details: BuildingParts;
+  private news = 0;
   private readonly workers: { worker: Worker; busy: number }[] = [];
   private readonly ready: { part: Part; mesh: CityMesh }[] = [];
   private frame: LocalFrame | null = null;
   private count = 0;
   private reach = 1;
+  private starting = true;
 
   constructor(
     shared: Shared,
@@ -100,7 +102,26 @@ export class City {
       },
     });
     this.cast = castMaterial(CITY_VERTEX, this.material.uniforms);
-    if (!index) return;
+    if (index) this.list(index, address);
+    const near = this.parts.filter((p) => p.kind !== 'block') as (Part & {
+      kind: 'house' | 'tall';
+    })[];
+    this.details = new BuildingParts(this.group, this.material.uniforms, near, (job) => {
+      const slot = this.idle(this.starting ? 14 : 4);
+      if (slot) this.give(slot, job);
+      return slot !== null;
+    });
+    this.details.onDraw = () => this.onDraw();
+    if (index) this.hire();
+  }
+
+  /** Counts up whenever something comes or goes. */
+  get version(): number {
+    return this.news + this.details.version;
+  }
+
+  /** All squares that have a file. */
+  private list(index: CityIndex, address: string): void {
     const add = (z: number, kind: Kind, list: CityIndex['tiles'], name: string) => {
       for (const [x, y, tag, bytes] of list) {
         const id = `${name}${x}_${y}`;
@@ -120,6 +141,10 @@ export class City {
     add(index.zoom, 'house', index.tiles, '');
     add(index.blockZoom, 'block', index.blocks, 'block_');
     add(index.tallZoom, 'tall', index.tall, 'tall_');
+  }
+
+  private hire(): void {
+    const known = new Map(this.parts.map((p) => [p.id, p]));
     for (let k = 0; k < 2; k++) {
       const worker = counted(
         new Worker(new URL('../../world/city-worker.ts', import.meta.url), { type: 'module' }),
@@ -127,23 +152,39 @@ export class City {
       const slot = { worker, busy: 0 };
       worker.onmessage = (e: MessageEvent<CityAnswer>) => {
         slot.busy--;
-        const part = this.parts.find((p) => p.id === e.data.id)!;
-        if ('error' in e.data) setTimeout(() => (part.state = 'idle'), 10_000);
-        else this.ready.push({ part, mesh: e.data.mesh });
+        const { id } = e.data;
+        const part = known.get(id);
+        if ('mesh' in e.data) this.ready.push({ part: part!, mesh: e.data.mesh });
+        else if ('parts' in e.data) this.details.take(id, e.data.parts);
+        else if (part) setTimeout(() => (part.state = 'idle'), 10_000);
+        else setTimeout(() => this.details.take(id, null, true), 10_000);
       };
       this.workers.push(slot);
     }
   }
 
+  /** The worker with the least to do, if it has room for more. */
+  private idle(most: number): { worker: Worker; busy: number } | null {
+    const slot = this.workers.reduce((a, b) => (b.busy < a.busy ? b : a));
+    return slot.busy < most ? slot : null;
+  }
+
+  private give(slot: { worker: Worker; busy: number }, job: CityJob): void {
+    slot.busy++;
+    slot.worker.postMessage(job);
+  }
+
   /** Materials of things that are not there from the beginning. */
   get later(): THREE.Material[] {
-    return [this.material, this.cast];
+    return [this.material, this.cast, this.details.material, this.details.cast];
   }
 
   /** Everything the first picture needs has arrived. */
   get settled(): boolean {
     if (!this.parts.length) return true;
-    return this.count > 0 && this.stats.waiting === 0 && this.ready.length === 0;
+    return (
+      this.count > 0 && this.stats.waiting === 0 && this.ready.length === 0 && this.details.settled
+    );
   }
 
   /** `at` is the camera in the local frame; `reach` scales how far buildings are seen. */
@@ -154,9 +195,13 @@ export class City {
       for (const p of this.parts) layOut(p, frame);
     }
     this.reach = reach;
-    if (this.count++ % 10 === 0) this.choose(at, reach);
+    // Before the first picture nobody is flying yet: then the workers get all they can take.
+    this.starting = uploads > 1;
+    if (this.count++ % (this.starting ? 3 : 10) === 0) this.choose(at, reach);
     for (let k = 0; k < uploads && this.ready.length; k++) this.show(this.ready.shift()!);
-    this.stats.squares = this.stats.triangles = 0;
+    this.details.update(at, reach, uploads);
+    this.stats.squares = 0;
+    this.stats.triangles = this.details.stats.triangles;
     for (const p of this.shown) {
       const m = p.mesh!;
       m.position.set(p.place.x - at.x, p.place.y - at.y, p.place.z - at.z);
@@ -198,17 +243,12 @@ export class City {
     }
     wanted.sort((a, b) => a.d - b.d);
     for (const { p } of wanted) {
-      const slot = this.workers.reduce((a, b) => (b.busy < a.busy ? b : a));
-      if (slot.busy >= 3) break;
-      slot.busy++;
+      const slot = this.idle(3);
+      if (!slot) break;
       p.state = 'asked';
-      slot.worker.postMessage({
-        id: p.id,
-        url: p.url,
-        side: p.side,
-        lat: p.middle.lat,
-      } satisfies CityJob);
+      this.give(slot, { id: p.id, url: p.url, side: p.side, lat: p.middle.lat });
     }
+    this.details.choose(at, reach);
   }
 
   private show({ part, mesh }: { part: Part; mesh: CityMesh }): void {
@@ -222,7 +262,7 @@ export class City {
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, middle, 0), radius);
     const m = new THREE.Mesh(g, this.material);
     m.userData['cast'] = this.cast;
-    this.version++;
+    this.news++;
     m.renderOrder = 12;
     const range = REACH[part.kind];
     m.onBeforeRender = () => {
@@ -248,6 +288,7 @@ export class City {
   dispose(): void {
     for (const { worker } of this.workers) worker.terminate();
     for (const p of this.parts) this.drop(p);
+    this.details.dispose();
     (this.material.uniforms['uFacades']!.value as THREE.Texture | null)?.dispose();
     this.material.dispose();
     this.cast.dispose();

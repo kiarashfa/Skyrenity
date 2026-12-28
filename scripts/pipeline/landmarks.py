@@ -574,9 +574,10 @@ def main():
         entries.append({"name": name, "lat": lat, "lon": lon, "at": len(data), "corners": len(place), "triangles": len(faces), "thick": int((~thin).sum()), "radius": round(float(np.hypot(east, north).max()), 1), "low": round(float(place[:, 1].min()), 1), "high": round(float(place[:, 1].max()), 1)})
         data += place.tobytes() + color.tobytes() + faces.tobytes()
         print(f"{name}: {len(faces)} triangles, foot at {foot:.0f} m, top at {place[:, 1].max():.0f} m")
-    for old in folder.glob("landmarks.*"):
+    (folder / "landmarks").mkdir(exist_ok=True)
+    for old in folder.glob("landmarks/*.mesh"):
         old.unlink()
-    file = f"landmarks.{hashlib.sha256(data).hexdigest()[:10]}.mesh"
+    file = f"landmarks/landmarks.{hashlib.sha256(data).hexdigest()[:10]}.mesh"
     (folder / file).write_bytes(data)
     index["landmarks"] = {"file": file, "bytes": len(data), "list": entries}
     (folder / "index.json").write_text(json.dumps(index, separators=(",", ":")), "utf-8")

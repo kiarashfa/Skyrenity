@@ -1,3 +1,5 @@
+import { shapeOf, upperRing } from './building-shape.ts';
+
 /** Buildings of one square of the map, from tall to low, see scripts/pipeline/city.py. */
 export interface CityPart {
   /** Corners of each building. */
@@ -13,9 +15,12 @@ export interface CityPart {
 
 /** What the graphics chip gets. Buildings keep their order, so that a part of the index is enough far away. */
 export interface CityMesh {
-  /** x and z from the middle of the square in 0.25 m, height above the sea and of the building in 0.1 m. */
+  /**
+   * x and z from the middle of the square in 0.25 m, height above the sea in 0.1 m. The last one holds the
+   * height of the building and the direction of its axis.
+   */
   place: Int16Array<ArrayBuffer>;
-  /** Way along the wall and height above the ground, in 0.1 m. */
+  /** Fields and floors of the facade. */
   wall: Uint16Array<ArrayBuffer>;
   look: Uint8Array<ArrayBuffer>;
   index: Uint32Array<ArrayBuffer>;
@@ -99,23 +104,20 @@ export function triangulate(p: ArrayLike<number>, from: number, n: number): numb
   return out;
 }
 
-/** Whether a place lies inside of an outline. */
-function holds(p: ArrayLike<number>, from: number, n: number, x: number, y: number): boolean {
-  let inside = false;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const [xi, yi] = [p[from + 2 * i]!, p[from + 2 * i + 1]!];
-    const [xj, yj] = [p[from + 2 * j]!, p[from + 2 * j + 1]!];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
+/** Steps of the height, 1/m, and how many of them are kept apart from the direction. */
+const HEIGHT_STEPS = 4;
+export const HEIGHTS = 1400;
+/** Directions of a building's axis within a quarter turn. */
+export const TURNS = 46;
+/** Steps of a field or a floor of a facade. */
+export const FACADE_STEPS = 64;
 
 /** Walls and roofs. `side` is the edge length of the square, m. */
 export function buildCity(city: CityPart, side: number): CityMesh {
   const n = city.count.length;
   let [points, faces] = [0, 0];
-  // Most a building can need: two rings of walls, a smaller ring on top.
-  for (const c of city.count) [points, faces] = [points + 3 * c + 4, faces + 5 * c + 4];
+  // Most a building can need: two rings of walls, a smaller ring on top or two gables.
+  for (const c of city.count) [points, faces] = [points + 3 * c + 8, faces + 5 * c + 4];
   const place = new Int16Array(points * 4);
   const wall = new Uint16Array(points * 2);
   const look = new Uint8Array(points * 4);
@@ -127,16 +129,21 @@ export function buildCity(city: CityPart, side: number): CityMesh {
   const { corners } = city;
   for (let b = 0; b < n; b++) {
     const c = city.count[b]!;
-    const tall = city.height[b]!;
-    const base = city.base[b]!;
+    const s = shapeOf(city, b, from);
+    const { e, n: no, tall, base, eave, rise, fields, floors } = s;
     low = Math.min(low, base);
-    const point = (e: number, north: number, up: number, along: number): number => {
-      place[4 * v] = Math.round((e - half) * 4);
-      place[4 * v + 1] = Math.round((half - north) * 4);
+    const quarter = ((Math.atan2(s.axis[1], s.axis[0]) / (Math.PI / 2)) % 1) + 1;
+    const code =
+      Math.min(HEIGHTS - 1, Math.round(tall * HEIGHT_STEPS)) +
+      HEIGHTS * (Math.round(quarter * TURNS) % TURNS) -
+      32_200;
+    const point = (x: number, y: number, up: number, along: number, floor: number): number => {
+      place[4 * v] = Math.round((x - half) * 4);
+      place[4 * v + 1] = Math.round((half - y) * 4);
       place[4 * v + 2] = Math.round((base + up) * 10);
-      place[4 * v + 3] = Math.round(tall * 10);
-      wall[2 * v] = Math.min(65535, Math.round(along * 10));
-      wall[2 * v + 1] = Math.round(up * 10);
+      place[4 * v + 3] = code;
+      wall[2 * v] = Math.min(65535, Math.round(along * FACADE_STEPS));
+      wall[2 * v + 1] = Math.round(floor * FACADE_STEPS);
       for (let k = 0; k < 4; k++) look[4 * v + k] = city.look[4 * b + k]!;
       return v++;
     };
@@ -145,36 +152,10 @@ export function buildCity(city: CityPart, side: number): CityMesh {
       index[f++] = j;
       index[f++] = k;
     };
-    const e = (i: number) => corners[2 * (from + (i % c))]!;
-    const no = (i: number) => corners[2 * (from + (i % c)) + 1]!;
-    let area = 0;
-    let round = 0;
-    let [mx, my] = [0, 0];
-    for (let i = 0; i < c; i++) {
-      area += (e(i) * no(i + 1) - e(i + 1) * no(i)) / 2;
-      round += Math.hypot(e(i + 1) - e(i), no(i + 1) - no(i));
-      mx += e(i) / c;
-      my += no(i) / c;
-    }
-    let hollow = false;
-    for (let i = 0; i < c; i++) {
-      const t =
-        (e(i + 1) - e(i)) * (no(i + 2) - no(i + 1)) - (no(i + 1) - no(i)) * (e(i + 2) - e(i + 1));
-      if (t < -2) hollow = true;
-    }
-    const kind = (city.look[4 * b + 3]! >> 3) & 3;
-    // On an outline with a corner turned in, the inner ring has to stay inside of it.
-    const pitched = kind > 0 && c <= 14 && (!hollow || holds(corners, 2 * from, c, mx, my));
-    // How far a slope of the roof runs: half the narrow side of a rectangle of this size.
-    const run = Math.min(9, (round / 2 - Math.sqrt(Math.max(0, (round / 2) ** 2 - 4 * area))) / 4);
-    const rise = pitched ? Math.min(3.2, run * 0.5, tall * 0.4) : 0;
-    const eave = tall - rise * 0.65;
     const first = v;
-    let along = 0;
     for (let i = 0; i <= c; i++) {
-      point(e(i), no(i), 0, along);
-      point(e(i), no(i), eave, along);
-      along += Math.hypot(e(i + 1) - e(i), no(i + 1) - no(i));
+      point(e[i % c]!, no[i % c]!, 0, fields[i]!, 0);
+      point(e[i % c]!, no[i % c]!, eave, fields[i]!, floors);
     }
     for (let i = 0; i < c; i++) {
       const [a, a2] = [first + 2 * i, first + 2 * i + 2];
@@ -182,8 +163,8 @@ export function buildCity(city: CityPart, side: number): CityMesh {
       tri(a, a2 + 1, a + 1);
     }
     const top = (i: number) => first + 2 * (i % c) + 1;
-    if (!pitched) {
-      if (c === 4 && !hollow) {
+    if (s.roof === 'flat') {
+      if (c === 4 && !s.hollow) {
         tri(top(0), top(1), top(2));
         tri(top(0), top(2), top(3));
       } else
@@ -191,52 +172,36 @@ export function buildCity(city: CityPart, side: number): CityMesh {
           const [i, j, k] = t.splice(-3) as [number, number, number];
           tri(top(i), top(j), top(k));
         }
-    } else if (c === 4 && !hollow) {
-      // A ridge between the middles of the short sides; on a hipped roof it starts farther in.
-      const long = Math.hypot(e(1) - e(0), no(1) - no(0)) + Math.hypot(e(3) - e(2), no(3) - no(2));
-      const wide = Math.hypot(e(2) - e(1), no(2) - no(1)) + Math.hypot(e(0) - e(3), no(0) - no(3));
-      const s = long >= wide ? 1 : 0;
-      const [ax, ay] = [(e(s) + e(s + 1)) / 2, (no(s) + no(s + 1)) / 2];
-      const [bx, by] = [(e(s + 2) + e(s + 3)) / 2, (no(s + 2) + no(s + 3)) / 2];
-      const length = Math.hypot(bx - ax, by - ay) || 1;
-      const k = kind === 1 ? Math.min(0.49, run / length) : 0;
-      const r1 = point(ax + (bx - ax) * k, ay + (by - ay) * k, eave + rise, 0);
-      const r2 = point(bx + (ax - bx) * k, by + (ay - by) * k, eave + rise, 0);
-      tri(top(s), top(s + 1), r1);
-      tri(top(s + 1), top(s + 2), r2);
-      tri(top(s + 1), r2, r1);
-      tri(top(s + 2), top(s + 3), r2);
-      tri(top(s + 3), top(s), r1);
-      tri(top(s + 3), r1, r2);
-    } else {
-      // The ridge runs along the longest wall, in the middle of the box around the house.
-      let [ux, uy, longest] = [1, 0, 0];
-      for (let i = 0; i < c; i++) {
-        const [dx, dy] = [e(i + 1) - e(i), no(i + 1) - no(i)];
-        const long = Math.hypot(dx, dy);
-        if (long > longest) [ux, uy, longest] = [dx / long, dy / long, long];
-      }
-      let [a0, a1, b0, b1] = [Infinity, -Infinity, Infinity, -Infinity];
-      for (let i = 0; i < c; i++) {
-        const [s, t] = [e(i) * ux + no(i) * uy, no(i) * ux - e(i) * uy];
-        [a0, a1, b0, b1] = [Math.min(a0, s), Math.max(a1, s), Math.min(b0, t), Math.max(b1, t)];
-      }
-      if (b1 - b0 > a1 - a0) {
-        [ux, uy, a0, a1, b0, b1] = [-uy, ux, b0, b1, -a1, -a0];
-      }
-      const [sm, tm] = [(a0 + a1) / 2, (b0 + b1) / 2];
-      const along2 = Math.max(0.05, 1 - (0.9 * (b1 - b0)) / Math.max(1, a1 - a0));
+    } else if (s.roof === 'ring') {
       const inner = v;
-      for (let i = 0; i < c; i++) {
-        const s = sm + (e(i) * ux + no(i) * uy - sm) * along2;
-        const t = tm + (no(i) * ux - e(i) * uy - tm) * 0.05;
-        point(s * ux - t * uy, s * uy + t * ux, eave + rise, 0);
-      }
+      for (const [x, y] of upperRing(s)) point(x, y, eave + rise, 0, floors);
       for (let i = 0; i < c; i++) {
         const [a, b2] = [inner + i, inner + ((i + 1) % c)];
         tri(top(i), top(i + 1), b2);
         tri(top(i), b2, a);
         if (i > 0 && i < c - 1) tri(inner, inner + i, inner + i + 1);
+      }
+    } else {
+      const { ridge, first: k } = s;
+      const r1 = point(ridge[0], ridge[1], eave + rise, 0, floors);
+      const r2 = point(ridge[2], ridge[3], eave + rise, 0, floors);
+      tri(top(k + 1), top(k + 2), r2);
+      tri(top(k + 1), r2, r1);
+      tri(top(k + 3), top(k), r1);
+      tri(top(k + 3), r1, r2);
+      if (s.roof === 'hipped') {
+        tri(top(k), top(k + 1), r1);
+        tri(top(k + 2), top(k + 3), r2);
+      } else {
+        // The wall below a gable shows no windows: it stays at the seam between two fields.
+        for (const [i, x, y] of [
+          [k, ridge[0], ridge[1]],
+          [k + 2, ridge[2], ridge[3]],
+        ] as const) {
+          const corner = (j: number) => point(e[j % 4]!, no[j % 4]!, eave, 0, floors);
+          const [a, d] = [corner(i), corner(i + 1)];
+          tri(a, d, point(x, y, eave + rise, 0, floors));
+        }
       }
     }
     high = Math.max(high, base + eave + rise);

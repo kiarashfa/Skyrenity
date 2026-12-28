@@ -5,6 +5,9 @@ import { DEG, geoDeg, LocalFrame } from '../../src/sim/math/geo.ts';
 import { latToV, tileSpan, tileU, tileV, vToLat } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
+import { shapeOf, sortHouses } from '../../src/world/building-shape.ts';
+import { buildParts } from '../../src/world/building-parts.ts';
+import { FLATS, ROW } from '../../src/world/facade-plan.ts';
 import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
 import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
 import { MAP_RADIUS, settle } from '../../src/world/true-place.ts';
@@ -306,6 +309,79 @@ describe('buildings', () => {
       expect(m.low).toBe(20);
     });
   }
+});
+
+describe('parts of buildings', () => {
+  const square_ = (x: number, y: number, w: number, d: number) => [
+    ...[x, y, x + w, y],
+    ...[x + w, y + d, x, y + d],
+  ];
+  /** Buildings of one kind: a house, an L, a large block, a triangle. */
+  const town = (mark: number) => {
+    const outlines = [
+      square_(10, 10, 12, 8),
+      [30, 30, 50, 30, 50, 40, 40, 40, 40, 50, 30, 50],
+      square_(100, 100, 45, 30),
+      [150, 10, 165, 10, 155, 22],
+    ];
+    return {
+      count: Uint8Array.from(outlines, (o) => o.length / 2),
+      height: Float32Array.of(9, 7, 24, 5),
+      base: Float32Array.of(20, 25, 5, 0),
+      look: Uint8Array.from(outlines.flatMap((_, k) => [200, 100, 50 + k, mark])),
+      corners: Float32Array.from(outlines.flat()),
+    };
+  };
+  const marks = Array.from({ length: 48 }, (_, k) => (k % 24) | (k < 24 ? 0 : 32));
+
+  it('can be made for every kind of building and roof', () => {
+    for (const mark of marks) {
+      const m = buildParts(town(mark), 200, 1, 0, 0)!;
+      expect([...m.place].every(Number.isFinite)).toBe(true);
+      expect(Math.max(...m.index)).toBeLessThan(m.place.length / 3);
+      expect(m.ends[0]).toBeLessThanOrEqual(m.ends[1]);
+      expect(m.ends[2]).toBe(m.index.length);
+      // Nothing stands far away from its building or high above it.
+      expect(m.radius).toBeLessThan(130);
+      expect(m.middle[1] + m.radius).toBeLessThan(200);
+    }
+  });
+
+  it('are the same each time, and each building belongs to one small square', () => {
+    const all = buildParts(town(2), 200, 1, 0, 0)!;
+    expect(buildParts(town(2), 200, 1, 0, 0)).toEqual(all);
+    let count = 0;
+    for (let k = 0; k < 16; k++)
+      count += buildParts(town(2), 200, 4, k % 4, k >> 2)?.index.length ?? 0;
+    expect(count).toBe(all.index.length);
+  });
+
+  it('leave whole windows between the corners of a building', () => {
+    for (const mark of marks) {
+      const city = town(mark);
+      let from = 0;
+      city.count.forEach((c, b) => {
+        const s = shapeOf(city, b, from);
+        from += c;
+        s.fields.forEach((f) => expect(Math.abs(f - Math.round(f))).toBeLessThan(1e-6));
+        expect(s.fields.at(-1)! - s.fields[0]!).toBeGreaterThan(0);
+        expect(Math.min(...s.fields)).toBeGreaterThanOrEqual(0);
+      });
+    }
+  });
+
+  it('turn small houses of flats into town houses, but no large or tall ones', () => {
+    const many = { ...town(FLATS), look: new Uint8Array(16) };
+    let town_ = 0;
+    for (let k = 0; k < 200; k++) {
+      many.look.set([0, 1, 2, 3].flatMap((b) => [k, b, 9, FLATS]));
+      sortHouses(many);
+      if ((many.look[3]! & 7) === ROW) town_++;
+      expect(many.look[11]! & 7).toBe(FLATS);
+    }
+    expect(town_).toBeGreaterThan(90);
+    expect(town_).toBeLessThan(160);
+  });
 });
 
 describe('cars', () => {

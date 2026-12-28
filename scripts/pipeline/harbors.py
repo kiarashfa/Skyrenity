@@ -73,7 +73,7 @@ class Water:
     def tile(self, key):
         if key not in self.ready:
             z, x, y = key
-            d = (self.pack / str(z) / str(x) / f"{y}.{self.tags[key]}.tile").read_bytes()
+            d = (self.pack / "ground" / str(z) / str(x) / f"{y}.{self.tags[key]}.tile").read_bytes()
             raw = np.frombuffer(zlib.decompress(d[20 : 20 + struct.unpack_from("<I", d, 4)[0]], -15), np.uint8)
             self.ready[key] = raw[2 * 131 * 131 :][: 128 * 128].reshape(128, 128) > 100
         return self.ready[key]

@@ -18,12 +18,12 @@ in vec4 aColor;
 uniform vec2 uLandEye;
 uniform vec2 uLandMeter;
 out vec3 vPos;
-out float vHigh;
+out vec3 vAt;
 out vec2 vLand;
 flat out vec4 vColor;
 void main() {
   vPos = (modelMatrix * vec4(position, 1.0)).xyz;
-  vHigh = position.y;
+  vAt = position;
   vColor = aColor;
   vLand = uLandEye + vPos.xz * uLandMeter;
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
@@ -31,7 +31,7 @@ void main() {
 
 const FRAGMENT = /* glsl */ `
 in vec3 vPos;
-in float vHigh;
+in vec3 vAt;
 in vec2 vLand;
 flat in vec4 vColor;
 out vec4 color;
@@ -50,19 +50,30 @@ void main() {
   vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y;
   lit += uSunColor * max(uSunDir.y, 0.0) * sun * 0.10 * (1.0 - n.y);
   vec3 shown = c * lit;
-  if (vColor.a > 0.5 && abs(n.y) < 0.6) {
+  // Walls of this color are glass from the ground to the roof.
+  bool hall = distance(vColor.rgb, vec3(46.0, 56.0, 62.0)) < 0.5;
+  if ((hall || vColor.a > 0.5) && abs(n.y) < 0.6) {
     // Bands of windows, one for each floor. Far away they are a mean gray.
-    float high = vColor.a * 0.05;
-    float w = max(fwidth(vHigh) / high, 0.002);
-    float f = fract(vHigh / high);
+    float high = hall ? 3.6 : vColor.a * 0.05;
+    float w = max(fwidth(vAt.y) / high, 0.002);
+    float f = fract(vAt.y / high);
     float band = clamp((0.29 - abs(f - 0.55)) / w + 0.5, 0.0, 1.0);
     band = mix(band, 0.58, smoothstep(0.35, 0.9, w));
+    if (hall) {
+      // Posts and rails between the panes.
+      vec2 at = vec2(dot(vAt.xz, normalize(vec2(-n.z, n.x))) / 2.4, f);
+      vec2 wide = max(fwidth(vec2(at.x, vAt.y / high)), 0.001);
+      vec2 rail = clamp((0.022 - abs(fract(at + 0.5) - 0.5)) / wide + 0.5, 0.0, 1.0);
+      rail *= 1.0 - smoothstep(0.1, 0.4, wide);
+      band = 1.0 - max(rail.x, rail.y);
+      shown = lit * 0.32;
+    }
     vec3 ray = reflect(dir, n);
     float down = smoothstep(0.02, -0.14, ray.y);
     ray.y = max(ray.y, 0.0) + 0.02;
     float mirror = 0.22 + 0.7 * pow(1.0 - max(dot(-dir, n), 0.0), 5.0);
-    vec3 street = vec3(0.09) * (uSunColor * max(uSunDir.y, 0.0) * sun * 0.7 + uAmbientUp * 0.5);
-    vec3 glass = vec3(0.03, 0.036, 0.042) * lit + mix(skyColor(normalize(ray)), street, down) * mirror;
+    vec3 street = vec3(hall ? 0.34 : 0.09) * (uSunColor * max(uSunDir.y, 0.0) * sun * 0.7 + uAmbientUp * 0.5);
+    vec3 glass = vec3(0.03, 0.036, 0.042) * (hall ? 2.4 : 1.0) * lit + mix(skyColor(normalize(ray)), street, down) * mirror;
     shown = mix(shown, glass, band);
   }
   color = vec4(shown, 1.0);

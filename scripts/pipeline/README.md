@@ -59,10 +59,23 @@ After a change only the parts from there on have to run: `--from roads`, for exa
 
 Numbers do not show a road that ends in the air. Before publishing, look at every airport, every large bridge, some freeway junctions, harbors and shores, and at a hundred places by chance from 60 to 500 m above the ground.
 
-## 5. Publish
+## 5. Keep the folders tidy
+
+A region is sorted by kind, and nothing but its table of contents lies loose at the top:
+
+```
+<region>/
+  index.<mark>.json
+  ground/      squares by level, coarse maps, map picture
+  airports/  city/  harbors/  landmarks/  roads/  trees/
+```
+
+Shared files follow the same rule: `aircraft/<model>`, `scenery/<kind>`, `vehicles/<kind>`. A new kind of file gets a folder of its own with a `SOURCES.md`, never a place beside the others. Names of folders are plain words in lowercase. Decide this before the first publication: every file that moves later has to be downloaded again.
+
+## 6. Publish
 
 ```sh
 python scripts/pipeline/publish.py --pack <built>/<name> --out <clone of the data repository> --manifest src/platform/packs.json
 ```
 
-Every published file carries a mark of its content in its name and never changes, so the data has to be online before the site that asks for it. Each file stays below 24 MB and a repository below 900 MB.
+Every published file carries a mark of its content in its name (`index.0c7513ac52.json`) and never changes. Browsers may therefore keep it for good, and a new edition can never be mixed up with an old one. The manifest of the site names the table of contents, so the data has to be online before the site that asks for it. Each file stays below 24 MB and a repository below 900 MB.

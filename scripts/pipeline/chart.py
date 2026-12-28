@@ -83,9 +83,9 @@ def main():
     buffer = io.BytesIO()
     draw(pack, index["land"]).save(buffer, "WEBP", quality=82, method=6)
     data = buffer.getvalue()
-    for old in pack.glob("chart.*.webp"):
+    for old in pack.glob("ground/chart.*.webp"):
         old.unlink()
-    file = f"chart.{hashlib.sha256(data).hexdigest()[:10]}.webp"
+    file = f"ground/chart.{hashlib.sha256(data).hexdigest()[:10]}.webp"
     (pack / file).write_bytes(data)
     index["land"]["chart"] = file
     (pack / "index.json").write_text(json.dumps(index, separators=(",", ":")), "utf-8")

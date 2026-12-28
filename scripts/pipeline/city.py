@@ -81,7 +81,7 @@ class Ground:
     def height_tile(self, key):
         if key not in self.heights:
             z, x, y = key
-            d = (self.pack / str(z) / str(x) / f"{y}.{self.tags[key]}.tile").read_bytes()
+            d = (self.pack / "ground" / str(z) / str(x) / f"{y}.{self.tags[key]}.tile").read_bytes()
             n, _, low, step = struct.unpack("<IIff", d[4:20])
             raw = np.frombuffer(zlib.decompress(d[20 : 20 + n], -15), np.uint8)
             side = CELLS + 3

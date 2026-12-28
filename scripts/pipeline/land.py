@@ -67,9 +67,9 @@ def write(height, tiles, out):
     data += np.diff((np.round(sky * 63) * 4).astype(np.uint8), axis=1, prepend=0).astype(np.uint8).tobytes()
     c = zlib.compressobj(9, zlib.DEFLATED, -15)
     data = b"SKL1" + struct.pack("<II", *size) + c.compress(data) + c.flush()
-    for old in out.glob("land.*.map"):
+    for old in out.glob("ground/land.*.map"):
         old.unlink()
-    name = f"land.{hashlib.sha256(data).hexdigest()[:10]}.map"
+    name = f"ground/land.{hashlib.sha256(data).hexdigest()[:10]}.map"
     (out / name).write_bytes(data)
     print(f"land: {size[0]} x {size[1]} cells, {len(data) / 1e6:.1f} MB", flush=True)
     # Edges in radians on the map, as the simulator counts them: east and north grow.

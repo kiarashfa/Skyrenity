@@ -216,7 +216,7 @@ def wet(pack, tags, x, y):
         key = (z, x // k, y // k)
         if key not in tags:
             continue
-        d = (pack / str(z) / str(key[1]) / f"{key[2]}.{tags[key]}.tile").read_bytes()
+        d = (pack / "ground" / str(z) / str(key[1]) / f"{key[2]}.{tags[key]}.tile").read_bytes()
         raw = np.frombuffer(zlib.decompress(d[20 : 20 + struct.unpack_from("<I", d, 4)[0]], -15), np.uint8)
         s = 128 // k
         water = raw[2 * 131 * 131 :][: 128 * 128].reshape(128, 128)[y % k * s :, x % k * s :][:s, :s]

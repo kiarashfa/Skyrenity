@@ -351,7 +351,7 @@ export class Terrain {
     this.loader.request(
       {
         id: key,
-        url: `${this.address}${t.z}/${t.x}/${t.y}.${t.hash}.tile`,
+        url: `${this.address}ground/${t.z}/${t.x}/${t.y}.${t.hash}.tile`,
         packed: this.pool.packed,
         cellEast: size,
         cellNorth: size,

@@ -46,9 +46,11 @@ export interface Cues {
   beside: number;
   /** How hard it rains, 0 to 1. */
   rain: number;
-  /** Strength of thunder that has just arrived, 0 at all other times, and how near it was, 0 to 1. */
+  /** Strength of thunder that has just arrived, 0 at all other times. */
   thunder: number;
-  near: number;
+  /** How far away the flash was, m, and on which side: left -1, right 1. */
+  flash: number;
+  side: number;
   /** 0 while the flight stands still. */
   awake: number;
 }
@@ -79,7 +81,8 @@ export const restingCues = (): Cues => ({
   beside: 0.3,
   rain: 0,
   thunder: 0,
-  near: 0,
+  flash: 2000,
+  side: 0,
   awake: 0,
 });
 

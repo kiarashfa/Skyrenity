@@ -1,6 +1,6 @@
 const SKY_NAMES = [
   ...(['clear', 'fair', 'broken', 'overcast', 'towers', 'high'] as const),
-  ...(['fog', 'rain', 'storm', 'snow'] as const),
+  ...(['fog', 'showers', 'rain', 'storm', 'snow'] as const),
 ];
 type SkyName = (typeof SKY_NAMES)[number];
 
@@ -31,6 +31,8 @@ export interface Switches {
   /** Color format of the scene: 32 or 64 bits per pixel. */
   color: 'small' | 'wide';
   view: 'cockpit' | 'outside' | null;
+  /** Parts of the weather that are left out, to compare: names with commas. */
+  off: ReadonlySet<string>;
   pack: string;
   /** Name of a paint scheme of the aircraft. */
   paint: string | null;
@@ -67,6 +69,7 @@ export function readSwitches(search: string): Switches {
     sky: one('sky', SKY_NAMES),
     color: one('color', ['small', 'wide']) ?? 'small',
     view: one('view', ['cockpit', 'outside']),
+    off: new Set(q.get('off')?.split(',') ?? []),
     pack: q.get('pack') ?? 'bay',
     paint: q.get('paint'),
   };

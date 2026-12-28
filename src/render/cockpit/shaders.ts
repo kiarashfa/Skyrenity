@@ -330,6 +330,8 @@ void main() {
       // A drop is a small lens: it shows the world upside down.
       float up = aside ? drop.x : drop.y;
       vec3 above = skyColor(normalize(vec3(dir.x, 0.35, dir.z)));
+      // Where it rains, a cloud hides most of the blue.
+      above = mix(above, vec3(dot(above, vec3(0.2126, 0.7152, 0.0722))) * vec3(1.02, 1.0, 1.04), 0.75);
       vec3 seen = mix(above * 1.05, uAmbientUp * 0.16, smoothstep(-0.55, 0.65, up));
       float rim = smoothstep(0.55, 1.0, length(drop.xy));
       seen *= 1.0 - 0.45 * rim;

@@ -112,7 +112,7 @@
   let picture = $state<HTMLCanvasElement>();
   let sound: Sound | null = null;
   let blow = 0;
-  /** Nearness of the next thunder, 0 to 1. */
+  /** Distance of the next thunder, m. */
   let flash = 0;
   let begun = 0;
   let frame = 0;
@@ -159,7 +159,7 @@
     }
     if (blow) cues.impact = blow;
     blow = 0;
-    if (flash) Object.assign(cues, { thunder: 1, near: flash });
+    if (flash) Object.assign(cues, { thunder: 1, flash, side: Math.random() * 1.6 - 0.8 });
     flash = 0;
     sound.cue(cues);
     draw();
@@ -305,13 +305,13 @@
 </div>
 <div class="bar">
   <span>Thunder:</span>
-  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 0.92)}
+  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 500)}
     >close by</button
   >
-  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 0.6)}
-    >5 km away</button
+  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 3000)}
+    >3 km away</button
   >
-  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 0.2)}
+  <button type="button" class="plain" disabled={!playing} onclick={() => (flash = 9000)}
     >far away</button
   >
 </div>

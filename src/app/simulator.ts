@@ -339,6 +339,7 @@ export class Simulator {
         pixels: s.pixels,
         wide: s.color === 'wide',
         sky: s.sky ?? this.bench?.scene.sky ?? null,
+        off: s.off,
       },
     );
     this.view.terrain.onTile = (t) => this.on.tile(tileU(t.z, t.x), tileV(t.z, t.y), tileSpan(t.z));
@@ -824,7 +825,11 @@ export class Simulator {
     cues.rain = this.view.shared.uWeather.value.z;
     const [thunder] = this.view.thunder.splice(0);
     cues.thunder = thunder?.strength ?? 0;
-    if (thunder) cues.near = Math.max(0, 1 - thunder.way / 13_000);
+    if (thunder) {
+      cues.flash = thunder.way;
+      const right = rotate(look, { x: 1, y: 0, z: 0 });
+      cues.side = (thunder.x * right.x + thunder.z * right.z) / thunder.way;
+    }
     this.sound.cue(cues);
   }
 

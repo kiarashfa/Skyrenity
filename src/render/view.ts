@@ -23,12 +23,13 @@ import type { SheetLines } from './aircraft/paint.ts';
 import { Clouds } from './clouds/clouds.ts';
 import { mistFor } from '../world/atmosphere.ts';
 import { fogOfHour } from '../world/fog.ts';
-import { shut, type SkyKind, SKIES, Soak, type Weather } from '../world/weather.ts';
+import { shut, type SkyKind, SKIES, Soak, waveAt, type Weather } from '../world/weather.ts';
 import { Storm, type Thunder } from '../world/storm.ts';
 import { Fog } from './clouds/fog.ts';
 import { Bolt } from './weather/bolt.ts';
 import { Front } from './weather/front.ts';
 import { Rain } from './weather/rain.ts';
+import { Splashes } from './weather/splashes.ts';
 import { CELL, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
 import type { PanelFaces } from './cockpit/dials.ts';
@@ -56,6 +57,8 @@ export interface ViewOptions {
   pixels: number | null;
   wide: boolean;
   sky: SkyKind | null;
+  /** Parts of the weather that are left out. */
+  off: ReadonlySet<string>;
 }
 
 export interface Shot {
@@ -123,8 +126,9 @@ export class WorldView {
   private readonly clouds: Clouds;
   private readonly fog: Fog;
   private readonly rain: Rain;
+  private readonly splashes: Splashes;
   private readonly front = new Front();
-  private readonly bolt = new Bolt();
+  private readonly bolt: Bolt;
   private readonly storm = new Storm();
   /** Thunder that has reached the eye since the last picture. */
   thunder: Thunder[] = [];
@@ -132,6 +136,12 @@ export class WorldView {
   private readonly going = new THREE.Vector3();
   /** Wet and white ground. */
   private readonly soak = new Soak();
+  /** Strength of the showers, rainbow on or off, rain that falls everywhere. */
+  private readonly shower = { value: new THREE.Vector3(0, 1, 0) };
+  /** Rain where the eye is: from the closed sky and out of single clouds. */
+  private rainHere = 0;
+  /** The ground takes on the weather at once when the place or the sky has leaped. */
+  private settle = true;
   /** Hour of the local day; fog follows it. */
   private hour = 12;
   readonly cockpit: Cockpit;
@@ -207,6 +217,8 @@ export class WorldView {
 
     this.sky = new Sky(this.shared, this.reversed);
     this.rain = new Rain(this.shared, this.front.depth);
+    this.splashes = new Splashes(this.shared, this.front.depth);
+    this.bolt = new Bolt(this.shared, this.front.depth);
     this.stars = ground.stars && new Stars(this.shared, ground.stars);
     this.volume = new CloudVolume(this.shared);
     if (options.sky) this.volume.setWeather(SKIES[options.sky], true);
@@ -241,11 +253,17 @@ export class WorldView {
       this.fog,
     );
     const { mesh, land, water } = this.terrain;
-    this.clouds = new Clouds(this.shared, {
-      ...this.fog.uniforms,
-      uLandEye: land.uniforms.uLandEye,
-      uLandMeter: water.uniforms.uLandMeter,
-    });
+    this.clouds = new Clouds(
+      this.shared,
+      {
+        ...this.fog.uniforms,
+        uShowerMap: { value: this.volume.showers.map },
+        uShower: this.shower,
+        uLandEye: land.uniforms.uLandEye,
+        uLandMeter: water.uniforms.uLandMeter,
+      },
+      options.off,
+    );
     this.soak.settle(this.volume.now);
     this.tellClouds();
     this.shadow = new SceneShadow(this.reversed);
@@ -374,7 +392,7 @@ export class WorldView {
     add('aircraft', 40, [this.aircraft.glass], world);
     add('aircraft', 41, [this.aircraft.disc], world);
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
-    this.front.scene.add(this.rain.mesh, this.cockpit.drops);
+    this.front.scene.add(this.bolt.halo, this.splashes.mesh, this.rain.mesh, this.cockpit.drops);
     add('sky', 32, [this.bolt.mesh], world);
     this.scene.add(this.bolt.mesh);
     // After the last draw the samples of each pixel are joined; that time gets its own name.
@@ -393,7 +411,7 @@ export class WorldView {
   /** Turns the sky into another one over the next minute, or at once. */
   setWeather(w: Weather, atOnce = false): void {
     this.volume.setWeather(w, atOnce);
-    if (atOnce) this.soak.settle(w);
+    this.settle ||= atOnce;
     this.tellClouds();
   }
 
@@ -405,7 +423,13 @@ export class WorldView {
     this.sky.setClouds(shut(now), box.y, box.z, now.middle, sheets.y);
     this.fog.set(now.fog, now.fogTopM * fogOfHour(this.hour));
     this.shared.uHaze.value.x = Math.max(this.sky.mist, mistFor(now.seeKm));
-    this.shared.uWeather.value.set(this.soak.wet, this.soak.white, now.rain, now.snow);
+    this.shared.uWeather.value.set(this.soak.wet, this.soak.white, this.rainHere, now.snow);
+    const { off } = this.options;
+    this.shower.value.set(
+      off.has('showers') ? 0 : now.showers,
+      off.has('rainbow') ? 0 : 1,
+      now.rain,
+    );
   }
 
   /** The weather as it is right now. */
@@ -692,7 +716,7 @@ export class WorldView {
 
     this.timers.begin();
     this.timers.part('tables');
-    this.soak.step(shot.dt, this.volume.now);
+    this.rainNow(shot);
     this.tellClouds();
     this.sky.update(renderer, shot.eye.height);
     this.drawWeather(shot, eye);
@@ -780,6 +804,25 @@ export class WorldView {
     s.memoryMB = this.gpuMemory() / 1e6;
   }
 
+  /** How hard it rains at the eye, and what that does to the ground. */
+  private rainNow({ dt }: Shot): void {
+    const { volume, soak } = this;
+    const { now, showers } = volume;
+    const local = this.options.off.has('showers') ? 0 : showers.here() * now.showers;
+    const wave = this.options.off.has('waves') ? 1 : waveAt(this.shared.uTime.value);
+    const steady = now.rain + (1 - now.rain) * local;
+    const rain = Math.min(1, steady * wave);
+    if (this.settle && (showers.ready || !now.showers)) {
+      this.settle = false;
+      this.rainHere = rain;
+      soak.settle({ rain: steady, snow: now.snow });
+    }
+    // One flies into a shower within a second or two, not from one picture to the next.
+    this.rainHere += (rain - this.rainHere) * (1 - Math.exp(-dt / 0.8));
+    if (this.rainHere < 1e-3) this.rainHere = 0;
+    soak.step(dt, { rain: this.rainHere, snow: now.snow });
+  }
+
   /** Rain, snow and lightning around the eye. */
   private drawWeather(shot: Shot, eye: THREE.Vector3): void {
     const { shared, going, volume, storm } = this;
@@ -792,18 +835,30 @@ export class WorldView {
     }
     // It falls out of the clouds: nothing above them.
     const below = 1 - THREE.MathUtils.smoothstep(shot.eye.height, now.baseM + 50, now.baseM + 500);
-    const amount = { rain: now.rain * below, snow: now.snow * below };
+    const amount = { rain: this.rainHere * below, snow: now.snow * below };
     const pixel = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / this.target!.height;
     this.rain.update(amount, going, WIND, dt, pixel, shot.inside ? 2.4 : 0.4);
+    const ground = (east: number, south: number) => {
+      const { lon, lat } = this.frame.toGeo({ x: eye.x + east, y: eye.y, z: eye.z + south });
+      return this.terrain.ground.at(lon, latToV(lat)) - shot.eye.height;
+    };
+    const over = -ground(0, 0);
+    const splash = this.options.off.has('waves') ? 0 : amount.rain;
+    const step = shot.cut ? new THREE.Vector3() : eye.clone().sub(this.lastEye);
+    this.splashes.update(splash, over, step, ground, pixel);
     this.cockpit.wetPanes(amount.rain, going.length(), dt);
 
     this.thunder.push(...storm.update(dt, now.storm));
-    const { strike, light } = storm;
+    if (now.storm > 0) this.bolt.grow();
+    const { strike, light, grown, glow } = storm;
     // As bright for the eye at noon as at night: it has no time to get used to it.
-    const bright = (light * (1 + 2.2 * shared.uNight.value)) / shared.uExposure.value;
-    this.bolt.update(strike, storm.count, eye, now.baseM, bright * 12, pixel);
+    const eyes = (1 + 2.2 * shared.uNight.value) / shared.uExposure.value;
+    const mist = shared.uHaze.value.x * shared.uHaze.value.z;
+    const core = light * eyes * 12;
+    this.bolt.update(strike, storm.count, grown, eye, now.baseM, core, pixel, mist);
+    const bright = glow * eyes;
     const f = shared.uFlash.value;
-    if (strike && light > 0.002) {
+    if (strike && glow > 0.002) {
       f.set(strike.x, now.baseM + 500 - shot.eye.height, strike.z, bright * 2.6);
       const way = Math.hypot(strike.x, strike.z);
       this.sky.flash(bright * 0.6 * Math.exp(-way / 7000));
@@ -845,6 +900,7 @@ export class WorldView {
     this.clouds.dispose();
     this.fog.dispose();
     this.rain.dispose();
+    this.splashes.dispose();
     this.front.dispose();
     this.bolt.dispose();
     this.sky.dispose();

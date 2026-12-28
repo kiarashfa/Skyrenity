@@ -3,6 +3,7 @@ import { Fullscreen } from '../fullscreen.ts';
 import { GLSL_DEPTH, GLSL_HAZE, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { DEPTH_KEYS, HAZE_KEYS, LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { GLSL_FOG } from './fog.ts';
+import { GLSL_SHOWERS } from './showers.ts';
 import { CELL, WIDE } from './volume.ts';
 
 const MARCH = /* glsl */ `
@@ -48,6 +49,9 @@ uniform vec2 uLandMeter;
 const float BEND = 1.0 / 12742000.0;
 /** Way to a height above the eye along a ray; the earth bends away below it. */
 float wayUp(float gap, float up) { return (sqrt(up * up + 4.0 * gap * BEND) - up) / (2.0 * BEND); }
+/** Structure inside of clouds; pictures that need no memory. For comparing, each can be turned off. */
+uniform vec2 uTry;
+${GLSL_SHOWERS}
 float forward(float mu) { return mix(phase(mu, 0.72), phase(mu, -0.18), 0.45) * 12.566 * 0.42 + 0.35; }
 
 /** Density at a place. The fine structure bites into the soft rim of the block, and fades out far away. */
@@ -93,12 +97,14 @@ vec4 block(vec3 dir, float limit, float dither, out float far) {
   }
   if (t0 >= t1) return NOTHING;
   float toward = forward(dot(dir, uSunDir));
+  // From inside a cloud every ray begins with a step of another length, or the steps would draw lines.
   float t = t0;
+  float first = t0 > 0.0 ? 0.0 : 1.0 + 17.0 * dither;
   float through = 1.0;
   vec3 light = vec3(0.0);
   float depthSum = 0.0;
   float weight = 0.0;
-  bool inside = false;
+  bool inside = t0 <= 0.0;
   for (int i = 0; i < uSteps; i++) {
     if (t >= t1) break;
     vec3 p = uCloudShift + dir * t;
@@ -107,6 +113,7 @@ vec4 block(vec3 dir, float limit, float dither, out float far) {
     vec4 c = cloud(vec3(p.xz / WIDTH, h));
     // Short steps near the eye, where a wall of cloud would otherwise show them.
     float base = 17.0 + t * 0.0195;
+    if (first > 0.0) { base = first; first = 0.0; }
     if (c.r < 0.02) {
       // Empty air: jump as far as the nearest cloud allows.
       inside = false;
@@ -121,8 +128,23 @@ vec4 block(vec3 dir, float limit, float dither, out float far) {
     }
     float near = 1.0 - smoothstep(3000.0, 17000.0, t);
     float density = carved(p, h, c.r, near);
+    float deep = smoothstep(0.45, 1.0, c.r);
+    float glow = 1.0;
+    if (t < 1100.0 && density > 0.0 && uTry.x > 0.5) {
+      // Inside, denser and thinner parts drift past.
+      vec3 m = textureLod(uCloudFine, p.yxz * (1.0 / 610.0) + 0.21, 0.0).rgb;
+      vec3 k = textureLod(uCloudFine, p.zyx * (1.0 / 137.0) + 0.63, 0.0).rgb;
+      float pocket = smoothstep(0.25, 0.75, m.b * 0.35 + m.r * 0.22 + k.b * 0.43);
+      float here = deep * (1.0 - smoothstep(350.0, 1100.0, t));
+      // Never thin enough to see far: even the own aircraft stands behind a veil.
+      density *= mix(1.0, 0.45 + 0.75 * pocket * pocket, here * smoothstep(30.0, 140.0, t));
+      density *= 1.0 + 0.9 * deep * (1.0 - smoothstep(12.0, 70.0, t));
+      // Light finds its way through the thin parts; the dense ones stand gray before it.
+      glow = mix(1.0, 1.7 - 1.3 * pocket, here);
+    }
     if (density > 0.0) {
-      float keep = exp(-density * 0.034 * base);
+      // The last piece only counts up to what stands there, so that a veil has no grain.
+      float keep = exp(-density * 0.034 * min(base, t1 - t));
       float sun = c.g;
       if (near > 0.3 && through > 0.2) {
         // Small heads shade each other: the same look a short way toward the light.
@@ -134,6 +156,8 @@ vec4 block(vec3 dir, float limit, float dither, out float far) {
       // Thin edges scatter light only once and look darker from the lit side.
       float powder = 1.0 - 0.30 * exp(-density * 5.0);
       vec3 lit = uSunColor * sun * toward * powder * 0.86 + mix(uAmbientDown, uAmbientUp, 0.40 + 0.60 * h) * c.b;
+      // Deep inside it is brighter toward the top, where the light comes from.
+      lit *= glow * (1.0 + uTry.x * 0.42 * dir.y * deep);
       if (uFlash.w > 0.0) {
         vec3 to = uFlash.xyz - dir * t;
         lit += vec3(0.72, 0.82, 1.15) * uFlash.w * exp(-dot(to, to) * 1.6e-7);
@@ -293,6 +317,13 @@ void main() {
     vec4 high = sheet(dir, uCloudSheets.z, uCloudSheets.w, true, limit, way);
     low = vec4(low.rgb + high.rgb * low.a, low.a * (1.0 - high.a));
   }
+  vec4 rain = showers(dir, limit, dither, way);
+  if (rain.a < 1.0) {
+    // The curtains hang below the clouds: from above they lie behind them.
+    if (eye > uCloudBox.y) low = vec4(low.rgb + rain.rgb * low.a, low.a * rain.a);
+    else low = vec4(rain.rgb + low.rgb * rain.a, low.a * rain.a);
+    far = min(far, way);
+  }
   vec4 bank = fog(dir, limit, dither, way);
   if (bank.a < 1.0) {
     // From above it lies behind the clouds, from below or inside before them.
@@ -311,6 +342,8 @@ layout(location = 1) out vec4 extra;
 uniform sampler2D uNow;
 uniform sampler2D uNowDepth;
 uniform sampler2D uBefore;
+uniform sampler2D uBeforeExtra;
+uniform float uCalm;
 uniform vec4 uRay;
 uniform vec2 uRayShift;
 uniform mat3 uToWorld;
@@ -343,17 +376,26 @@ void main() {
     color = count > 0.0 ? sum / count : vec4(0.0, 0.0, 0.0, 1.0);
     return;
   }
-  extra = vec4(z.r);
+  // Neighbors in place of a memory: without earlier pictures the grain would show.
+  vec4 mean = count > 0.0 ? (now * 2.0 + sum) / (count + 2.0) : now;
+  extra = vec4(z.r, 0.0, 0.0, 0.0);
   vec3 view = vec3((vUv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
   vec3 p = uToWorld * normalize(view) * near * 90000.0 + uMoved;
   vec4 old = uOldView * vec4(p, 1.0);
   vec2 uv = old.xy / old.w * 0.5 + 0.5;
   bool gone = old.w <= 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)));
-  if (gone) { color = now; return; }
+  if (gone) { color = uCalm > 0.5 ? mean : now; return; }
   vec4 before = textureLod(uBefore, uv, 0.0);
   vec4 room = (hi - lo) * 0.15;
   before = clamp(before, lo - room, hi + room);
-  color = mix(now, before, uKeep);
+  if (uCalm < 0.5) { color = mix(now, before, uKeep); return; }
+  // How many pictures the memory holds here. Young places lean on their neighbors, old ones on their past.
+  float age = min(textureLod(uBeforeExtra, uv, 0.0).g + 1.0, 12.0);
+  // Near clouds pass by quickly: what they looked like a moment ago is wrong soon.
+  float slip = length(uMoved) / max(near * 90000.0, 1.0);
+  float keep = min(uKeep, 1.0 - 1.0 / (age + 1.0)) * (1.0 - min(0.35, slip * 9.0));
+  extra.g = age;
+  color = mix(mix(now, mean, max(exp(-age * 0.45), min(0.6, slip * 14.0))), before, keep);
 }`;
 
 /** Draws the clouds small, and smooths them with what earlier frames saw. */
@@ -373,11 +415,12 @@ export class Clouds {
   private readonly uPixel = { value: new THREE.Vector2() };
   private readonly uNow = { value: null as THREE.Texture | null };
   private readonly uNowDepth = { value: null as THREE.Texture | null };
+  private readonly uBeforeExtra = { value: null as THREE.Texture | null };
   private readonly uBefore = { value: null as THREE.Texture | null };
   private turn = 0;
   private fresh = true;
 
-  constructor(shared: Shared, land: Record<string, THREE.IUniform>) {
+  constructor(shared: Shared, land: Record<string, THREE.IUniform>, off: ReadonlySet<string>) {
     const ray = { uRay: this.uRay, uRayShift: this.uRayShift, uToWorld: this.uToWorld };
     this.march = new Fullscreen(MARCH, {
       ...pick(
@@ -399,12 +442,15 @@ export class Clouds {
       uDepth: this.uDepth,
       uFrame: this.uFrame,
       uSteps: this.uSteps,
+      uTry: { value: new THREE.Vector2(off.has('inside') ? 0 : 1, 0) },
     });
     this.history = new Fullscreen(HISTORY, {
       ...ray,
       uNow: this.uNow,
       uNowDepth: this.uNowDepth,
       uBefore: this.uBefore,
+      uBeforeExtra: this.uBeforeExtra,
+      uCalm: { value: off.has('turns') ? 0 : 1 },
       uOldView: this.uOldView,
       uMoved: this.uMoved,
       uKeep: this.uKeep,
@@ -462,6 +508,7 @@ export class Clouds {
     this.uNow.value = raw.textures[0]!;
     this.uNowDepth.value = raw.textures[1]!;
     this.uBefore.value = this.texture;
+    this.uBeforeExtra.value = this.targets[1 + this.turn]!.textures[1]!;
     this.uMoved.value.copy(moved);
     this.uOldView.value.copy(previous);
     this.uKeep.value = this.fresh ? 0 : 0.9;

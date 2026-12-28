@@ -24,11 +24,13 @@ export interface Weather extends CloudWeather {
   /** Rain and snow, 0 to 1. One is a downpour. */
   rain: number;
   snow: number;
+  /** Rain out of single thick clouds, 0 to 1. */
+  showers: number;
   /** Thunderstorm, 0 to 1: one is a flash every six seconds. */
   storm: number;
 }
 
-const calm = { fog: 0, fogTopM: 208, seeKm: 140, rain: 0, snow: 0, storm: 0 };
+const calm = { fog: 0, fogTopM: 208, seeKm: 140, rain: 0, snow: 0, showers: 0, storm: 0 };
 const sky = (cover: number, baseM: number, rim: number, wear: number, tall: number) => ({
   cover,
   baseM,
@@ -48,7 +50,19 @@ export const SKIES = {
   fair: { ...calm, ...sky(0.48, 1150, 0.2, 0.62, 0.8), ...sheets(0, 4600, 0.3) },
   broken: { ...calm, ...sky(0.78, 1000, 0.22, 0.6, 0.42), ...sheets(0.4, 4300, 0.35) },
   overcast: { ...calm, ...sky(1, 980, 0.28, 0.45, 0.3), ...sheets(1, 4000, 0.5), seeKm: 45 },
-  towers: { ...calm, ...sky(0.44, 950, 0.17, 0.68, 1.25), ...sheets(0.22, 4600, 0.6, 9500) },
+  towers: {
+    ...calm,
+    ...sky(0.44, 950, 0.17, 0.68, 1.25),
+    ...sheets(0.22, 4600, 0.6, 9500),
+    showers: 0.5,
+  },
+  showers: {
+    ...calm,
+    ...sky(0.62, 960, 0.19, 0.62, 0.95),
+    ...sheets(0.15, 4500, 0.4),
+    seeKm: 90,
+    showers: 0.95,
+  },
   high: { ...calm, ...sky(0, 1300, 0.2, 0.8, 0.5), ...sheets(0.5, 4600, 0.75) },
   fog: { ...calm, ...sky(0, 1300, 0.2, 0.8, 0.5), ...sheets(0, 4600, 0.3), fog: 1, seeKm: 70 },
   rain: {
@@ -62,8 +76,9 @@ export const SKIES = {
     ...calm,
     ...sky(1, 960, 0.24, 0.55, 0.9),
     ...sheets(1, 3900, 0.8),
-    seeKm: 7,
-    rain: 0.95,
+    seeKm: 9,
+    rain: 0.5,
+    showers: 0.42,
     storm: 0.8,
   },
   snow: { ...calm, ...sky(1, 960, 0.3, 0.4, 0.3), ...sheets(1, 3900, 0.6), seeKm: 3.5, snow: 0.7 },
@@ -78,8 +93,18 @@ export const shut = (w: Pick<CloudWeather, 'cover' | 'middle'>): number =>
 
 const GLIDING = [
   ...(['cover', 'baseM', 'middle', 'middleM', 'high', 'highM', 'wear'] as const),
-  ...(['fog', 'fogTopM', 'seeKm', 'rain', 'snow', 'storm'] as const),
+  ...(['fog', 'fogTopM', 'seeKm', 'rain', 'snow', 'showers', 'storm'] as const),
 ];
+
+/**
+ * Rain comes in waves: now denser, now thinner, over some seconds. Around 1, for a time in seconds. No
+ * two waves are alike, because the beats never meet again.
+ */
+export function waveAt(t: number): number {
+  const long = Math.sin(t * 0.61 + 1.3) * 0.6 + Math.sin(t * 0.233) * 0.55;
+  const short = Math.sin(t * 1.73 + 0.4) * Math.sin(t * 0.41 + 2);
+  return Math.max(0.35, Math.min(1.5, 0.95 + 0.34 * long + 0.22 * short));
+}
 
 /** What rain and snow leave on the ground, 0 to 1 each. */
 export class Soak {

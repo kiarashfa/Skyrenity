@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { fogOfHour, fogReach } from '../../src/world/fog.ts';
 import { type Land, LAND_LOW } from '../../src/world/land.ts';
-import { Storm } from '../../src/world/storm.ts';
-import { Soak } from '../../src/world/weather.ts';
+import { LEADER, Storm } from '../../src/world/storm.ts';
+import { growChannel } from '../../src/world/channel.ts';
+import { Soak, waveAt } from '../../src/world/weather.ts';
 
 /** Always the same numbers by chance. */
 function dice(seed = 1): () => number {
@@ -30,7 +31,7 @@ describe('storm', () => {
     expect(heard.length).toBeGreaterThan(10);
     for (const h of heard) {
       const flash = flashes.find((f) => Math.abs(f.way - h.way) < 1e-6)!;
-      expect(h.at - flash.at).toBeCloseTo(h.way / 340, 1);
+      expect(h.at - flash.at).toBeCloseTo(LEADER + h.way / 340, 1);
     }
   });
 
@@ -39,9 +40,20 @@ describe('storm', () => {
     for (let k = 0; k < 6000; k++) expect(storm.update(1 / 60, 0)).toEqual([]);
     expect(storm.count).toBe(0);
     while (!storm.count) storm.update(1 / 60, 1);
-    expect(storm.light).toBeGreaterThan(0.4);
-    for (let k = 0; k < 120; k++) storm.update(1 / 60, 0);
-    expect(storm.light).toBeLessThan(0.002);
+    // First a faint channel that grows downward, then the flash, then the cloud glows on.
+    expect(storm.light).toBeLessThan(0.05);
+    expect(storm.grown).toBeLessThan(0.3);
+    let most = 0;
+    for (let k = 0; k < 20; k++) {
+      storm.update(1 / 60, 0);
+      most = Math.max(most, storm.light);
+    }
+    expect(most).toBeGreaterThan(0.4);
+    expect(storm.grown).toBe(1);
+    for (let k = 0; k < 25; k++) storm.update(1 / 60, 0);
+    expect(storm.glow).toBeGreaterThan(storm.light * 2);
+    for (let k = 0; k < 240; k++) storm.update(1 / 60, 0);
+    expect(storm.glow).toBeLessThan(0.002);
   });
 });
 
@@ -94,4 +106,36 @@ it('ground gets wet quickly and dries slowly', () => {
   for (let t = 0; t < 60; t++) soak.step(1, { rain: 0, snow: 0 });
   expect(soak.wet).toBeGreaterThan(0.6);
   expect(soak.white).toBe(0);
+});
+
+describe('channel of a flash', () => {
+  it('reaches the ground in one piece, with branches, and grows from the top', () => {
+    for (let seed = 1; seed < 7; seed++) {
+      const g = growChannel(dice(seed * 31));
+      let next = g.next();
+      while (!next.done) next = g.next();
+      const { pieces, looks, count } = next.value;
+      let [lowest, reached, branches] = [1, 0, 0];
+      for (let k = 0; k < count; k++) {
+        const strong = looks[2 * k]! === 1;
+        if (strong) {
+          lowest = Math.min(lowest, pieces[6 * k + 4]!);
+          reached = Math.max(reached, looks[2 * k + 1]!);
+        } else branches++;
+      }
+      expect(lowest).toBeLessThan(0.03);
+      expect(reached).toBe(1);
+      expect(branches).toBeGreaterThan(10);
+      expect(pieces.every(Number.isFinite)).toBe(true);
+    }
+  });
+});
+
+it('rain comes in waves that keep their mean', () => {
+  const v = Array.from({ length: 6000 }, (_, k) => waveAt(k / 10));
+  const mean = v.reduce((a, b) => a + b, 0) / v.length;
+  expect(mean).toBeGreaterThan(0.85);
+  expect(mean).toBeLessThan(1.05);
+  expect(Math.max(...v) - Math.min(...v)).toBeGreaterThan(0.6);
+  v.forEach((x, k) => k && expect(Math.abs(x - v[k - 1]!)).toBeLessThan(0.08));
 });

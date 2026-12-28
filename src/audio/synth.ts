@@ -82,7 +82,7 @@ export class Synth {
     // A jump to another place is not a fast flight: it would whistle.
     if (Math.abs(next.distance - this.goal.distance) > 15) this.jump = true;
     if (next.impact > 0) this.ground.strike(next.impact);
-    if (next.thunder > 0) this.weather.strike(next.thunder, next.near);
+    if (next.thunder > 0) this.weather.thunder.strike(next.thunder, next.flash, next.side);
     this.goal = next;
   }
 
@@ -219,15 +219,17 @@ export class Synth {
 
       const cabin = CABIN * inside;
       // Heard where the listener is, not where the aircraft is. The cabin keeps half of it out.
-      const around =
-        weather.thunder * tone.thunder * (0.75 - 0.35 * inside) + weather.outside * (1 - inside);
+      const roll = tone.thunder * (0.75 - 0.35 * inside);
+      const around = weather.outside * (1 - inside);
       const l =
         (wallLeft + middle + wind * air.left + weather.left + horn) * cabin +
         there * (1 - 0.65 * Math.max(0, pan)) +
+        weather.thunder.left * roll +
         around;
       const r =
         (wallRight + middle + wind * air.right + weather.right + 0.45 * horn) * cabin +
         there * (1 + 0.65 * Math.min(0, pan)) +
+        weather.thunder.right * roll +
         around;
       left[k] = Math.tanh((l - drift[0]!.run(l)) * loud);
       right[k] = Math.tanh((r - drift[1]!.run(r)) * loud);

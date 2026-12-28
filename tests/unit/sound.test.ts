@@ -253,27 +253,34 @@ describe('rain and thunder', () => {
     expect(loudness(play(() => ({ ...rain(), rain: 0 }), 1))).toBeLessThan(loudness(x) - 35);
   });
 
-  it('thunder rolls, is louder close by, and ends', () => {
-    const quiet = { ...restingCues(), awake: 1, inside: 1 };
-    const roll = (near: number) => {
-      let first = true;
-      return play(
-        () => {
-          const c = { ...quiet, thunder: first ? 1 : 0, near };
-          first = false;
-          return c;
-        },
-        22,
-        new Synth(RATE, CARDINAL_VOICE),
-        0,
-      );
+  it('thunder cracks close by, rolls far away, has sides, and ends', () => {
+    const roll = (flash: number, side = 0) => {
+      const synth = new Synth(RATE, CARDINAL_VOICE);
+      const [left, right] = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
+      const n = Math.round((24 * RATE) / BLOCK) * BLOCK;
+      const [l, r] = [new Float32Array(n), new Float32Array(n)];
+      for (let k = 0; k < n; k += BLOCK) {
+        synth.cue({ ...restingCues(), awake: 1, inside: 1, thunder: k ? 0 : 1, flash, side });
+        synth.fill(left, right);
+        l.set(left, k);
+        r.set(right, k);
+      }
+      return { l, r };
     };
-    const [close, far] = [roll(0.92), roll(0.2)];
     const part = (x: Float32Array, from: number, to: number) =>
       loudness(x.subarray(from * RATE, to * RATE));
-    expect(part(close, 0, 2)).toBeGreaterThan(part(far, 0, 2) + 5);
-    expect(part(far, 0.5, 4)).toBeGreaterThan(-60);
-    expect(part(close, 20, 22)).toBeLessThan(part(close, 0, 2) - 25);
-    for (const x of [close, far]) expect(x.every((v) => Math.abs(v) <= 1)).toBe(true);
+    const sharp = (x: Float32Array) =>
+      loudness(x.map((v, k) => (k ? v - x[k - 1]! : 0))) - loudness(x);
+    const [close, far] = [roll(500), roll(9000)];
+    expect(part(close.l, 0, 1)).toBeGreaterThan(part(far.l, 0, 4) + 8);
+    expect(sharp(close.l.subarray(0, RATE / 4))).toBeGreaterThan(
+      sharp(far.l.subarray(0, RATE)) + 4,
+    );
+    // It goes on for seconds, because the far pieces of the channel are heard later.
+    expect(part(close.l, 4, 6)).toBeGreaterThan(-60);
+    expect(part(close.l, 22, 24)).toBeLessThan(part(close.l, 0, 1) - 40);
+    const right = roll(1500, 0.8);
+    expect(part(right.r, 0, 1)).toBeGreaterThan(part(right.l, 0, 1) + 3);
+    for (const x of [close.l, far.r]) expect(x.every((v) => Math.abs(v) <= 1)).toBe(true);
   });
 });

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Fullscreen } from '../fullscreen.ts';
 import { driftTo, SKIES, type Weather } from '../../world/weather.ts';
 import type { Shared } from '../shared.ts';
+import { Showers } from './showers.ts';
 
 export const WIDE = 256;
 export const TALL = 64;
@@ -206,6 +207,7 @@ export class CloudVolume {
   private readonly fine = volume(FINE, FINE, THREE.RGBAFormat);
   private readonly age = { value: 0 };
   private readonly finePass: Fullscreen;
+  readonly showers: Showers;
   private fineDone = false;
   private readonly shapePass: Fullscreen;
   private readonly lightPass: Fullscreen;
@@ -243,6 +245,7 @@ export class CloudVolume {
       uLayer: this.layer,
       uSunDir: this.sun,
     });
+    this.showers = new Showers(shared);
     shared.uCloudA.value = this.result[0]!.texture;
     shared.uCloudB.value = this.result[1]!.texture;
     this.setWeather(SKIES.fair, true);
@@ -330,6 +333,7 @@ export class CloudVolume {
       this.step = -1;
       this.shown = 1 - this.shown;
       this.fading = true;
+      this.showers.draw(renderer);
     }
   }
 
@@ -349,6 +353,7 @@ export class CloudVolume {
   }
 
   dispose(): void {
+    this.showers.dispose();
     for (const t of [this.shape, this.fine, ...this.far, ...this.result]) t.dispose();
   }
 }

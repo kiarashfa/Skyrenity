@@ -1,15 +1,44 @@
 import * as THREE from 'three';
 import { type Geo, LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
 import { latToV } from '../../sim/math/mercator.ts';
-import { type CarWays, FLOWS, laneFlow, luck } from '../../world/cars.ts';
+import {
+  CAR_KINDS,
+  CarChains,
+  carKind,
+  type CarWays,
+  FLOWS,
+  laneFlow,
+  laneMarks,
+  luck,
+} from '../../world/cars.ts';
 import type { GroundHeights } from '../../world/tiles.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { away, type Square } from '../squares.ts';
-import { CAR_FRAGMENT, CAR_VERTEX } from './shaders.ts';
+import { shadeMaterial, shadeShape } from './shade.ts';
+import { loadShapes, type Shapes, ShapeStore } from './shapes.ts';
+import {
+  CAR_BODY_FRAGMENT,
+  CAR_BODY_VERTEX,
+  CAR_FRAGMENT,
+  CAR_SHADE_FRAGMENT,
+  CAR_SHADE_VERTEX,
+  CAR_VERTEX,
+} from './shaders.ts';
 
 /** How far moving and parked cars are seen, m. */
 const MOVING = 1700;
 const PARKED = 850;
+/** How far their shadows are seen, m. */
+const SHADED = 700;
+/** Cars get their fine shape up to the first distance, the simpler one up to the second, m. */
+const FINE = 70;
+const PLAIN = 300;
+/** The second one shrinks to this, m, where more cars than so many would need a shape. */
+const LEAST = 110;
+const ENOUGH = 1100;
+/** Room for cars of one kind. */
+const MOST_FINE = 160;
+const MOST_PLAIN = 900;
 const MOST_MOVING = 4500;
 const MOST_PARKED = 9000;
 /** Numbers of one car: place and heading, movement and time, kind and color. */
@@ -22,6 +51,25 @@ const GROUP = 125;
 const PLACE = 3.05;
 const CURB = 6.4;
 const RADIUS = 6.371e6;
+
+interface CarSize {
+  /** Half length, half width, height of the body and of the roof, m. */
+  size: [number, number, number, number];
+  /** Where the cabin begins and ends below and above, as shares of the half length. */
+  cabin: [number, number, number, number];
+}
+
+export type CarShapes = Shapes<CarSize>;
+
+export const loadCars = (folder: string): Promise<CarShapes> =>
+  loadShapes<CarSize>(folder, 'cars.mesh');
+
+/** Cars of one kind that have a shape: its numbers, and how many. */
+interface Shaped {
+  mesh: THREE.Mesh<THREE.InstancedBufferGeometry>;
+  data: THREE.InstancedInterleavedBuffer;
+  count: number;
+}
 
 interface Field {
   square: Square;
@@ -58,7 +106,6 @@ function carShape(): { corners: number[]; faces: number[] } {
     quad([2 * s, 2, -1], [2 * s, 2, 1], [3 * s, 2, 1], [3 * s, 2, -1]);
   }
   quad([-3, 3, -1], [3, 3, -1], [3, 3, 1], [-3, 3, 1]);
-  quad([-4, 0, -1], [4, 0, -1], [4, 0, 1], [-4, 0, 1]);
   return { corners, faces };
 }
 
@@ -68,13 +115,20 @@ function carShape(): { corners: number[]; faces: number[] } {
  */
 export class Cars {
   readonly group = new THREE.Group();
-  readonly stats = { moving: 0, parked: 0 };
+  readonly stats = { moving: 0, parked: 0, shaped: 0 };
   onDraw: () => void = () => {};
   private readonly fields = new Map<Square, Field>();
+  private readonly chains = new CarChains();
   private readonly moving: THREE.InstancedBufferGeometry;
   private readonly still: THREE.InstancedBufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly stillMaterial: THREE.ShaderMaterial;
+  private readonly shade: THREE.ShaderMaterial;
+  private readonly shades: THREE.InstancedBufferGeometry[] = [];
+  private readonly body: THREE.ShaderMaterial;
+  /** Fine and simpler shapes of each kind. */
+  private readonly shaped: [Shaped, Shaped][] = [];
+  private readonly near = { value: PLAIN };
   private readonly chosenAt = new THREE.Vector3(NaN, 0, 0);
   private turn = 0;
   private age = 0;
@@ -83,21 +137,29 @@ export class Cars {
     shared: Shared,
     ground: Record<string, THREE.IUniform>,
     private readonly heights: GroundHeights,
+    shapes: CarShapes,
   ) {
     const { corners, faces } = carShape();
     const position = new THREE.Float32BufferAttribute(corners, 3);
-    const make = (most: number) => {
-      const g = new THREE.InstancedBufferGeometry();
-      g.setAttribute('position', position);
-      g.setIndex(faces);
+    const numbers = (g: THREE.InstancedBufferGeometry, most: number) => {
       const data = new THREE.InstancedInterleavedBuffer(new Float32Array(most * VALUES), VALUES);
       data.setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('aCar', new THREE.InterleavedBufferAttribute(data, 4, 0));
       g.setAttribute('aMove', new THREE.InterleavedBufferAttribute(data, 4, 4));
       g.setAttribute('aLook', new THREE.InterleavedBufferAttribute(data, 2, 8));
       g.instanceCount = 0;
+      return data;
+    };
+    const make = (most: number) => {
+      const g = new THREE.InstancedBufferGeometry();
+      g.setAttribute('position', position);
+      g.setIndex(faces);
+      numbers(g, most);
       return g;
     };
+    const store = new ShapeStore(shapes);
+    const names = Object.keys(CAR_KINDS);
+    const sizes = names.map((n) => store.kinds.get(n)!);
     this.moving = make(MOST_MOVING);
     this.still = make(MOST_PARKED);
     const uniforms = {
@@ -105,7 +167,29 @@ export class Cars {
       ...ground,
       uEye: { value: new THREE.Vector3() },
       uNow: { value: 0 },
+      uNear: this.near,
+      uSize: { value: sizes.map((k) => new THREE.Vector4(...k.size)) },
+      uCabin: { value: sizes.map((k) => new THREE.Vector4(...k.cabin)) },
     };
+    this.body = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: CAR_BODY_VERTEX,
+      fragmentShader: CAR_BODY_FRAGMENT,
+      uniforms,
+      side: THREE.DoubleSide,
+    });
+    const shape = (name: string, most: number): Shaped => {
+      const g = store.geometry(name);
+      const data = numbers(g, most);
+      const mesh = new THREE.Mesh(g, this.body);
+      mesh.name = name;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 14;
+      mesh.onBeforeRender = () => this.onDraw();
+      this.group.add(mesh);
+      return { mesh, data, count: 0 };
+    };
+    for (const n of names) this.shaped.push([shape(n, MOST_FINE), shape(`${n}-far`, MOST_PLAIN)]);
     const material = (far: number) =>
       new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
@@ -116,6 +200,10 @@ export class Cars {
       });
     this.material = material(MOVING);
     this.stillMaterial = material(PARKED);
+    this.shade = shadeMaterial(CAR_SHADE_VERTEX, CAR_SHADE_FRAGMENT, {
+      ...uniforms,
+      uFar: { value: SHADED },
+    });
     for (const [g, m] of [
       [this.moving, this.material],
       [this.still, this.stillMaterial],
@@ -125,11 +213,21 @@ export class Cars {
       mesh.renderOrder = 14;
       mesh.onBeforeRender = () => this.onDraw();
       this.group.add(mesh);
+      // The shadows lie on the finished ground and share the numbers of the cars.
+      const flat = shadeShape(['aCar', 'aMove', 'aLook'].map((n) => [n, g.getAttribute(n)]));
+      this.shades.push(flat);
+      const dark = new THREE.Mesh(flat, this.shade);
+      dark.frustumCulled = false;
+      dark.renderOrder = 21;
+      dark.onBeforeRender = () => this.onDraw();
+      this.group.add(dark);
     }
   }
 
   /** Called when the roads of a square have arrived. */
   add(square: Square, ways: CarWays): void {
+    this.remove(square);
+    this.chains.add(ways);
     this.fields.set(square, {
       square,
       ways,
@@ -145,6 +243,8 @@ export class Cars {
   }
 
   remove(square: Square): void {
+    const old = this.fields.get(square);
+    if (old) this.chains.remove(old.ways);
     this.fields.delete(square);
   }
 
@@ -171,6 +271,46 @@ export class Cars {
     this.stats.moving = this.moving.instanceCount;
     const way = Math.hypot(at.x - this.chosenAt.x, at.z - this.chosenAt.z);
     if (moved || !(way < 40) || ++this.age > 60) this.choose(near, at);
+    [this.moving, this.still].forEach((g, k) => (this.shades[k]!.instanceCount = g.instanceCount));
+    this.dress(at, time);
+  }
+
+  /** Gives the cars around the camera their real shape. */
+  private dress(at: Vec3, time: number): void {
+    for (const pair of this.shaped) for (const s of pair) s.count = 0;
+    const near = this.near.value;
+    let all = 0;
+    for (const g of [this.moving, this.still]) {
+      const a = (g.getAttribute('aCar') as THREE.InterleavedBufferAttribute).data.array;
+      for (let k = 0, o = 0; k < g.instanceCount; k++, o += VALUES) {
+        const t = time - a[o + 7]!;
+        const x = a[o]! + a[o + 4]! * t - at.x;
+        const z = a[o + 2]! + a[o + 6]! * t - at.z;
+        if (Math.abs(x) > near || Math.abs(z) > near) continue;
+        const way = Math.hypot(x, a[o + 1]! + a[o + 5]! * t - at.y, z);
+        if (way >= near) continue;
+        all++;
+        const [fine, plain] = this.shaped[a[o + 8]!]!;
+        const into = way < FINE && fine.count < MOST_FINE ? fine : plain;
+        if (into.count === into.data.count) continue;
+        const list = into.data.array as Float32Array;
+        for (let i = 0, to = into.count++ * VALUES; i < VALUES; i++) list[to + i] = a[o + i]!;
+      }
+    }
+    for (const { mesh, data, count } of this.shaped.flat()) {
+      mesh.geometry.instanceCount = count;
+      mesh.visible = count > 0;
+      if (!count) continue;
+      data.clearUpdateRanges();
+      data.addUpdateRange(0, count * VALUES);
+      data.needsUpdate = true;
+    }
+    this.stats.shaped = all;
+    // Full parking lots: the simple boxes begin a little closer.
+    this.near.value = Math.max(
+      LEAST,
+      Math.min(PLAIN, near * (all > ENOUGH ? 0.97 : all < ENOUGH * 0.8 ? 1.01 : 1)),
+    );
   }
 
   private gather(g: THREE.InstancedBufferGeometry, most: number, lists: Float32Array[]): number {
@@ -231,9 +371,10 @@ export class Cars {
       ];
       if (Math.hypot(mx, mz) > MOVING + long / 2) continue;
       for (const back of flow.oneWay ? [false] : [false, true]) {
-        const [s, e] = back ? [ways.end[w]!, ways.start[w]!] : [ways.start[w]!, ways.end[w]!];
+        const [s, e] = laneMarks(ways, w, back);
+        const { chain, shift } = this.chains.link(ways, w, back);
         flow.lanes.forEach((lane, l) => {
-          const mix = 0.37 * l + (back ? 0.5 : 0);
+          const mix = 0.37 * l;
           const cars = laneFlow(flow, long, s + mix, e + mix, time);
           if (!cars) return;
           const speed = (flow.speed * cars.gap) / flow.gap;
@@ -245,9 +386,10 @@ export class Cars {
               if (!j) k = n - 2;
               while (k > 0 && ways.along[a + k]! > on) k--;
             }
-            const chance = luck(cars.passed - j, w * 16 + l + (back ? 8 : 0));
+            const car = cars.passed - j - shift;
+            const chance = luck(car, chain * 16 + l);
             // Some places in the row stay empty, or it would look like a chain.
-            if (luck(cars.passed - j, l + 77) < 0.22) continue;
+            if (luck(car, chain * 16 + l + 8) < 0.22) continue;
             this.put(
               f,
               a + k,
@@ -301,22 +443,9 @@ export class Cars {
     const { turn, place: middle } = f.square;
     const p = this.spot.set(x, y, z).applyQuaternion(turn).add(middle);
     const d = this.step.set(dx, rise, dz).applyQuaternion(turn).multiplyScalar(speed);
-    const kind =
-      chance < 0.4
-        ? 0
-        : chance < 0.72
-          ? 1
-          : chance < 0.86
-            ? 2
-            : chance < 0.93
-              ? 3
-              : chance < 0.965
-                ? 4
-                : freeway
-                  ? 6
-                  : 5;
+    const kind = carKind(chance, freeway ? 'freeway' : 'town');
     f.cars.set(
-      [p.x, p.y, p.z, Math.atan2(d.z, d.x), d.x, d.y, d.z, time, kind, (chance * 97) % 1],
+      [p.x, p.y, p.z, Math.atan2(d.z, d.x), d.x, d.y, d.z, time, kind, (chance * 977) % 1],
       f.count++ * VALUES,
     );
   }
@@ -379,7 +508,7 @@ export class Cars {
           let angle = Math.atan2(dz, dx) + (side < 0 ? Math.PI : 0);
           if (lot) angle += Math.PI / 2 + (more < 0.25 ? Math.PI : 0);
           angle += (more - 0.5) * 0.06;
-          const type = more < 0.46 ? 0 : more < 0.82 ? 1 : more < 0.94 ? 2 : 3;
+          const type = carKind((more * 57) % 1, 'parked');
           const id = Math.floor(x / GROUP) * 1000 + Math.floor(z / GROUP);
           let g = groups.get(id);
           if (!g) {
@@ -407,5 +536,9 @@ export class Cars {
     this.still.dispose();
     this.material.dispose();
     this.stillMaterial.dispose();
+    this.body.dispose();
+    for (const { mesh } of this.shaped.flat()) mesh.geometry.dispose();
+    this.shade.dispose();
+    for (const g of this.shades) g.dispose();
   }
 }

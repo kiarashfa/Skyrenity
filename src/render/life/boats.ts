@@ -1,13 +1,29 @@
 import * as THREE from 'three';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
 import { type Airfield, readAirfield } from '../../world/airfields.ts';
-import { BOATS, boatAt, type HarborIndex, type Mover, movers } from '../../world/harbors.ts';
+import {
+  boatAt,
+  type BoatKind,
+  type HarborIndex,
+  type Mover,
+  movers,
+} from '../../world/harbors.ts';
 import { luck } from '../../world/cars.ts';
 import { markCast, markMaterial } from '../city/landmarks.ts';
 import { castMaterial } from '../scene-shadow.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { away, layOut, passing, type Square, square } from '../squares.ts';
-import { BOAT_FRAGMENT, BOAT_VERTEX, WAKE_FRAGMENT, WAKE_VERTEX } from './shaders.ts';
+import {
+  BLOCKS,
+  BOAT_FRAGMENT,
+  BOAT_VERTEX,
+  SHADE_FRAGMENT,
+  SHADE_VERTEX,
+  WAKE_FRAGMENT,
+  WAKE_VERTEX,
+} from './boat-shaders.ts';
+import { shadeMaterial, shadeShape } from './shade.ts';
+import { loadShapes, type Shapes, ShapeStore } from './shapes.ts';
 
 /** Harbors are loaded this close to the camera and let go beyond the second distance, m. */
 const LOAD = 6500;
@@ -15,27 +31,49 @@ const LEAVE = 9000;
 const THIN = 1300;
 /** How far boats at piers are seen, m, and the kinds that are on their way. */
 const MOORED = 2600;
-const SEEN: Record<string, number> = { sailing: 6500, ferry: 14_000, cargo: 40_000 };
+const SEEN = {
+  sailing: 6500,
+  ferry: 14_000,
+  container: 40_000,
+  feeder: 32_000,
+  tanker: 34_000,
+  bulker: 28_000,
+} as const;
+type Sailing = keyof typeof SEEN;
+const BERTHED = ['sail', 'motor', 'skiff'] as const;
+/** Boats at piers get their fine shape this close to the camera, m, and only so many of each kind. */
+const FINE = 230;
+const MOST_FINE = 220;
 const AGAIN = 10_000;
 
-export interface BoatShapes {
-  index: {
-    corners: number;
-    kinds: { name: string; length: number; beam: number; from: number; triangles: number }[];
-  };
-  mesh: ArrayBuffer;
+type Block = [number, number, number, number, number, number];
+
+interface Kind {
+  length: number;
+  /** Half width at the water, m. */
+  beam: number;
+  /** Blocks that throw shadows on the ship itself, and on the water. */
+  boxes: Block[];
+  shade: Block[];
+  boot: number;
 }
 
-export async function loadBoats(folder: string): Promise<BoatShapes> {
-  const [index, mesh] = await Promise.all(
-    ['index.json', 'boats.mesh'].map(async (name) => {
-      const reply = await fetch(folder + name);
-      if (!reply.ok) throw new Error('The boats could not be loaded.');
-      return reply;
-    }),
-  );
-  return { index: (await index!.json()) as BoatShapes['index'], mesh: await mesh!.arrayBuffer() };
+type Boat = THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+
+/** Corners of blocks as numbers for a shader. */
+function corners(blocks: Block[]): THREE.Vector3[] {
+  const all = blocks.flatMap((b) => [
+    new THREE.Vector3(...b.slice(0, 3)),
+    new THREE.Vector3(...b.slice(3)),
+  ]);
+  while (all.length < 2 * BLOCKS) all.push(new THREE.Vector3());
+  return all;
 }
+
+export type BoatShapes = Shapes<Kind>;
+
+export const loadBoats = (folder: string): Promise<BoatShapes> =>
+  loadShapes<Kind>(folder, 'boats.mesh');
 
 interface Harbor extends Square {
   url: string;
@@ -43,6 +81,8 @@ interface Harbor extends Square {
   group: THREE.Group;
   piers: THREE.Mesh | null;
   header: Airfield['header'] | null;
+  /** Its boats by kind. */
+  boats: Map<BoatKind, THREE.InstancedBufferGeometry>;
 }
 
 /** Piers with their boats, and the ships that sail around. */
@@ -59,11 +99,12 @@ export class Boats {
   private readonly solidCast = markCast();
   private readonly wood: THREE.ShaderMaterial;
   private readonly woodCast: THREE.ShaderMaterial;
-  private readonly corners: { position: THREE.BufferAttribute; aColor: THREE.BufferAttribute };
-  private readonly faces: THREE.BufferAttribute;
-  private readonly kinds: BoatShapes['index']['kinds'];
-  private readonly sailing: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>[] = [];
-  private readonly wakes: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  private readonly shapes: ShapeStore<Kind>;
+  /** Ships on their way and their shadows, by kind. */
+  private readonly sailing = new Map<Sailing, { ship: Boat; shade: Boat }>();
+  /** Boats at the nearest piers. */
+  private readonly fine = new Map<BoatKind, Boat>();
+  private readonly wakes: Boat;
   private frame: LocalFrame | null = null;
   private count = 0;
 
@@ -81,32 +122,64 @@ export class Boats {
       ...ground,
       uNoiseOrigin: noiseOrigin,
     };
-    const material = (far: number) =>
+    const material = (near: number, far: number, kind?: Kind) =>
       new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
         vertexShader: BOAT_VERTEX,
         fragmentShader: BOAT_FRAGMENT,
-        uniforms: { ...uniforms, uOrigin: { value: new THREE.Vector3() }, uFar: { value: far } },
+        uniforms: {
+          ...uniforms,
+          uOrigin: { value: new THREE.Vector3() },
+          uNear: { value: near },
+          uFar: { value: far },
+          uOwn: { value: corners(kind?.boxes ?? []) },
+          uOwnCount: { value: kind?.boxes.length ?? 0 },
+          uBoot: { value: kind?.boot ?? 0 },
+        },
         side: THREE.DoubleSide,
       });
-    this.wood = material(MOORED);
+    this.wood = material(FINE, MOORED);
     this.woodCast = castMaterial(BOAT_VERTEX, this.wood.uniforms);
-    const n = shapes.index.corners;
-    this.kinds = shapes.index.kinds;
-    this.corners = {
-      position: new THREE.BufferAttribute(new Float32Array(shapes.mesh, 0, 3 * n), 3),
-      aColor: new THREE.BufferAttribute(new Uint8Array(shapes.mesh, 12 * n, 4 * n), 4),
-    };
-    this.faces = new THREE.BufferAttribute(new Uint32Array(shapes.mesh, 16 * n), 1);
+    this.shapes = new ShapeStore(shapes);
     this.ships = index ? movers(index) : [];
-    for (const name of Object.keys(SEEN)) {
-      const mesh = new THREE.Mesh(this.shape(name, this.ships.length), material(SEEN[name]!));
+    const place = (name: string, g: THREE.InstancedBufferGeometry, m: THREE.ShaderMaterial) => {
+      const mesh: Boat = new THREE.Mesh(g, m);
       mesh.name = name;
       mesh.frustumCulled = false;
       mesh.renderOrder = 11;
       mesh.onBeforeRender = () => this.onDraw();
-      this.sailing.push(mesh);
       this.group.add(mesh);
+      return mesh;
+    };
+    for (const name of Object.keys(SEEN) as Sailing[]) {
+      const most = this.ships.filter((s) => s.kind === name).length;
+      if (!most) continue;
+      const kind = this.shapes.kinds.get(name)!;
+      const ship = place(name, this.shape(name, most), material(0, SEEN[name], kind));
+      const g = shadeShape(
+        ['aSpot', 'aBoat'].map((a) => [a, ship.geometry.getAttribute(a) as THREE.BufferAttribute]),
+      );
+      const all = corners(kind.shade);
+      const span = new THREE.Box3().setFromPoints(all);
+      const shade = place(
+        `${name} shadow`,
+        g,
+        shadeMaterial(SHADE_VERTEX, SHADE_FRAGMENT, {
+          ...uniforms,
+          uOrigin: { value: new THREE.Vector3() },
+          uSpan: { value: [span.min, span.max] },
+          uShade: { value: all },
+          uShadeCount: { value: kind.shade.length },
+        }),
+      );
+      // After the water, before the foam.
+      shade.renderOrder = 21;
+      shade.onBeforeRender = () => this.onWake();
+      this.sailing.set(name, { ship, shade });
+    }
+    const close = material(0, FINE);
+    for (const name of BERTHED) {
+      this.fine.set(name, place(`${name} near`, this.shape(`${name}-near`, MOST_FINE), close));
     }
     const w = new THREE.InstancedBufferGeometry();
     const steps = 24;
@@ -156,20 +229,17 @@ export class Boats {
         group: new THREE.Group(),
         piers: null,
         header: null,
+        boats: new Map(),
       });
     }
   }
 
   private shape(name: string, most: number): THREE.InstancedBufferGeometry {
-    const kind = this.kinds[BOATS.indexOf(name as (typeof BOATS)[number])]!;
-    const g = new THREE.InstancedBufferGeometry();
-    for (const [n, a] of Object.entries(this.corners)) g.setAttribute(n, a);
-    g.setIndex(this.faces);
-    g.setDrawRange(3 * kind.from, 3 * kind.triangles);
+    const g = this.shapes.geometry(name);
     for (const n of ['aSpot', 'aBoat']) {
-      g.setAttribute(n, new THREE.InstancedBufferAttribute(new Float32Array(most * 4), 4));
+      const a = new THREE.InstancedBufferAttribute(new Float32Array(most * 4), 4);
+      g.setAttribute(n, a);
     }
-    g.instanceCount = 0;
     return g;
   }
 
@@ -200,12 +270,44 @@ export class Boats {
       const { header } = h;
       h.piers!.geometry.setDrawRange(0, 3 * (d < THIN ? header!.triangles : header!.thick));
     }
+    this.berth(at);
     this.sail(frame, at, time);
+  }
+
+  /** Lists the boats at piers that are close enough for their fine shape. */
+  private berth(at: Vec3): void {
+    const counts = new Map(BERTHED.map((name) => [name as BoatKind, 0]));
+    for (const h of this.harbors) {
+      if (h.state !== 'here' || away(h, at) > FINE) continue;
+      const { x, y, z } = h.group.position;
+      for (const [name, far] of h.boats) {
+        const spots = far.getAttribute('aSpot').array;
+        const looks = far.getAttribute('aBoat').array;
+        const { geometry } = this.fine.get(name)!;
+        const spot = geometry.getAttribute('aSpot') as THREE.BufferAttribute;
+        const look = geometry.getAttribute('aBoat') as THREE.BufferAttribute;
+        let n = counts.get(name)!;
+        for (let k = 0; k < spots.length && n < MOST_FINE; k += 4) {
+          const [a, b, c] = [spots[k]! + x, spots[k + 1]! + y, spots[k + 2]! + z];
+          if (Math.hypot(a, b, c) > FINE) continue;
+          spot.setXYZW(n, a, b, c, spots[k + 3]!);
+          look.setXYZW(n++, looks[k]!, looks[k + 1]!, 0, 0);
+        }
+        counts.set(name, n);
+      }
+    }
+    for (const [name, mesh] of this.fine) {
+      const n = counts.get(name)!;
+      mesh.visible = n > 0;
+      mesh.geometry.instanceCount = n;
+      if (!n) continue;
+      for (const a of ['aSpot', 'aBoat']) mesh.geometry.getAttribute(a).needsUpdate = true;
+    }
   }
 
   /** Places everything that is on its way. */
   private sail(frame: LocalFrame, at: Vec3, time: number): void {
-    const counts = new Map(this.sailing.map((m) => [m.name, 0]));
+    const counts = new Map([...this.sailing.keys()].map((name) => [name, 0]));
     const wake = this.wakes.geometry;
     const [ws, ww] = ['aSpot', 'aWake'].map((n) => wake.getAttribute(n)) as [
       THREE.InstancedBufferAttribute,
@@ -214,19 +316,20 @@ export class Boats {
     let n = 0;
     for (const s of this.ships) {
       const { place, ahead, speed } = s.at(time);
+      const name = s.kind as Sailing;
       const p = frame.toLocal(place);
       const [x, y, z] = [p.x - at.x, p.y - at.y, p.z - at.z];
       const way = Math.hypot(x, y, z);
-      if (way > SEEN[s.kind]!) continue;
+      if (way > SEEN[name]) continue;
       const q = frame.toLocal(ahead);
       const heading = Math.atan2(q.x - p.x, -(q.z - p.z));
-      const mesh = this.sailing.find((m) => m.name === s.kind)!;
-      const kind = this.kinds[BOATS.indexOf(s.kind)]!;
+      const { geometry } = this.sailing.get(name)!.ship;
+      const kind = this.shapes.kinds.get(name)!;
       const size = s.long / kind.length;
-      const k = counts.get(s.kind)!;
-      counts.set(s.kind, k + 1);
-      const spot = mesh.geometry.getAttribute('aSpot') as THREE.InstancedBufferAttribute;
-      const boat = mesh.geometry.getAttribute('aBoat') as THREE.InstancedBufferAttribute;
+      const k = counts.get(name)!;
+      counts.set(name, k + 1);
+      const spot = geometry.getAttribute('aSpot') as THREE.InstancedBufferAttribute;
+      const boat = geometry.getAttribute('aBoat') as THREE.InstancedBufferAttribute;
       // Sailing boats lean away from the wind.
       const lean = s.kind === 'sailing' ? -0.2 - 0.08 * Math.sin(time * 0.3 + s.chance) : 0;
       spot.setXYZW(k, x, y, z, heading);
@@ -236,10 +339,11 @@ export class Boats {
         ww.setXYZW(n++, s.long / 2, kind.beam * size, speed, 0);
       }
     }
-    for (const m of this.sailing) {
-      m.geometry.instanceCount = counts.get(m.name)!;
-      m.visible = m.geometry.instanceCount > 0;
-      for (const a of ['aSpot', 'aBoat']) m.geometry.getAttribute(a).needsUpdate = true;
+    for (const [name, { ship, shade }] of this.sailing) {
+      const many = counts.get(name)!;
+      ship.geometry.instanceCount = shade.geometry.instanceCount = many;
+      ship.visible = shade.visible = many > 0;
+      for (const a of ['aSpot', 'aBoat']) ship.geometry.getAttribute(a).needsUpdate = true;
     }
     wake.instanceCount = n;
     this.wakes.visible = n > 0;
@@ -269,13 +373,13 @@ export class Boats {
     h.header = header;
     const meshes = [h.piers];
     const boats = header.boats ?? [];
-    for (const name of ['sail', 'motor', 'skiff'] as const) {
+    for (const name of BERTHED) {
       const those = boats.filter((b) => boatAt(b[3], b[4]) === name);
       if (!those.length) continue;
       const i = this.shape(name, those.length);
       const spot = i.getAttribute('aSpot') as THREE.InstancedBufferAttribute;
       const boat = i.getAttribute('aBoat') as THREE.InstancedBufferAttribute;
-      const own = this.kinds[BOATS.indexOf(name)]!.length;
+      const own = this.shapes.kinds.get(name)!.length;
       const box = new THREE.Box3();
       those.forEach(([x, z, heading, long, chance], k) => {
         spot.setXYZW(k, x, -(x * x + z * z) / 1.2742e7, z, (heading * Math.PI) / 180);
@@ -283,6 +387,7 @@ export class Boats {
         box.expandByPoint(new THREE.Vector3(x, 0, z));
       });
       i.instanceCount = those.length;
+      h.boats.set(name, i);
       i.boundingSphere = box.expandByScalar(20).getBoundingSphere(new THREE.Sphere());
       const m = new THREE.Mesh(i, this.wood);
       m.userData['cast'] = this.woodCast;
@@ -309,12 +414,14 @@ export class Boats {
     this.group.remove(h.group);
     for (const o of h.group.children) (o as THREE.Mesh).geometry.dispose();
     h.group.clear();
+    h.boats.clear();
     Object.assign(h, { state: 'idle', piers: null, header: null });
   }
 
   dispose(): void {
     for (const h of this.harbors) if (h.state === 'here') this.drop(h);
-    for (const m of [...this.sailing, this.wakes]) {
+    const own = [...this.sailing.values()].flatMap(({ ship, shade }) => [ship, shade]);
+    for (const m of [...own, ...this.fine.values(), this.wakes]) {
       m.geometry.dispose();
       m.material.dispose();
     }

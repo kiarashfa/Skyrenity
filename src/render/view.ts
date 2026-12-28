@@ -30,7 +30,7 @@ import { DEPTH_SPLIT } from './glsl.ts';
 import type { AntiAlias, QualitySettings } from './quality.ts';
 import { Boats, type BoatShapes } from './life/boats.ts';
 import type { HarborIndex } from '../world/harbors.ts';
-import { Cars } from './life/cars.ts';
+import { Cars, type CarShapes } from './life/cars.ts';
 import { SceneShadow } from './scene-shadow.ts';
 import { createNoise, createShared, updateDepth } from './shared.ts';
 import { Sky } from './sky.ts';
@@ -148,6 +148,7 @@ export class WorldView {
       parked: ParkedShapes;
       harbors: Listed<HarborIndex> | null;
       hulls: BoatShapes;
+      cars: CarShapes;
     },
     readonly options: ViewOptions,
   ) {
@@ -232,7 +233,7 @@ export class WorldView {
       ground.roads?.address ?? '',
     );
     Object.assign(mesh.material.uniforms, this.roads.uniforms);
-    this.cars = new Cars(this.shared, lit, this.terrain.ground);
+    this.cars = new Cars(this.shared, lit, this.terrain.ground, ground.cars);
     this.boats = new Boats(
       this.shared,
       lit,

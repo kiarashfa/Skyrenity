@@ -1,8 +1,17 @@
 import { type Geo, geoDeg } from '../sim/math/geo.ts';
 
-/** Kinds of boats in the order of scripts/pipeline/boats.py. */
-export const BOATS = ['sail', 'motor', 'skiff', 'sailing', 'ferry', 'cargo'] as const;
-export type BoatKind = (typeof BOATS)[number];
+/** Kinds of boats, by the names that scripts/pipeline/boats.py gives them. */
+export type BoatKind =
+  'sail' | 'motor' | 'skiff' | 'sailing' | 'ferry' | 'container' | 'feeder' | 'tanker' | 'bulker';
+
+/** Length of the large ones, m. */
+const LONG = { ferry: 40, container: 336, feeder: 222, tanker: 244, bulker: 190 } as const;
+/** Ships on their way: every second way leads to the container port, the others to the oil port. */
+const ON_WAY = [
+  ['container', 'feeder', 'container'],
+  ['tanker', 'bulker'],
+] as const;
+const AT_ANCHOR = ['tanker', 'bulker', 'feeder', 'tanker'] as const;
 
 export interface HarborIndex {
   zoom: number;
@@ -25,7 +34,7 @@ export interface Mover {
   kind: BoatKind;
   long: number;
   chance: number;
-  /** Place, direction as a second place ahead of it, and speed at a time in seconds. */
+  /** Place of its middle, a second place ahead that gives the heading, and speed at a time in seconds. */
   at(time: number): { place: Geo; ahead: Geo; speed: number };
 }
 
@@ -43,6 +52,7 @@ const metersBetween = (a: Geo, b: Geo): number =>
 /** All ships and sailing boats of a region. */
 export function movers(index: HarborIndex): Mover[] {
   const out: Mover[] = [];
+  let [under, still] = [0, 0];
   index.ways.forEach((w, n) => {
     const points = Array.from({ length: w.points.length / 2 }, (_, k) =>
       geoDeg(w.points[2 * k]!, w.points[2 * k + 1]!, 0),
@@ -53,14 +63,17 @@ export function movers(index: HarborIndex): Mover[] {
     });
     const long = along.at(-1)!;
     const on = (s: number): Geo => {
-      const v = Math.max(0, Math.min(long, s));
+      // Beyond both ends the way goes straight on.
       let k = 0;
-      while (k < along.length - 2 && along[k + 1]! < v) k++;
+      while (k < along.length - 2 && along[k + 1]! < s) k++;
       const f = (s - along[k]!) / (along[k + 1]! - along[k]!);
       return between(points[k]!, points[k + 1]!, f);
     };
-    const [size, kind] = w.class === 'ferry' ? [40, 'ferry' as const] : [300, 'cargo' as const];
+    const cargo = w.speed ? ON_WAY[under % 2]! : [AT_ANCHOR[still % AT_ANCHOR.length]!];
+    if (w.class === 'cargo') w.speed ? under++ : still++;
     for (let k = 0; k < w.ships; k++) {
+      const kind = w.class === 'ferry' ? 'ferry' : cargo[k % cargo.length]!;
+      const size = LONG[kind];
       const chance = n * 37 + k * 11;
       if (!w.speed) {
         out.push({
@@ -85,7 +98,22 @@ export function movers(index: HarborIndex): Mover[] {
           const eased = s + (0.5 * Math.sin(2 * Math.PI * s)) / -Math.PI / 6;
           const v = s < 1 ? w.speed * (1 - Math.cos(2 * Math.PI * s) / 6) : 0;
           const where = back ? (1 - eased) * long : eased * long;
-          return { place: on(where), ahead: on(where + (back ? -30 : 30)), speed: v };
+          const way = back ? -1 : 1;
+          // Heading from a place behind to one ahead: long and fast ships swing slowly through a bend.
+          const reach = Math.max(size * 0.4, w.speed * 6);
+          const [bow, tail] = [on(where + way * reach), on(where - way * reach)];
+          // While it rests it turns around on the spot.
+          const rest = Math.max(0, (back ? t - trip : t) - (trip - REST)) / REST;
+          const a = Math.PI * rest * rest * (3 - 2 * rest);
+          const place = on(where);
+          const wide = Math.cos(place.lat);
+          const [north, east] = [bow.lat - tail.lat, (bow.lon - tail.lon) * wide];
+          const ahead = {
+            lat: place.lat + north * Math.cos(a) - east * Math.sin(a),
+            lon: place.lon + (east * Math.cos(a) + north * Math.sin(a)) / wide,
+            height: 0,
+          };
+          return { place, ahead, speed: v };
         },
       });
     }

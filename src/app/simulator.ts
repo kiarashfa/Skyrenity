@@ -26,6 +26,7 @@ import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../s
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import type { CityIndex } from '../world/city.ts';
 import { loadBoats } from '../render/life/boats.ts';
+import { loadCars } from '../render/life/cars.ts';
 import type { HarborIndex } from '../world/harbors.ts';
 import { loadParked } from '../render/airports/airfields.ts';
 import { loadTreeShapes } from '../render/trees/trees.ts';
@@ -241,6 +242,7 @@ export class Simulator {
       parked,
       harbors,
       hulls,
+      cars,
     ] = await Promise.all([
       openAirports(address, index.airports).then(async (f) => {
         await f.store.around(this.now.at);
@@ -258,6 +260,7 @@ export class Simulator {
       loadParked(`${packAddress('assets-core')}parked/`),
       loadList<HarborIndex>(address, index.harbors),
       loadBoats(`${packAddress('assets-core')}boats/`),
+      loadCars(`${packAddress('assets-core')}cars/`),
     ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
@@ -274,7 +277,7 @@ export class Simulator {
       { index, address },
       this.airports.near,
       craft,
-      { scans, land, city, roads, marks, trees, leaves, fields, parked, harbors, hulls },
+      { scans, land, city, roads, marks, trees, leaves, fields, parked, harbors, hulls, cars },
       {
         order: s.order,
         aa: s.aa ?? 'msaa2',

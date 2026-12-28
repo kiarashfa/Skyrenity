@@ -8,7 +8,15 @@ import { packChannel } from '../../src/world/bc4.ts';
 import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
 import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
 import { boatAt, type HarborIndex, movers } from '../../src/world/harbors.ts';
-import { carWays, FLOWS, laneFlow } from '../../src/world/cars.ts';
+import {
+  CAR_KINDS,
+  CarChains,
+  carKind,
+  carWays,
+  FLOWS,
+  laneFlow,
+  laneMarks,
+} from '../../src/world/cars.ts';
 import { type AirfieldHeader, fillPlaces, readAirfield } from '../../src/world/airfields.ts';
 import { plantTrees, readTrees } from '../../src/world/trees.ts';
 import { readLand, readSea } from '../../src/world/land.ts';
@@ -320,6 +328,18 @@ describe('cars', () => {
     expect(west.along.at(-1)).toBeCloseTo(Math.hypot(470, 20), 2);
   });
 
+  it('come in the right mix for each place', () => {
+    const names = Object.keys(CAR_KINDS);
+    const seen = (where: 'town' | 'freeway' | 'parked') =>
+      new Set(Array.from({ length: 2000 }, (_, k) => names[carKind(k / 2000, where)]));
+    expect(seen('town').has('semi')).toBe(false);
+    expect(seen('freeway').has('semi')).toBe(true);
+    expect(seen('parked').has('bus')).toBe(false);
+    expect(seen('town').size).toBe(names.length - 1);
+    // Rounding at the upper end must not lead out of the list.
+    expect(names[carKind(1, 'freeway')]).toBeDefined();
+  });
+
   it('leave a way just when they enter the next one', () => {
     const flow = FLOWS[0]!;
     const [a, b, c] = [0.13, 0.71, 0.42];
@@ -333,6 +353,58 @@ describe('cars', () => {
     expect(Math.min(next.first, next.gap - next.first)).toBeLessThan(0.02);
     expect(Math.abs(first.gap - flow.gap)).toBeLessThan(flow.gap * 0.1);
     expect(laneFlow(flow, 8, a, b, 0)).toBeNull();
+  });
+
+  it('stay the same car from one piece of road to the next', () => {
+    for (const kind of [0, 4]) {
+      // Three pieces of one road through two squares. The points of the middle one run the other way
+      // where traffic goes in both directions; on freeways they always follow it.
+      const middle = kind ? [970, 430, 700, 420] : [700, 420, 970, 430];
+      const pieces = [
+        carWays(road([100, 400, 700, 420]), 970, 5230, 12660, 1),
+        carWays(road(middle), 970, 5230, 12660, 1),
+        carWays(road([0, 430, 520, 470]), 970, 5231, 12660, 1),
+      ];
+      const flow = FLOWS[kind]!;
+      const chains = new CarChains();
+      for (const p of pieces) p.kind[0] = kind;
+      for (const k of [0, 2, 1]) chains.add(pieces[k]!);
+      const long = pieces.map((p) => p.along.at(-1)!);
+      /** Cars of a piece by their number: way from its start in the direction of travel. */
+      const cars = (k: number, back: boolean, time: number) => {
+        const [s, e] = laneMarks(pieces[k]!, 0, back);
+        const { chain, shift } = chains.link(pieces[k]!, 0, back);
+        const f = laneFlow(flow, long[k]!, s, e, time)!;
+        const out = new Map<number, number>();
+        for (let j = 0, x = f.first; x < long[k]!; j++, x += f.gap)
+          out.set(f.passed - j - shift, x);
+        return { chain, out };
+      };
+      for (const [from, to, a, b] of [
+        [0, 1, false, !!kind],
+        [1, 2, !!kind, false],
+        ...(kind
+          ? [
+              [2, 1, true, false],
+              [1, 0, false, true],
+            ]
+          : []),
+      ] as [number, number, boolean, boolean][]) {
+        let passed = 0;
+        for (let t = 1000; t < 1040; t += 0.1) {
+          const [x, y] = [cars(from, a, t), cars(to, b, t + 0.1)];
+          expect(x.chain).toBe(y.chain);
+          // A car right before the end is right behind the start a moment later.
+          for (const [id, at] of x.out) {
+            if (at < long[from]! - 1) continue;
+            expect(y.out.get(id)).toBeLessThan(5);
+            passed++;
+          }
+        }
+        expect(passed).toBeGreaterThan(2);
+      }
+      for (const p of pieces) chains.remove(p);
+    }
   });
 });
 
@@ -369,9 +441,24 @@ describe('ships', () => {
     }
   });
 
+  it('turn around slowly and never jump to another heading', () => {
+    const ship = movers(index)[0]!;
+    const heading = (t: number) => {
+      const { place, ahead } = ship.at(t);
+      return Math.atan2((ahead.lon - place.lon) * Math.cos(place.lat), ahead.lat - place.lat);
+    };
+    // Off to the north, and back to the south after the turn at the far end.
+    expect(Math.cos(heading(5))).toBeCloseTo(1, 3);
+    expect(Math.cos(heading(2 * trip - 95))).toBeCloseTo(-1, 3);
+    for (let t = 0; t < 2.2 * trip; t++) {
+      // The bend of this short way is a right angle; the ship takes it in several seconds.
+      expect(Math.cos(heading(t + 1) - heading(t))).toBeGreaterThan(0.95);
+    }
+  });
+
   it('lie still at anchor and sail around in circles', () => {
     const all = movers(index);
-    expect(all.map((m) => m.kind)).toEqual(['ferry', 'ferry', 'cargo', 'sailing']);
+    expect(all.map((m) => m.kind)).toEqual(['ferry', 'ferry', 'tanker', 'sailing']);
     expect(all[2]!.at(0).place).toEqual(all[2]!.at(1000).place);
     for (const t of [0, 100, 777]) {
       const [lat, lon] = deg(all[3]!.at(t).place);

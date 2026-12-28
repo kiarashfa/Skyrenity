@@ -2,26 +2,54 @@ import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
 
 /**
- * Kinds of cars: half length, half width, height of the body and of the roof, m; then where the cabin
- * begins and ends below and above, as shares of the half length.
+ * How much of the sun a block hides from a place; `soft` is the way through its edge, m, at which it hides
+ * all. All in the axes of the vehicle. Places inside of the block count as free.
  */
-export const CARS = [
-  { size: [2.35, 0.92, 0.92, 1.45], cabin: [-0.66, 0.34, -0.42, 0.08] },
-  { size: [2.45, 0.98, 1.05, 1.75], cabin: [-0.97, 0.36, -0.88, 0.12] },
-  { size: [2.85, 1.0, 1.08, 1.82], cabin: [-0.12, 0.46, -0.06, 0.22] },
-  { size: [2.75, 1.02, 1.05, 2.2], cabin: [-0.98, 0.78, -0.96, 0.52] },
-  { size: [4.4, 1.22, 1.35, 3.3], cabin: [-0.99, 0.5, -0.99, 0.5] },
-  { size: [6.0, 1.28, 1.2, 3.1], cabin: [-0.995, 0.985, -0.99, 0.96] },
-  { size: [8.8, 1.28, 1.5, 4.0], cabin: [-0.998, 0.66, -0.998, 0.66] },
-] as const;
+export const GLSL_BLOCKS = /* glsl */ `
+float blockShade(vec3 p, vec3 sun, vec3 low, vec3 high, float soft) {
+  vec3 turn = 1.0 / (sun + vec3(equal(sun, vec3(0.0))) * 1e-5);
+  vec3 a = (low - p) * turn;
+  vec3 b = (high - p) * turn;
+  vec3 near = min(a, b);
+  vec3 far = max(a, b);
+  float into = max(near.x, max(near.y, near.z));
+  float out_ = min(far.x, min(far.y, far.z));
+  return into > 0.0 ? smoothstep(0.0, soft, out_ - into) : 0.0;
+}
+`;
 
-const list = (f: (c: (typeof CARS)[number]) => readonly number[]) =>
-  CARS.map(
-    (c) =>
-      `vec4(${f(c)
-        .map((v) => v.toFixed(3))
-        .join(', ')})`,
-  ).join(', ');
+/** Number of kinds of cars, and which of them is the taxi and the first that is no private car. */
+const KINDS = 13;
+const TAXI = 8;
+const VAN = 9;
+const BUS = 11;
+
+/** Sizes of all kinds: half length, half width, height of the body and of the roof; and the cabin. */
+const GLSL_SIZES = /* glsl */ `
+uniform vec4 uSize[${KINDS}];
+/** Where the cabin begins and ends below and above, as shares of the half length. */
+uniform vec4 uCabin[${KINDS}];
+`;
+
+/** Most cars are white, black, gray or silver; vans are nearly all white. */
+const GLSL_PAINT = /* glsl */ `
+vec3 carPaint(float v, int kind) {
+  if (kind == ${TAXI}) return vec3(0.64, 0.30, 0.02);
+  if (kind == ${VAN} && v < 0.7) return vec3(0.62);
+  if (v < 0.24) return vec3(0.64, 0.64, 0.63);
+  if (v < 0.43) return vec3(0.016, 0.017, 0.019);
+  if (v < 0.60) return vec3(0.10, 0.105, 0.112);
+  if (v < 0.74) return vec3(0.35, 0.36, 0.375);
+  if (v < 0.80) return vec3(0.022, 0.065, 0.23);
+  if (v < 0.84) return vec3(0.055, 0.17, 0.30);
+  if (v < 0.905) return vec3(0.33, 0.016, 0.018);
+  if (v < 0.935) return vec3(0.30, 0.26, 0.19);
+  if (v < 0.955) return vec3(0.018, 0.055, 0.036);
+  if (v < 0.97) return vec3(0.12, 0.15, 0.10);
+  if (v < 0.985) return vec3(0.48, 0.15, 0.02);
+  return vec3(0.10, 0.012, 0.018);
+}
+`;
 
 export const CAR_VERTEX = /* glsl */ `
 /** Place in the local frame, heading as angle. */
@@ -32,6 +60,7 @@ in vec4 aMove;
 in vec2 aLook;
 uniform vec3 uEye;
 uniform float uNow;
+uniform float uNear;
 uniform float uFar;
 uniform vec2 uLandEye;
 uniform vec2 uLandMeter;
@@ -41,30 +70,16 @@ flat out vec3 vLit;
 flat out float vPart;
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LAND}
-const vec4 SIZE[${CARS.length}] = vec4[${CARS.length}](${list((c) => c.size)});
-const vec4 CABIN[${CARS.length}] = vec4[${CARS.length}](${list((c) => c.cabin)});
-/** Most cars are white, black, gray or silver. */
-vec3 paint(float v) {
-  if (v < 0.27) return vec3(0.62, 0.62, 0.61);
-  if (v < 0.45) return vec3(0.022, 0.023, 0.026);
-  if (v < 0.62) return vec3(0.13, 0.135, 0.14);
-  if (v < 0.76) return vec3(0.36, 0.37, 0.38);
-  if (v < 0.84) return vec3(0.03, 0.08, 0.24);
-  if (v < 0.91) return vec3(0.34, 0.02, 0.02);
-  if (v < 0.94) return vec3(0.28, 0.24, 0.17);
-  if (v < 0.97) return vec3(0.03, 0.10, 0.07);
-  return vec3(0.48, 0.24, 0.03);
-}
+${GLSL_SIZES}${GLSL_PAINT}
 void main() {
-  // position: which corner along (1 body, 2 cabin below, 3 cabin above, 4 shadow), height step, side.
+  // position: which corner along (1 body, 2 cabin below, 3 cabin above), height step, side.
   int kind = int(aLook.x + 0.5);
-  vec4 size = SIZE[kind];
-  vec4 cabin = CABIN[kind];
+  vec4 size = uSize[kind];
+  vec4 cabin = uCabin[kind];
   float part = abs(position.x);
   float s = sign(position.x);
   vec3 p = vec3(s * size.x, position.y < 0.5 ? 0.28 : size.z, position.z * size.y);
-  if (part > 3.5) p = vec3(s * size.x * 1.04, 0.05, position.z * size.y * 1.12);
-  else if (part > 2.5) p = vec3((s > 0.0 ? cabin.w : cabin.z) * size.x, size.w, position.z * size.y * (kind < 4 ? 0.80 : 1.0));
+  if (part > 2.5) p = vec3((s > 0.0 ? cabin.w : cabin.z) * size.x, size.w, position.z * size.y * (kind < ${VAN} ? 0.80 : 1.0));
   else if (part > 1.5) p = vec3((s > 0.0 ? cabin.y : cabin.x) * size.x, size.z, position.z * size.y * 0.985);
   vec3 at = aCar.xyz - uEye + aMove.xyz * (uNow - aMove.w);
   float way = length(at);
@@ -74,11 +89,14 @@ void main() {
   p.y += p.x * steep;
   vPos = at + vec3(c * p.x - n * p.z, p.y, n * p.x + c * p.z);
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
-  if (way > uFar) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
-  bool work = kind > 3;
-  vPaint = work ? (kind == 5 ? vec3(0.42, 0.30, 0.08) : vec3(0.56)) * (0.7 + 0.5 * fract(aLook.y * 7.0)) : paint(aLook.y);
-  // 0 paint, 1 glass, 2 tires and floor, 3 its shadow.
-  vPart = part > 3.5 ? 3.0 : position.y > 1.5 && position.y < 2.5 ? (kind == 4 || kind == 6 ? 0.0 : 1.0) : position.y > 4.5 ? 2.0 : 0.0;
+  // From close by the real shape stands here.
+  if (way > uFar || way < uNear) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+  vPaint = kind > ${VAN} && kind < 12 ? vec3(0.58) : carPaint(aLook.y, kind);
+  // The upper part of vans and trucks is no glass, and the trailer is white.
+  bool solid = kind >= ${VAN} && kind != ${BUS};
+  if (kind == 12 && position.y > 1.5 && part > 1.5) vPaint = vec3(0.58);
+  // 0 paint, 1 glass, 2 tires and floor.
+  vPart = position.y > 1.5 && position.y < 2.5 ? (solid ? 0.0 : 1.0) : position.y > 4.5 ? 2.0 : 0.0;
   vec2 land = landLight(uLandEye + at.xz * uLandMeter);
   vLit = vec3(land.x * cloudShadow(at) * sceneShadow(at + vec3(0.0, 1.6, 0.0), vec3(0.0)), land.y, way);
 }`;
@@ -93,11 +111,6 @@ ${GLSL_SKY}
 uniform vec3 uSunDir;
 ${GLSL_LIGHT}
 void main() {
-  if (vPart > 2.5) {
-    // Darkness below the car; asphalt without the sun.
-    color = vec4(vec3(0.05) * uAmbientUp * vLit.y * 0.6, 1.0);
-    return;
-  }
   vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
   if (dot(n, vPos) > 0.0) n = -n;
   vec3 base = vPart > 1.5 ? vec3(0.02) : vPart > 0.5 ? vec3(0.018, 0.021, 0.024) : vPaint;
@@ -110,135 +123,188 @@ void main() {
   color = vec4(c, 1.0);
 }`;
 
-export const BOAT_VERTEX = /* glsl */ `
+/** The modeled cars, see scripts/pipeline/cars.py. */
+export const CAR_BODY_VERTEX = /* glsl */ `
+/** Color or measures; the last number is the kind of surface. */
 in vec4 aColor;
-/** Place, and heading in radians. */
-in vec4 aSpot;
-/** Size against the model, a number by chance, how far it leans over, speed (m/s). */
-in vec4 aBoat;
-uniform vec3 uOrigin;
-uniform float uTime;
-uniform float uFar;
+/** Direction of the surface, and how open the sky is above it; 127 is one. */
+in vec4 aShape;
+in vec4 aCar;
+in vec4 aMove;
+in vec2 aLook;
+uniform vec3 uEye;
+uniform float uNow;
 uniform vec2 uLandEye;
 uniform vec2 uLandMeter;
 out vec3 vPos;
-out vec3 vColor;
-flat out vec3 vLit;
+out vec4 vTurned;
+out vec3 vRaw;
+out vec3 vModel;
+flat out vec3 vPaint;
+flat out int vPart;
+flat out vec4 vLit;
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LAND}
-const vec3 PAINT[8] = vec3[8](vec3(0.62), vec3(0.62), vec3(0.58, 0.56, 0.50), vec3(0.62), vec3(0.02, 0.04, 0.13), vec3(0.30, 0.02, 0.02),
-  vec3(0.02, 0.10, 0.09), vec3(0.05, 0.055, 0.06));
-const vec3 CLOTH[4] = vec3[4](vec3(0.02, 0.05, 0.17), vec3(0.02, 0.05, 0.17), vec3(0.03, 0.12, 0.08), vec3(0.28, 0.25, 0.20));
+${GLSL_PAINT}
 void main() {
-  float size = aBoat.x;
-  // Small boats dance on the waves, ships hardly move.
-  float light = 1.0 / (1.0 + size * size * 0.04);
-  float t = uTime * (0.9 + 0.4 * fract(aBoat.y * 7.0)) + aBoat.y * 60.0;
-  float roll = aBoat.z + sin(t * 1.3) * 0.035 * light;
-  float pitch = sin(t) * 0.018 * light;
-  vec3 p = position * size;
-  p = vec3(p.x, p.y + p.x * pitch, p.z);
-  p = vec3(p.x, p.y * cos(roll) - p.z * sin(roll), p.y * sin(roll) + p.z * cos(roll));
-  p.y += sin(t * 0.8 + 1.0) * 0.07 * light;
-  float s = sin(aSpot.w);
-  float c = cos(aSpot.w);
-  vec3 at = aSpot.xyz + uOrigin;
-  vPos = at + vec3(s * p.x + c * p.z, p.y, -c * p.x + s * p.z);
-  int part = int(aColor.a + 0.5);
-  vColor = part == 1 ? PAINT[int(aBoat.y * 7.99)] : part == 2 ? CLOTH[int(fract(aBoat.y * 5.0) * 3.99)] : pow(aColor.rgb / 255.0, vec3(2.2)) * 0.85;
-#ifndef CAST
-  // The map of shadows cannot be asked while it is being drawn.
+  vec3 at = aCar.xyz - uEye + aMove.xyz * (uNow - aMove.w);
+  float c = cos(aCar.w);
+  float n = sin(aCar.w);
+  float steep = aMove.y / max(length(aMove.xz), 1.0);
+  vec3 p = position;
+  p.y += p.x * steep;
+  vPos = at + vec3(c * p.x - n * p.z, p.y, n * p.x + c * p.z);
+  vec3 o = aShape.xyz / 127.0;
+  vTurned = vec4(c * o.x - n * o.z, o.y, n * o.x + c * o.z, aShape.w / 127.0);
+  vRaw = aColor.rgb;
+  vModel = position;
+  vPart = int(aColor.a + 0.5);
+  vPaint = carPaint(aLook.y, int(aLook.x + 0.5));
   vec2 land = landLight(uLandEye + at.xz * uLandMeter);
-  vLit = vec3(land.x * cloudShadow(at) * sceneShadow(at + vec3(0.0, 2.0, 0.0), vec3(0.0)), land.y, 0.0);
-#endif
+  // The last one: how far its wheels have turned, and whether too fast to see the spokes.
+  float speed = length(aMove.xz);
+  vLit = vec4(land.x * cloudShadow(at) * sceneShadow(at + vec3(0.0, 1.6, 0.0), vec3(0.0)), land.y,
+    mod(speed * uNow / 0.34, 6.2831853), smoothstep(4.0, 11.0, speed));
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
-  if (length(at) > uFar) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
 }`;
 
-export const BOAT_FRAGMENT = /* glsl */ `
+export const CAR_BODY_FRAGMENT = /* glsl */ `
 in vec3 vPos;
-in vec3 vColor;
-flat in vec3 vLit;
+in vec4 vTurned;
+in vec3 vRaw;
+in vec3 vModel;
+flat in vec3 vPaint;
+flat in int vPart;
+flat in vec4 vLit;
 out vec4 color;
 ${GLSL_SKY}
 uniform vec3 uSunDir;
 ${GLSL_LIGHT}
 void main() {
-  vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
-  if (dot(n, vPos) > 0.0) n = -n;
-  float sun = dot(n, uSunDir);
-  vec3 c = vColor * (uSunColor * max(sun, 0.0) * vLit.x + ambient(n) * vLit.y);
-  // Light comes back from the water, and through white sails.
-  c += vColor * uSunColor * vLit.x * max(uSunDir.y, 0.0) * 0.07 * (1.0 - n.y);
-  vec3 ray = reflect(normalize(vPos), n);
-  c += skyColor(normalize(vec3(ray.x, abs(ray.y) + 0.03, ray.z))) * 0.035 * vLit.y;
+  vec3 face = normalize(cross(dFdx(vPos), dFdy(vPos)));
+  if (dot(face, vPos) > 0.0) face = -face;
+  vec3 n = normalize(vTurned.xyz);
+  if (dot(n, face) < 0.0) n = -n;
+  vec3 dir = normalize(vPos);
+  float open = vTurned.w;
+  float facing = max(dot(-dir, n), 0.0);
+  float glance = pow(1.0 - facing, 5.0);
+  vec3 base = pow(vRaw / 255.0, vec3(2.2)) * 0.85;
+  // How much is mirrored from the front, how sharp the sun is in it, and how bright.
+  float mirror = 0.0;
+  float sharp = 60.0;
+  float shine = 0.0;
+  if (vPart == 1 || vPart == 6) {
+    // Paint below clear lacquer; metal flakes brighten what faces the eye.
+    if (vPart == 1) base = vPaint;
+    base *= 0.86 + 0.24 * facing;
+    mirror = 0.045;
+    sharp = 420.0;
+    shine = 5.0;
+  } else if (vPart == 2) {
+    base = vec3(0.010, 0.012, 0.014);
+    mirror = 0.075;
+    sharp = 700.0;
+    shine = 9.0;
+  } else if (vPart == 3) {
+    // Clear lens over a bright reflector with a dark rim.
+    base = mix(vec3(0.16), vec3(0.62), step(0.35, fract(vModel.z * 5.5 + 0.2)));
+    mirror = 0.10;
+    sharp = 300.0;
+    shine = 6.0;
+  } else if (vPart == 4) {
+    base = vec3(0.30, 0.008, 0.008) * (0.8 + 0.4 * step(0.5, fract(vModel.y * 14.0)));
+    mirror = 0.06;
+    sharp = 300.0;
+    shine = 4.0;
+  } else if (vPart == 5) {
+    vec2 q = (vRaw.rg / 127.5 - 1.0) * 0.6;
+    float r = length(q);
+    float rim = vRaw.b / 255.0;
+    float px = fwidth(r);
+    float turn = atan(q.y, q.x) + vLit.z;
+    float spoke = smoothstep(0.30, 0.42, abs(fract(turn * 5.0 / 6.2831853) - 0.5) + 0.10 * r / rim);
+    spoke = mix(spoke, 0.45, vLit.w);
+    float metal = max(spoke, max(smoothstep(rim * 0.86 - px, rim * 0.86 + px, r), 1.0 - smoothstep(rim * 0.24 - px, rim * 0.24 + px, r)));
+    metal *= 1.0 - smoothstep(rim - px, rim + px, r);
+    base = mix(vec3(0.012), vec3(0.36, 0.365, 0.375), metal);
+    mirror = 0.10 * metal;
+    shine = metal;
+  } else if (vPart == 7) {
+    float px = fwidth(vModel.y);
+    float bars = smoothstep(0.25, 0.45, abs(fract(vModel.y * 19.0) - 0.5)) * (1.0 - smoothstep(0.015, 0.05, px));
+    base = mix(vec3(0.010), vec3(0.055), bars);
+    mirror = 0.02;
+  }
+  float sun = max(dot(n, uSunDir), 0.0);
+  float lit = vLit.x * smoothstep(0.0, 0.35, open);
+  vec3 c = base * (uSunColor * sun * lit + ambient(n) * vLit.y * mix(0.08, 1.0, open));
+  vec3 ray = reflect(dir, n);
+  // Above the horizon the sky is mirrored, below it the road.
+  vec3 sky = skyColor(normalize(vec3(ray.x, abs(ray.y) + 0.03, ray.z)));
+  vec3 road = 0.11 * (uSunColor * max(uSunDir.y, 0.0) * vLit.x + uAmbientUp);
+  float coat = mirror > 0.0 ? mirror + 0.62 * glance : 0.03 * glance;
+  c += mix(road, sky, smoothstep(-0.10, 0.10, ray.y)) * coat * vLit.y * mix(0.25, 1.0, open);
+  c += uSunColor * lit * shine * pow(max(dot(ray, uSunDir), 0.0), sharp);
   color = vec4(c, 1.0);
 }`;
 
-/** Foam behind a ship, flat on the water. */
-export const WAKE_VERTEX = /* glsl */ `
-in vec4 aSpot;
-/** Half length and half width of the hull, m; speed, m/s; a number by chance. */
-in vec4 aWake;
-uniform vec3 uOrigin;
-uniform vec2 uNoiseOrigin;
+/** Shadow of a car on the road: a flat piece that covers it, on which the fragment looks for the sun. */
+export const CAR_SHADE_VERTEX = /* glsl */ `
+in vec4 aCar;
+in vec4 aMove;
+in vec2 aLook;
+uniform vec3 uEye;
+uniform float uNow;
+uniform float uFar;
 uniform vec2 uLandEye;
 uniform vec2 uLandMeter;
-out vec2 vAt;
-out vec2 vGround;
-flat out vec4 vWake;
+out vec3 vAt;
+flat out vec3 vSun;
+flat out vec4 vSize;
+flat out vec2 vCabin;
 flat out float vLight;
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_LAND}
-void main() {
-  // position: 0 at the bow to 1 at the far end, side.
-  float reach = aWake.x * 2.0 + aWake.z * 26.0;
-  float back = position.x * reach;
-  float wide = aWake.y * 1.6 + back * 0.27 + 1.5;
-  float s = sin(aSpot.w);
-  float c = cos(aSpot.w);
-  vec2 p = vec2(aWake.x - back, position.y * wide);
-  vec3 at = aSpot.xyz + uOrigin;
-  vec3 q = at + vec3(s * p.x + c * p.y, 0.12, -c * p.x + s * p.y);
-  vAt = vec2(back, p.y);
-  vGround = q.xz + uNoiseOrigin;
-  vWake = vec4(aWake.xyz, reach);
-  vLight = landLight(uLandEye + at.xz * uLandMeter).x * cloudShadow(at);
-  gl_Position = projectionMatrix * viewMatrix * vec4(q, 1.0);
-  if (aWake.z < 0.5) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+${GLSL_SIZES}void main() {
+  int kind = int(aLook.x + 0.5);
+  vec4 size = uSize[kind];
+  vec4 cabin = uCabin[kind];
+  vec3 at = aCar.xyz - uEye + aMove.xyz * (uNow - aMove.w);
+  float c = cos(aCar.w);
+  float n = sin(aCar.w);
+  vec3 sun = vec3(c * uSunDir.x + n * uSunDir.z, uSunDir.y, -n * uSunDir.x + c * uSunDir.z);
+  vec2 far = -sun.xz / max(sun.y, 0.12) * size.w;
+  vec2 q = mix(-size.xy * 1.15 + min(far, 0.0), size.xy * 1.15 + max(far, 0.0), position.xy);
+  float steep = aMove.y / max(length(aMove.xz), 1.0);
+  vAt = vec3(q.x, 0.0, q.y);
+  vSun = sun;
+  vSize = size;
+  vCabin = vec2(cabin.x + cabin.z, cabin.y + cabin.w) * 0.5 * size.x;
+  vec2 land = landLight(uLandEye + at.xz * uLandMeter);
+  vLight = land.x * cloudShadow(at) * sceneShadow(at + vec3(0.0, 1.6, 0.0), vec3(0.0)) * smoothstep(0.02, 0.1, sun.y);
+  gl_Position = projectionMatrix * viewMatrix * vec4(at + vec3(c * q.x - n * q.y, 0.05 + q.x * steep, n * q.x + c * q.y), 1.0);
+  if (length(at) > uFar) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
 }`;
 
-export const WAKE_FRAGMENT = /* glsl */ `
-in vec2 vAt;
-in vec2 vGround;
-flat in vec4 vWake;
+export const CAR_SHADE_FRAGMENT = /* glsl */ `
+in vec3 vAt;
+flat in vec3 vSun;
+flat in vec4 vSize;
+flat in vec2 vCabin;
 flat in float vLight;
 out vec4 color;
-uniform sampler2D uNoise;
 uniform vec3 uSunDir;
-uniform float uTime;
 ${GLSL_LIGHT}
+${GLSL_BLOCKS}
 void main() {
-  float hull = vWake.x * 2.0;
-  float beam = vWake.y;
-  float side = abs(vAt.y);
-  float back = vAt.x;
-  float froth = texture(uNoise, vGround * 0.19 + uTime * 0.004).x * 0.5 + texture(uNoise, vGround * 0.057).y * 0.3 + texture(uNoise, vGround * 0.021).z * 0.2;
-  float gone = 1.0 - back / vWake.w;
-  // Churned water behind the stern.
-  float astern = max(0.0, back - hull);
-  float churn = smoothstep(-2.0, 3.0, back - hull) * smoothstep(beam * 0.95 + astern * 0.012, beam * 0.3, side);
-  churn *= exp(-astern / (vWake.z * 9.0));
-  // Bow waves run off at an angle to both sides.
-  float line = beam * smoothstep(0.0, hull * 0.3, back) + max(0.0, back - hull * 0.12) * 0.235;
-  float thick = 0.25 + beam * 0.07 + back * 0.011;
-  float arm = exp(-pow((side - line) / thick, 2.0)) * exp(-back / (vWake.z * 11.0 + hull * 0.6));
-  float strong = clamp(vWake.z / 9.0, 0.25, 1.0);
-  float fresh = exp(-astern / (vWake.z * 3.0 + 4.0));
-  float foam = churn * mix(0.55, 0.9, fresh) * smoothstep(0.62 - 0.34 * churn * mix(0.55, 1.0, fresh), 0.72, froth);
-  foam += arm * strong * 0.62 * smoothstep(0.60 - 0.2 * arm, 0.72, froth);
-  float a = clamp(foam, 0.0, 0.92) * smoothstep(0.0, 0.25, gone);
-  if (a < 0.01) discard;
-  vec3 c = vec3(0.66, 0.69, 0.70) * (uSunColor * max(uSunDir.y, 0.0) * vLight + uAmbientUp);
-  color = vec4(c, a);
+  vec3 high = vec3(vSize.x, vSize.z, vSize.y);
+  float hidden = blockShade(vAt, vSun, vec3(-high.x, 0.2, -high.z), high, 0.35);
+  hidden = max(hidden, blockShade(vAt, vSun, vec3(vCabin.x, vSize.z, -high.z * 0.9), vec3(vCabin.y, vSize.w, high.z * 0.9), 0.35));
+  vec3 sun = uSunColor * max(uSunDir.y, 0.0) * vLight;
+  vec3 left = (uAmbientUp + sun * (1.0 - hidden)) / (uAmbientUp + sun);
+  // Below the car hardly any sky is seen either.
+  vec2 in_ = smoothstep(vec2(1.14), vec2(0.8), abs(vAt.xz) / vSize.xy);
+  left *= 1.0 - 0.72 * in_.x * in_.y;
+  color = vec4(left, 1.0);
 }`;

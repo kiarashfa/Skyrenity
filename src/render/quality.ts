@@ -95,6 +95,15 @@ export type Mode = 'smooth' | 'rich';
 export const START_LEVEL: Record<Mode, number> = { smooth: 3, rich: 1 };
 
 /**
+ * Milliseconds of the graphics chip per frame: above `down` the picture gets leaner, below `up` for
+ * a while it gets richer. The gap keeps a level from swinging back and forth.
+ */
+const LIMITS: Record<Mode, { down: number; up: number }> = {
+  smooth: { down: 14.8, up: 12.7 },
+  rich: { down: 28, up: 22.4 },
+};
+
+/**
  * Whole parts of the screen's refresh rate give an even picture. Smooth takes the fastest one that
  * can be held, never below 55; rich the one closest to 30.
  */
@@ -123,7 +132,7 @@ export class Governor {
   }
 
   get budgetMs(): number {
-    return this.mode === 'smooth' ? 14 : 28;
+    return LIMITS[this.mode].down;
   }
 
   /** Feeds one measured frame. Returns true when the level changed. */
@@ -147,7 +156,7 @@ export class Governor {
       return true;
     }
     this.slow = 0;
-    this.calm = typical < this.budgetMs * 0.8 ? this.calm + 1 : 0;
+    this.calm = typical < LIMITS[this.mode].up ? this.calm + 1 : 0;
     if (this.calm >= this.wait && this.level > this.richest) {
       this.calm = 0;
       this.level--;

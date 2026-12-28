@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { frameDivider, Governor, LEVELS } from '../../src/render/quality.ts';
+import { frameDivider, Governor, LEVELS, START_LEVEL } from '../../src/render/quality.ts';
 import { DEG, geoDeg, LocalFrame } from '../../src/sim/math/geo.ts';
 import { latToV, tileSpan, tileU, tileV, vToLat } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
@@ -914,6 +914,18 @@ describe('quality control', () => {
     expect(g.level).toBe(low);
     feed(g, 5, now, 11);
     expect(g.level).toBe(low);
+  });
+
+  it('keeps its level while a frame stays between the limits', () => {
+    const settled = (ms: number) => {
+      const g = new Governor('smooth');
+      feed(g, ms, 0, 40);
+      return g.level - START_LEVEL.smooth;
+    };
+    expect(settled(14.6)).toBe(0);
+    expect(settled(12.9)).toBe(0);
+    expect(settled(15)).toBeGreaterThan(0);
+    expect(settled(12.5)).toBeLessThan(0);
   });
 
   it('stays inside the table and lowers pixels last', () => {

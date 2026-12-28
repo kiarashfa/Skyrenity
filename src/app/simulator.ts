@@ -338,7 +338,7 @@ export class Simulator {
         steps: s.steps,
         pixels: s.pixels,
         wide: s.color === 'wide',
-        sky: s.sky,
+        sky: s.sky ?? this.bench?.scene.sky ?? null,
       },
     );
     this.view.terrain.onTile = (t) => this.on.tile(tileU(t.z, t.x), tileV(t.z, t.y), tileSpan(t.z));

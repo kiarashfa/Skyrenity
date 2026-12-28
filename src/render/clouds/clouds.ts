@@ -14,6 +14,9 @@ uniform highp sampler3D uCloudA;
 uniform highp sampler3D uCloudB;
 uniform float uCloudMix;
 uniform float uCloudWear;
+uniform highp sampler3D uCloudFine;
+uniform vec4 uCloudSheets;
+uniform vec3 uSunHigh;
 uniform vec4 uCloudBox;
 uniform vec3 uCloudShift;
 uniform vec3 uSunDir;
@@ -37,61 +40,72 @@ vec4 cloud(vec3 uvw) {
 float phase(float mu, float g) {
   return 0.0795775 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5);
 }
-void main() {
-  color = vec4(0.0, 0.0, 0.0, 1.0);
-  extra = vec4(1.0, 0.0, 0.0, 0.0);
-  float d = textureLod(uDepth, vUv, 0.0).r;
-  // Nothing is drawn behind the cabin; the mark lets the next pass fill the rim from outside.
-  if (isCockpit(d)) { color.a = -1.0; return; }
-  vec3 view = vec3((vUv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
-  float stretch = length(view);
-  vec3 dir = uToWorld * (view / stretch);
-  float limit = isSky(d) ? 90000.0 : min(worldDepth(d) * stretch, 90000.0);
-  // The layer bends down with the earth: a shift of the height is close enough at these ranges.
+const float BEND = 1.0 / 12742000.0;
+/** Way to a height above the eye along a ray; the earth bends away below it. */
+float wayUp(float gap, float up) { return (sqrt(up * up + 4.0 * gap * BEND) - up) / (2.0 * BEND); }
+float forward(float mu) { return mix(phase(mu, 0.72), phase(mu, -0.18), 0.45) * 12.566 * 0.42 + 0.35; }
+
+/** Density at a place. The fine structure bites into the soft rim of the block, and fades out far away. */
+float carved(vec3 p, float h, float soft, float near) {
+  if (soft <= 0.0) return 0.0;
+  // Nothing can bite through the core.
+  if (soft > 0.97) return 1.0;
+  float worn = 0.42;
+  if (near > 0.0) {
+    vec3 f = textureLod(uCloudFine, p * (1.0 / 980.0), 0.0).rgb;
+    float close = smoothstep(0.35, 1.0, near);
+    vec3 g = close > 0.0 ? textureLod(uCloudFine, p.zxy * (1.0 / 171.0) + 0.37, 0.0).rgb : f;
+    // Round heads above, threads at the foot.
+    float heads = mix(f.r, f.r * 0.74 + g.g * 0.26, close);
+    float threads = mix(f.b, f.b * 0.68 + g.b * 0.32, close);
+    worn = mix(worn, 1.0 - mix(threads, heads, smoothstep(0.02, 0.16, h)), min(1.0, near * 3.0));
+  }
+  worn *= uCloudWear;
+  return clamp((soft - worn) / max(1.0 - worn, 0.15) * mix(1.5, 3.2, near), 0.0, 1.0);
+}
+
+/** Light and leftover of the low clouds between the eye and a limit; the mean way goes to far. */
+vec4 block(vec3 dir, float limit, float dither, out float far) {
+  far = 90000.0;
   float eye = uCloudShift.y;
   float bottom = uCloudBox.y;
   float top = uCloudBox.z;
   float t0 = 0.0;
-  float t1 = limit;
-  float bend = 1.0 / 12742000.0;
+  float t1 = min(limit, 90000.0);
+  const vec4 NOTHING = vec4(0.0, 0.0, 0.0, 1.0);
   if (eye < bottom) {
-    if (dir.y <= -0.02) return;
-    float gap = bottom - eye;
+    if (dir.y <= -0.02) return NOTHING;
     float b = max(dir.y, 0.0);
-    t0 = (sqrt(b * b + 4.0 * gap * bend) - b) / (2.0 * bend);
-    float gap2 = top - eye;
-    t1 = min(t1, (sqrt(b * b + 4.0 * gap2 * bend) - b) / (2.0 * bend));
+    t0 = wayUp(bottom - eye, b);
+    t1 = min(t1, wayUp(top - eye, b));
   } else if (eye > top) {
-    if (dir.y >= 0.0) return;
+    if (dir.y >= 0.0) return NOTHING;
     t0 = (eye - top) / -dir.y;
     t1 = min(t1, (eye - bottom) / -dir.y);
   } else {
     float edge = dir.y > 0.0 ? (top - eye) : (eye - bottom);
     t1 = min(t1, edge / max(abs(dir.y), 0.004));
   }
-  if (t0 >= t1) return;
-  float mu = dot(dir, uSunDir);
-  float forward = mix(phase(mu, 0.72), phase(mu, -0.18), 0.45) * 12.566 * 0.42 + 0.35;
-  vec2 cell = floor(gl_FragCoord.xy);
-  float dither = fract(52.9829189 * fract(dot(cell + 5.588238 * mod(uFrame, 32.0), vec2(0.06711056, 0.00583715))));
+  if (t0 >= t1) return NOTHING;
+  float toward = forward(dot(dir, uSunDir));
   float t = t0;
   float through = 1.0;
   vec3 light = vec3(0.0);
   float depthSum = 0.0;
   float weight = 0.0;
   bool inside = false;
-  float detailFar = 14000.0;
   for (int i = 0; i < uSteps; i++) {
     if (t >= t1) break;
     vec3 p = uCloudShift + dir * t;
-    float h = (p.y + t * t * bend - bottom) * uCloudBox.w;
-    vec3 uvw = vec3(p.xz / WIDTH, h);
-    vec4 c = cloud(uvw);
-    float base = 45.0 + t * 0.011;
+    p.y += t * t * BEND;
+    float h = (p.y - bottom) * uCloudBox.w;
+    vec4 c = cloud(vec3(p.xz / WIDTH, h));
+    // Short steps near the eye, where a wall of cloud would otherwise show them.
+    float base = 17.0 + t * 0.0195;
     if (c.r < 0.02) {
       // Empty air: jump as far as the nearest cloud allows.
       inside = false;
-      t += max(c.a * 16.0 * 400.0 * 0.9, base * 1.3);
+      t += max(c.a * 5760.0, base * 1.4);
       continue;
     }
     if (!inside) {
@@ -100,21 +114,21 @@ void main() {
       t = max(t0, t - base * dither);
       continue;
     }
-    float density = c.r;
-    if (t < detailFar) {
-      float fade = 1.0 - t / detailFar;
-      vec4 n1 = textureLod(uNoise, p.xz * 0.00115 + p.y * 0.00037, 0.0);
-      vec4 n2 = textureLod(uNoise, vec2(p.x + p.z, p.y * 1.7) * 0.0034, 0.0);
-      vec4 n3 = textureLod(uNoise, vec2(p.z - p.x, p.y * 1.4 + p.x) * 0.0097, 0.0);
-      float worn = n1.x * 0.45 + n2.y * 0.35 + n3.z * 0.20;
-      density = clamp((density - worn * uCloudWear * fade * (1.0 - density * 0.6)) * mix(1.0, 2.4, fade), 0.0, 1.0);
-    }
+    float near = 1.0 - smoothstep(3000.0, 17000.0, t);
+    float density = carved(p, h, c.r, near);
     if (density > 0.0) {
-      float ext = density * 0.028;
-      float keep = exp(-ext * base);
+      float keep = exp(-density * 0.034 * base);
+      float sun = c.g;
+      if (near > 0.3 && through > 0.2) {
+        // Small heads shade each other: the same look a short way toward the light.
+        vec3 q = p + uSunDir * 48.0;
+        float hq = h + uSunDir.y * 48.0 * uCloudBox.w;
+        float before = carved(q, hq, cloud(vec3(q.xz / WIDTH, hq)).r, near * 0.6);
+        sun *= mix(1.0, 0.42 + 0.72 * exp(-before * 2.4), near);
+      }
       // Thin edges scatter light only once and look darker from the lit side.
-      float powder = 1.0 - 0.35 * exp(-density * 5.0);
-      vec3 lit = uSunColor * c.g * forward * powder * 0.80 + mix(uAmbientDown, uAmbientUp, 0.35 + 0.65 * h) * c.b * 0.92;
+      float powder = 1.0 - 0.30 * exp(-density * 5.0);
+      vec3 lit = uSunColor * sun * toward * powder * 0.86 + mix(uAmbientDown, uAmbientUp, 0.40 + 0.60 * h) * c.b;
       float part = through * (1.0 - keep);
       light += lit * part;
       depthSum += t * part;
@@ -124,12 +138,89 @@ void main() {
     }
     t += base;
   }
-  if (weight <= 0.0) return;
-  float mean = depthSum / weight;
-  vec3 clear = hazeThrough(dir, mean);
-  light = light * clear + hazeColor(dir) * (1.0 - clear) * weight;
-  color = vec4(light, through);
-  extra = vec4(min(mean / 90000.0, 1.0), 0.0, 0.0, 0.0);
+  if (weight <= 0.0) return NOTHING;
+  far = depthSum / weight;
+  vec3 clear = hazeThrough(dir, far);
+  return vec4(light * clear + hazeColor(dir) * (1.0 - clear) * weight, through);
+}
+
+/** One of the two higher layers, drawn as a thin sheet: color with its share, and the way to it. */
+vec4 sheet(vec3 dir, float share, float height, bool ice, float limit, out float far) {
+  float gap = height - uCloudShift.y;
+  far = 1e9;
+  if (share < 0.01 || (gap > 0.0 ? dir.y < -0.01 : dir.y > -0.001)) return vec4(0.0);
+  far = gap > 0.0 ? wayUp(gap, max(dir.y, 0.0)) : gap / dir.y;
+  if (far > limit) return vec4(0.0);
+  float slant = max(abs(dir.y), sqrt(2.0 * abs(gap) * BEND) * 1.4);
+  vec2 uv = (uCloudShift.xz + dir.xz * far) / WIDTH;
+  // Whole numbers keep the pattern whole where the block repeats. Blur hides what is smaller than a pixel.
+  float blur = log2(max(1.0, far * 0.0016 / slant * 0.01));
+  float where = textureLod(uNoise, uv.yx + 0.31, blur).a;
+  float a;
+  float relief = 1.0;
+  if (ice) {
+    vec2 bent = uv + (textureLod(uNoise, uv * 2.0, blur + 1.0).rg - 0.5) * 0.05;
+    vec2 along = vec2(bent.x + bent.y * 2.0, bent.y * 9.0 - bent.x * 4.0);
+    float hair = textureLod(uNoise, along, blur + 2.0).r * 0.55 + textureLod(uNoise, along * vec2(2.0, 5.0), blur + 3.5).g * 0.45;
+    float level = 1.36 - share * 0.72;
+    a = smoothstep(level, level + 0.5, where * 1.1 + hair * 0.9) * 0.55;
+  } else {
+    float grains = textureLod(uNoise, uv * 9.0, blur + 3.2).r * 0.6 + textureLod(uNoise, uv.yx * 21.0, blur + 4.4).g * 0.4;
+    vec2 aside = uSunDir.xz / max(length(uSunDir.xz), 0.2) * 0.0045;
+    float other = textureLod(uNoise, (uv + aside) * 9.0, blur + 3.2).r * 0.6 + textureLod(uNoise, (uv + aside).yx * 21.0, blur + 4.4).g * 0.4;
+    float level = 1.32 - share * 0.95;
+    // Close to the sheet its small lumps come out.
+    float close = 1.0 - smoothstep(0.0, 1.6, blur);
+    float lumps = close > 0.0 ? textureLod(uNoise, uv * 67.0, blur + 1.0).b * 0.6 + textureLod(uNoise, uv.yx * 173.0, blur + 2.0).a * 0.4 - 0.5 : 0.0;
+    grains += lumps * 0.42 * close;
+    a = smoothstep(level, level + 0.34, where * 0.8 + grains);
+    float solid = smoothstep(0.8, 1.0, share);
+    a = max(a * 0.92, solid * (0.75 + 0.25 * grains));
+    relief = clamp(1.0 + (grains - other) * 2.2, 0.5, 1.3) * (gap > 0.0 ? mix(1.0, 0.5, a) : 1.15);
+  }
+  // From the side one looks through more of it; close to the sheet it dissolves instead of cutting the eye.
+  a = 1.0 - pow(1.0 - min(a, 0.99), 0.6 + 0.4 / max(slant, 0.2));
+  a *= smoothstep(15.0, 220.0, abs(gap));
+  float mu = dot(dir, uSunDir);
+  bool lower = gap > 0.0;
+  float toward = ice ? 0.55 + phase(mu, 0.8) * 1.5 : mix(0.45, 1.0, lower ? 1.0 - a : 1.0) * forward(mu);
+  vec3 sun = uSunHigh;
+  vec3 c = sun * toward * relief * 0.72 + uAmbientUp * (ice ? 0.35 : 0.62);
+  vec3 clear = hazeThrough(dir, far);
+  c = c * clear + hazeColor(dir) * (1.0 - clear);
+  a *= 1.0 - smoothstep(120000.0, 260000.0, far);
+  return vec4(c * a, a);
+}
+
+void main() {
+  color = vec4(0.0, 0.0, 0.0, 1.0);
+  extra = vec4(1.0, 0.0, 0.0, 0.0);
+  float d = textureLod(uDepth, vUv, 0.0).r;
+  // Nothing is drawn behind the cabin; the mark lets the next pass fill the rim from outside.
+  if (isCockpit(d)) { color.a = -1.0; return; }
+  vec3 view = vec3((vUv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0);
+  float stretch = length(view);
+  vec3 dir = uToWorld * (view / stretch);
+  float limit = isSky(d) ? 1.0e8 : worldDepth(d) * stretch;
+  vec2 cell = floor(gl_FragCoord.xy);
+  float dither = fract(52.9829189 * fract(dot(cell + 5.588238 * mod(uFrame, 32.0), vec2(0.06711056, 0.00583715))));
+  float eye = uCloudShift.y;
+  float far;
+  float way;
+  vec4 low = block(dir, limit, dither, far);
+  // Sheets above the eye lie behind the low clouds, those below it before them.
+  bool under = eye > uCloudSheets.y;
+  way = 1e9;
+  vec4 middle = under || low.a > 0.01 ? sheet(dir, uCloudSheets.x, uCloudSheets.y, false, limit, way) : vec4(0.0);
+  if (under) low = vec4(middle.rgb + low.rgb * (1.0 - middle.a), low.a * (1.0 - middle.a));
+  else low = vec4(low.rgb + middle.rgb * low.a, low.a * (1.0 - middle.a));
+  if (middle.a > 0.05) far = min(far, way);
+  if (low.a > 0.01) {
+    vec4 high = sheet(dir, uCloudSheets.z, uCloudSheets.w, true, limit, way);
+    low = vec4(low.rgb + high.rgb * low.a, low.a * (1.0 - high.a));
+  }
+  color = low;
+  extra = vec4(min(far / 90000.0, 1.0), 0.0, 0.0, 0.0);
 }`;
 
 const HISTORY = /* glsl */ `
@@ -212,6 +303,9 @@ export class Clouds {
         shared,
         'uNoise',
         'uCloudWear',
+        'uCloudFine',
+        'uCloudSheets',
+        'uSunHigh',
         ...DEPTH_KEYS,
         ...HAZE_KEYS,
         ...SHADOW_KEYS,

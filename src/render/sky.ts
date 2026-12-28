@@ -28,7 +28,7 @@ const MOON = 2.1e-6;
 /** The sky is never quite black: the air glows a little, and far lamps shine on it. */
 const NIGHT: Rgb = [0.9e-7, 1.15e-7, 1.6e-7];
 /** Light that clouds and bright things around send into the shade, as share of the sunlight. */
-const FILL = 0.075;
+const FILL = 0.1;
 /** Mean brightness of a view over land and sea at noon, as the final picture measures it. */
 const KEY = 0.2;
 /** Below this sine of its height the sun gives no light anywhere we fly, and the moon takes over. */
@@ -216,6 +216,8 @@ export class Sky {
   /** Light of a clear noon on level ground. */
   private noon = 1;
   private share = 0;
+  /** What the clouds do to the light: share of the sky that they shut, and heights of the low ones. */
+  private readonly clouds = { shut: 0, base: 1000, top: 3500, middle: 0, middleM: 4600 };
   private last = { sun: new THREE.Vector3(9, 9, 9), moon: new THREE.Vector3(), h: -1e9 };
 
   constructor(
@@ -289,6 +291,12 @@ export class Sky {
     shared.uSunDir.value.copy(byMoon ? shared.uMoonDir.value : shared.uTrueSun.value);
   }
 
+  setClouds(shut: number, base: number, top: number, middle: number, middleM: number): void {
+    if (Math.abs(shut - this.clouds.shut) > 0.004) this.last.h = -1e9;
+    else shut = this.clouds.shut;
+    Object.assign(this.clouds, { shut, base, top, middle, middleM });
+  }
+
   /** Redraws the table when sun, moon or height changed enough to be seen. */
   update(renderer: THREE.WebGLRenderer, height: number): boolean {
     const { shared, last } = this;
@@ -326,7 +334,12 @@ export class Sky {
     const power = byMoon ? moonPower : SUN;
     const direct = (h: number) => air.sunlight(h, key.y).map((v) => v * power) as Rgb;
     const ground = direct(0);
-    const level = (Y(ground) * Math.max(0, key.y) + Y(sky)) / (this.noon * SUN);
+    const { shut, base, top, middle, middleM } = this.clouds;
+    // The middle layer keeps the sun from everything below it.
+    const veil = 1 - 0.94 * middle ** 1.6;
+    const open = (Y(ground) * Math.max(0, key.y) + Y(sky)) / (this.noon * SUN);
+    // Under a closed sky about a fifth of the light arrives.
+    const level = open * (1 - 0.78 * shut * shut);
 
     // The eye opens in two steps: the light is brought near the usual range before anything is drawn,
     // since the picture holds no very small numbers; the rest follows at the very end.
@@ -341,12 +354,22 @@ export class Sky {
     // Light on a surface, and what a white one sends back: the share of one direction is 1 / pi.
     const out = eye / Math.PI;
     const clouds = direct(CLOUD_HEIGHT);
-    shared.uSunColor.value.fromArray(ground).multiplyScalar(out);
-    shared.uSunHere.value.fromArray(direct(height)).multiplyScalar(out);
-    shared.uSunCloud.value.fromArray(clouds).multiplyScalar(out);
+    shared.uSunHigh.value.fromArray(direct(9000)).multiplyScalar(out);
+    const beside = Math.max(0, Math.min(1, (height - middleM + 60) / 120));
+    shared.uSunColor.value.fromArray(ground).multiplyScalar(out * veil);
+    shared.uSunHere.value
+      .fromArray(direct(height))
+      .multiplyScalar(out * (veil + (1 - veil) * beside));
+    shared.uSunCloud.value.fromArray(clouds).multiplyScalar(out * veil);
     const up = shared.uAmbientUp.value;
     const steep = Math.max(0, key.y) + 0.06;
-    up.fromArray(sky.map((v, c) => v + clouds[c]! * steep * FILL)).multiplyScalar(out);
+    const fill = FILL * (0.5 + 1.4 * shut);
+    up.fromArray(
+      sky.map((v, c) => v * (1 - 0.7 * shut) + clouds[c]! * steep * fill),
+    ).multiplyScalar(out);
+    // Below a closed sky the far distance is gray like the clouds, not blue.
+    const below = Math.max(0, Math.min(1, (top - height) / Math.max(1, top - base)));
+    shared.uGray.value.set(up.x * 0.9, up.y * 0.9, up.z * 0.9, shut ** 2 * below * 0.85);
     shared.uAmbientDown.value
       .copy(shared.uSunColor.value)
       .multiplyScalar(Math.max(0, key.y))

@@ -114,7 +114,7 @@ export class Terrain {
       vertexShader: TERRAIN_VERTEX,
       fragmentShader: TERRAIN_FRAGMENT,
       uniforms: {
-        ...pick(shared, 'uSky', 'uNoise', 'uTime', ...SHADOW_KEYS, ...LIGHT_KEYS),
+        ...pick(shared, 'uSky', 'uGray', 'uNoise', 'uTime', ...SHADOW_KEYS, ...LIGHT_KEYS),
         uHeights: { value: this.pool.heights },
         uSurface: { value: this.pool.surface },
         uPicture: { value: this.pool.picture },

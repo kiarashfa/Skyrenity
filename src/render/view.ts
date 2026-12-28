@@ -21,7 +21,8 @@ import { Exterior } from './aircraft/exterior.ts';
 import type { ExteriorModel } from './aircraft/load.ts';
 import type { SheetLines } from './aircraft/paint.ts';
 import { Clouds } from './clouds/clouds.ts';
-import { CELL, CHARACTERS, type CloudCharacter, CloudVolume, WIDE } from './clouds/volume.ts';
+import { type CloudWeather, shut, type SkyKind, SKIES } from '../world/weather.ts';
+import { CELL, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
 import type { PanelFaces } from './cockpit/dials.ts';
 import type { CockpitModel } from './cockpit/load.ts';
@@ -47,7 +48,7 @@ export interface ViewOptions {
   steps: number | null;
   pixels: number | null;
   wide: boolean;
-  sky: CloudCharacter | null;
+  sky: SkyKind | null;
 }
 
 export interface Shot {
@@ -74,6 +75,8 @@ export interface FrameStats {
 }
 
 const FAR = 900_000;
+/** Clouds move with the wind of the coast, m/s east and south. */
+const WIND = { x: 6, z: 2.5 };
 const REANCHOR = 4000;
 
 export class ContextError extends Error {}
@@ -185,7 +188,8 @@ export class WorldView {
     this.sky = new Sky(this.shared, this.reversed);
     this.stars = ground.stars && new Stars(this.shared, ground.stars);
     this.volume = new CloudVolume(this.shared);
-    if (options.sky) this.volume.setWeather(CHARACTERS[options.sky]);
+    if (options.sky) this.volume.setWeather(SKIES[options.sky], true);
+    this.tellClouds();
     this.clouds = new Clouds(this.shared);
     const { x, y, z } = craft.center;
     const center = new THREE.Vector3(y, -z, -x);
@@ -353,6 +357,20 @@ export class WorldView {
     this.settings = q;
     this.terrain.texelPx = q.texelPx;
     this.resize();
+  }
+
+  /** Turns the sky into another one over the next minute, or at once. */
+  setWeather(w: CloudWeather, atOnce = false): void {
+    this.volume.setWeather(w, atOnce);
+    this.tellClouds();
+  }
+
+  /** Clouds take light from the ground: the sky has to know them. */
+  private tellClouds(): void {
+    const { now } = this.volume;
+    const box = this.shared.uCloudBox.value;
+    const sheets = this.shared.uCloudSheets.value;
+    this.sky.setClouds(shut(now), box.y, box.z, now.middle, sheets.y);
   }
 
   setHeavens(h: Heavens): void {
@@ -608,6 +626,8 @@ export class WorldView {
     this.updateCity(eye);
     updateDepth(shared, camera.near, camera.far, this.reversed);
     const wide = WIDE * CELL;
+    this.drift.x -= WIND.x * shot.dt;
+    this.drift.y -= WIND.z * shot.dt;
     shared.uCloudShift.value.set(
       (eye.x + this.drift.x) % wide,
       shot.eye.height,
@@ -631,6 +651,7 @@ export class WorldView {
 
     this.timers.begin();
     this.timers.part('tables');
+    this.tellClouds();
     this.sky.update(renderer, shot.eye.height);
     this.stars?.update(this.sky.starsToLocal, target.height);
     if (this.options.clouds !== 0) this.volume.update(renderer, shot.dt, 1);
@@ -691,6 +712,7 @@ export class WorldView {
       target,
       cloudsOn ? this.clouds.texture : null,
       shot.dt,
+      shot.inside ? null : aircraft.group.position,
       temporal
         ? {
             moved,

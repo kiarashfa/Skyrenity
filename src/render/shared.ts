@@ -17,6 +17,12 @@ export function createShared() {
     uCloudB: u<THREE.Texture | null>(null),
     uCloudMix: u(0),
     uCloudWear: u(0.8),
+    /** Fine structure of the clouds, a block that repeats. */
+    uCloudFine: u<THREE.Texture | null>(null),
+    /** Middle and high clouds: share of the sky and height of each. */
+    uCloudSheets: u(new THREE.Vector4(0, 4600, 0, 9000)),
+    /** Light of a closed sky from below, and how much of it takes the place of the blue one. */
+    uGray: u(new THREE.Vector4()),
     /** One over the width, base and top height above sea level, one over the thickness. */
     uCloudBox: u(new THREE.Vector4()),
     /** Camera position in the space of the cloud pattern. */
@@ -27,6 +33,7 @@ export function createShared() {
     uSunColor: u(new THREE.Vector3(1, 1, 1)),
     uSunHere: u(new THREE.Vector3(1, 1, 1)),
     uSunCloud: u(new THREE.Vector3(1, 1, 1)),
+    uSunHigh: u(new THREE.Vector3(1, 1, 1)),
     uTrueSun: u(new THREE.Vector3(0, 1, 0)),
     uMoonDir: u(new THREE.Vector3(0, -1, 0)),
     uAmbientUp: u(new THREE.Vector3()),
@@ -47,7 +54,7 @@ export const pick = <K extends keyof Shared>(s: Shared, ...keys: K[]): Pick<Shar
   Object.fromEntries(keys.map((k) => [k, s[k]])) as Pick<Shared, K>;
 
 export const DEPTH_KEYS = ['uDepthK', 'uDepthRange'] as const;
-export const HAZE_KEYS = ['uSky', 'uHaze', 'uHazeTint'] as const;
+export const HAZE_KEYS = ['uSky', 'uHaze', 'uHazeTint', 'uGray'] as const;
 export const SHADOW_KEYS = [
   'uCloudA',
   'uCloudB',

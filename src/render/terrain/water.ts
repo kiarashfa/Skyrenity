@@ -78,6 +78,7 @@ export class Water {
 }
 
 export const GLSL_WATER = /* glsl */ `
+uniform vec4 uGray;
 uniform sampler2D uSea;
 uniform sampler2D uLandColor;
 uniform highp sampler2D uLandHeights;
@@ -105,7 +106,7 @@ vec4 mirroredLand(vec3 ray, vec2 land, float level, vec3 lightFlat) {
   if (best <= 0.0) return vec4(0.0);
   vec3 c = fromPhoto(textureLod(uLandColor, land + ray.xz * at * uLandMeter, 1.0).rgb) * lightFlat;
   float air = exp(-at / 22000.0);
-  vec3 far = skyColor(normalize(vec3(ray.x, 0.04, ray.z)));
+  vec3 far = mix(skyColor(normalize(vec3(ray.x, 0.04, ray.z))), uGray.rgb, uGray.a);
   return vec4(mix(far, c, air), best);
 }
 
@@ -170,7 +171,8 @@ vec3 water(vec3 dir, float dist, vec2 at, vec2 land, float level, float share, f
   vec3 ray = reflect(dir, n);
   ray.y = abs(ray.y) + sigma * 0.45 * (1.0 - facing);
   ray = normalize(ray);
-  vec3 image = skyColor(ray);
+  // Under a closed sky the sea mirrors gray.
+  vec3 image = mix(skyColor(ray), uGray.rgb, uGray.a);
   vec4 cloud = mirroredCloud(ray);
   image = mix(image, cloud.rgb, cloud.a);
   if (ray.y < 0.42 && uLandMeter.x > 0.0) {

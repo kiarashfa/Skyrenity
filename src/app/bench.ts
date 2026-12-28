@@ -1,5 +1,6 @@
 import type { Attitude } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
+import type { SkyKind } from '../world/weather.ts';
 
 /** Where an aircraft is and how it lies in the air. */
 export interface Pose {
@@ -10,6 +11,8 @@ export interface Pose {
 export interface BenchScene {
   timeUtc: number;
   inside: boolean;
+  /** Kind of sky, fair without it. */
+  sky?: SkyKind;
   /** Where the aircraft is after some seconds. The same on every run. */
   at(t: number): Pose;
 }
@@ -69,6 +72,27 @@ export const SCENES: Record<string, BenchScene> = {
   'cockpit-final': { timeUtc: NOON, inside: true, at: FINAL },
   // The same approach two hours after sunset, with moon and stars.
   'night-final': { timeUtc: Date.UTC(2026, 5, 22, 5, 30), inside: true, at: FINAL },
+  // In and out of the clouds of a broken sky.
+  'in-cloud': {
+    timeUtc: NOON,
+    inside: true,
+    sky: 'broken',
+    at: line(37.72, -122.4, 1420, 330, 55, 0, 0.6),
+  },
+  // Close above their tops.
+  'cloud-tops': {
+    timeUtc: NOON,
+    inside: false,
+    sky: 'broken',
+    at: line(37.72, -122.4, 1950, 330, 55, 0, 0.6, -3),
+  },
+  // Over the city under a closed sky.
+  'gray-city': {
+    timeUtc: NOON,
+    inside: false,
+    sky: 'overcast',
+    at: line(37.7735, -122.455, 275, 62, 55, 0, 0.4),
+  },
   // Over the Bay toward the city, just after sunset.
   'dusk-high': {
     timeUtc: Date.UTC(2026, 5, 22, 3, 50),

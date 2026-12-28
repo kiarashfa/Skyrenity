@@ -21,7 +21,7 @@ export interface Switches {
   hour: number | null;
   /** How fast the time of day runs, 1 without it. */
   rate: number | null;
-  sky: 'soft' | 'crisp' | 'tall' | null;
+  sky: 'clear' | 'fair' | 'broken' | 'overcast' | 'towers' | 'high' | null;
   /** Color format of the scene: 32 or 64 bits per pixel. */
   color: 'small' | 'wide';
   view: 'cockpit' | 'outside' | null;
@@ -58,7 +58,7 @@ export function readSwitches(search: string): Switches {
     at: numbers(q.get('at')),
     hour: num('hour'),
     rate: num('rate'),
-    sky: one('sky', ['soft', 'crisp', 'tall']),
+    sky: one('sky', ['clear', 'fair', 'broken', 'overcast', 'towers', 'high']),
     color: one('color', ['small', 'wide']) ?? 'small',
     view: one('view', ['cockpit', 'outside']),
     pack: q.get('pack') ?? 'bay',

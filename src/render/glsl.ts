@@ -29,6 +29,7 @@ vec3 skyColor(vec3 dir) { return textureLod(uSky, skyUv(dir), 0.0).rgb; }
 export const GLSL_HAZE = /* glsl */ `
 uniform vec4 uHaze;
 uniform vec3 uHazeTint;
+uniform vec4 uGray;
 /** Share of light that still arrives, per color. Mist lies low, plain air reaches up much farther. */
 vec3 hazeThrough(vec3 dir, float dist) {
   vec2 dh = dir.y * dist / vec2(uHaze.y, 8000.0);
@@ -39,7 +40,8 @@ vec3 hazeThrough(vec3 dir, float dist) {
 /** Color of the air itself: the sky just above the horizon in the same direction. */
 vec3 hazeColor(vec3 dir) {
   vec2 flat2 = normalize(dir.xz + 1e-5);
-  return skyColor(normalize(vec3(flat2.x, max(dir.y, 0.012), flat2.y)));
+  vec3 c = skyColor(normalize(vec3(flat2.x, max(dir.y, 0.012), flat2.y)));
+  return mix(c, uGray.rgb, uGray.a);
 }
 `;
 
@@ -55,8 +57,11 @@ float cloudShadow(vec3 p) {
   vec3 w = p + uCloudShift;
   float up = max(0.0, uCloudBox.y - w.y);
   vec2 at = w.xz + uSunDir.xz / max(uSunDir.y, 0.08) * up;
-  vec3 uvw = vec3(at * uCloudBox.x, 0.5 / 64.0);
-  return mix(textureLod(uCloudA, uvw, 0.0).g, textureLod(uCloudB, uvw, 0.0).g, uCloudMix);
+  // Above the foot of the clouds only what lies higher counts.
+  vec3 uvw = vec3(at * uCloudBox.x, max(0.5 / 64.0, (w.y - uCloudBox.y) * uCloudBox.w));
+  float lit = mix(textureLod(uCloudA, uvw, 0.0).g, textureLod(uCloudB, uvw, 0.0).g, uCloudMix);
+  // What was scattered many times comes from everywhere, not from the sun.
+  return max(0.0, (lit - 0.2) * 1.25);
 }
 `;
 

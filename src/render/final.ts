@@ -12,6 +12,8 @@ uniform vec2 uRayShift;
 uniform mat3 uToWorld;
 uniform vec2 uPixel;
 uniform float uHasClouds;
+/** Place and size of the own aircraft in the picture; no size while there are no clouds around it. */
+uniform vec3 uCraft;
 ${GLSL_DEPTH}
 ${GLSL_SKY}
 ${GLSL_HAZE}
@@ -19,6 +21,26 @@ ${GLSL_HAZE}
 float ridge(vec2 uv, vec2 o) {
   float d = textureLod(uDepth, uv + o, 0.0).r;
   return isSky(d) || isCockpit(d) ? 0.0 : worldDepth(d);
+}
+bool atHand(float d) { return !isSky(d) && !isCockpit(d) && worldDepth(d) < 80.0; }
+/** The small cloud picture, without mixing what lies before the own aircraft with what lies behind it. */
+vec4 besideCraft(vec2 uv, float d) {
+  vec2 size = vec2(textureSize(uClouds, 0));
+  vec2 at = uv * size - 0.5;
+  vec2 f = fract(at);
+  bool here = atHand(d);
+  vec4 sum = vec4(0.0);
+  float count = 0.0;
+  for (int k = 0; k < 4; k++) {
+    vec2 o = vec2(float(k & 1), float(k >> 1));
+    vec2 q = (floor(at) + o + 0.5) / size;
+    if (atHand(textureLod(uDepth, q, 0.0).r) != here) continue;
+    float w = mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y) + 1e-4;
+    sum += textureLod(uClouds, q, 0.0) * w;
+    count += w;
+  }
+  if (count > 0.0) return sum / count;
+  return here ? vec4(0.0, 0.0, 0.0, 1.0) : textureLod(uClouds, uv, 0.0);
 }
 vec3 blend(vec2 uv, vec3 c, float d) {
   if (isCockpit(d)) return c;
@@ -34,7 +56,7 @@ vec3 blend(vec2 uv, vec3 c, float d) {
     c = c * clear + hazeColor(dir) * (1.0 - clear);
   }
   if (uHasClouds > 0.5) {
-    vec4 k = textureLod(uClouds, uv, 0.0);
+    vec4 k = length((uv - uCraft.xy) * vec2(uRay.x / uRay.y, 1.0)) < uCraft.z ? besideCraft(uv, d) : textureLod(uClouds, uv, 0.0);
     c = c * k.a + k.rgb;
   }
   return c;
@@ -244,6 +266,7 @@ export class FinalPicture {
     uRayShift: { value: new THREE.Vector2() },
     uToWorld: { value: new THREE.Matrix3() },
     uHasClouds: { value: 0 },
+    uCraft: { value: new THREE.Vector3() },
     uSharpen: { value: 0.35 },
     uPixel: { value: new THREE.Vector2() },
     uNow: { value: null as THREE.Texture | null },
@@ -262,7 +285,7 @@ export class FinalPicture {
   private turn = 0;
   private fresh = true;
 
-  constructor(shared: Shared) {
+  constructor(private readonly shared: Shared) {
     const all = {
       ...this.u,
       ...pick(shared, 'uExposure', 'uNight', 'uKey', ...DEPTH_KEYS, ...HAZE_KEYS),
@@ -285,6 +308,8 @@ export class FinalPicture {
     scene: THREE.WebGLRenderTarget,
     clouds: THREE.Texture | null,
     dt: number,
+    /** The own aircraft from the camera, or null inside of it. */
+    craft: THREE.Vector3 | null,
     temporal: {
       moved: THREE.Vector3;
       previous: THREE.Matrix4;
@@ -299,6 +324,16 @@ export class FinalPicture {
     u.uDepth.value = scene.depthTexture;
     u.uClouds.value = clouds;
     u.uHasClouds.value = clouds ? 1 : 0;
+    const [box, eye] = [this.shared.uCloudBox.value, this.shared.uCloudShift.value.y];
+    const among = eye > box.y - 50 && eye < box.z + 50;
+    // 7 m reach around the whole aircraft. From the cabin its parts can be anywhere.
+    const c = craft && craft.clone().applyMatrix4(camera.matrixWorldInverse);
+    if (!among) u.uCraft.value.z = 0;
+    else if (!c || c.z > -8) u.uCraft.value.set(0.5, 0.5, 9);
+    else {
+      const [x, y] = [(p[0]! * c.x) / -c.z, (p[5]! * c.y) / -c.z];
+      u.uCraft.value.set(0.5 + x / 2, 0.5 + y / 2, (p[5]! * 7) / -c.z / 2);
+    }
     u.uRay.value.set(1 / p[0]!, 1 / p[5]!, 0, 0);
     u.uRayShift.value.set(p[8]! / p[0]!, p[9]! / p[5]!);
     u.uToWorld.value.setFromMatrix4(camera.matrixWorld);

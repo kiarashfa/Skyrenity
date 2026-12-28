@@ -35,7 +35,7 @@ import { SceneShadow } from './scene-shadow.ts';
 import { createNoise, createShared, updateDepth } from './shared.ts';
 import { Sky } from './sky.ts';
 import { AircraftShadow } from './terrain/aircraft-shadow.ts';
-import { Terrain } from './terrain/terrain.ts';
+import { Terrain, type TerrainView } from './terrain/terrain.ts';
 import { GpuTimers } from './timers.ts';
 
 export interface ViewOptions {
@@ -419,6 +419,11 @@ export class WorldView {
     this.updateTerrain(shot.eye);
     // Without a size there is no way to tell which tiles the first picture needs.
     this.updateCity(this.frame.toLocal(shot.eye), 8);
+    if (!this.planned && this.canvas.clientWidth > 1) {
+      const { terrain, city, roads, trees, boats, airfields } = this;
+      this.planned = terrain.plan(this.terrainView(shot.eye));
+      for (const p of [city, roads, trees, boats, airfields]) this.planned += p.planned;
+    }
     const done =
       this.canvas.clientWidth > 1 &&
       this.terrain.settled &&
@@ -431,6 +436,53 @@ export class WorldView {
     return done;
   }
   private volumeReady = false;
+  /** Bytes of the ground and of all that stands on it which the first picture needs, once known. */
+  planned = 0;
+
+  /**
+   * Builds the programs of everything that can come into view, also of what is not there yet, so that no
+   * flight stops for them. The chip works on them while files still arrive.
+   */
+  async compile(): Promise<void> {
+    const { renderer, camera } = this;
+    const later = new THREE.Scene();
+    // A program also depends on whether the shape has directions of its own.
+    const [plain, turned] = [['position'], ['position', 'normal']].map((names) => {
+      const g = new THREE.BufferGeometry();
+      for (const n of names) {
+        g.setAttribute(n, new THREE.Float32BufferAttribute(new Float32Array(9), 3));
+      }
+      return g;
+    }) as [THREE.BufferGeometry, THREE.BufferGeometry];
+    const { city, roads, boats, airfields, trees } = this;
+    const casts = [this.marks, trees].map((p) => p.later).flat();
+    for (const m of [city, roads, boats, airfields].flatMap((p) => p.later).concat(casts)) {
+      later.add(new THREE.Mesh(m.userData['normals'] ? turned : plain, m));
+    }
+    const scenes = [this.scene, this.grass.scene, later];
+    const each = new Map<THREE.Material, THREE.Object3D>();
+    for (const s of scenes) {
+      s.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+        if (m && !each.has(m)) each.set(m, o);
+      });
+    }
+    const compile = <T>(work: () => T): T => {
+      const before = renderer.getRenderTarget();
+      renderer.setRenderTarget(this.shadow.target);
+      const out = work();
+      renderer.setRenderTarget(before);
+      return out;
+    };
+    // One after the other with a pause between them, so that the page can still move.
+    for (const o of each.values()) {
+      compile(() => renderer.compile(o, camera, this.scene));
+      await new Promise((r) => setTimeout(r));
+    }
+    await Promise.all(scenes.map((s) => compile(() => renderer.compileAsync(s, camera))));
+    plain.dispose();
+    turned.dispose();
+  }
 
   /** Waits until the graphics chip has done everything it was given so far. */
   async caughtUp(limitMs = 15_000): Promise<void> {
@@ -509,14 +561,18 @@ export class WorldView {
 
   private updateTerrain(eye: Geo): void {
     this.terrain.land.setEye(eye.lon, latToV(eye.lat));
-    this.terrain.update({
+    this.terrain.update(this.terrainView(eye));
+  }
+
+  private terrainView(eye: Geo): TerrainView {
+    return {
       u: eye.lon,
       v: latToV(eye.lat),
       height: eye.height,
       position: this.frame.toLocal(eye),
       frustum: this.frustum,
       focal: this.canvas.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360)),
-    });
+    };
   }
 
   draw(shot: Shot): void {

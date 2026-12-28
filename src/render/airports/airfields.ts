@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { type Files, getData } from '../../platform/data.ts';
 import { DEG, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
 import {
   type Airfield,
@@ -31,13 +32,9 @@ export interface ParkedShapes {
   mesh: ArrayBuffer;
 }
 
-export async function loadParked(folder: string): Promise<ParkedShapes> {
+export async function loadParked(files: Files): Promise<ParkedShapes> {
   const [index, mesh] = await Promise.all(
-    ['index.json', 'parked.mesh'].map(async (name) => {
-      const reply = await fetch(folder + name);
-      if (!reply.ok) throw new Error('The aircraft on the ground could not be loaded.');
-      return reply;
-    }),
+    ['index.json', 'parked.mesh'].map((name) => getData(files(name))),
   );
   return {
     index: (await index!.json()) as ParkedShapes['index'],
@@ -46,6 +43,7 @@ export async function loadParked(folder: string): Promise<ParkedShapes> {
 }
 
 interface Place extends Square {
+  bytes: number;
   url: string;
   state: 'idle' | 'asked' | 'here';
   group: THREE.Group;
@@ -65,6 +63,8 @@ export class Airfields {
   private readonly parked: THREE.ShaderMaterial[];
   private readonly solidCast = markCast();
   private readonly parkedCast: THREE.ShaderMaterial[];
+  /** Bytes of everything that the first picture needs from here. */
+  planned = 0;
   /** Counts up with every airport that arrives. */
   version = 0;
   private readonly lamps: THREE.ShaderMaterial;
@@ -127,6 +127,7 @@ export class Airfields {
         place: new THREE.Vector3(),
         turn: new THREE.Quaternion(),
         url: folder + e.things,
+        bytes: e.thingsBytes ?? 0,
         state: 'idle',
         group: new THREE.Group(),
         things: null,
@@ -134,6 +135,12 @@ export class Airfields {
         reach: 3000,
       });
     }
+  }
+
+  get later(): THREE.Material[] {
+    const [parked, cast] = [this.parked[0]!, this.parkedCast[0]!];
+    parked.userData['normals'] = cast.userData['normals'] = true;
+    return [this.solid, this.solidCast, parked, cast, this.lamps];
   }
 
   /** Everything the first picture needs has arrived. */
@@ -154,6 +161,7 @@ export class Airfields {
       const { group } = p;
       group.position.set(p.place.x - at.x, p.place.y - at.y, p.place.z - at.z);
       const way = group.position.length();
+      if (this.count === 1 && way < LOAD) this.planned += p.bytes;
       if (p.state === 'idle' && way < LOAD) void this.bring(p);
       if (p.state === 'asked') this.stats.waiting++;
       if (p.state !== 'here') continue;
@@ -174,8 +182,7 @@ export class Airfields {
   private async bring(p: Place): Promise<void> {
     p.state = 'asked';
     try {
-      const reply = await fetch(p.url);
-      if (!reply.ok) throw new Error(`${reply.status} for ${p.url}`);
+      const reply = await getData(p.url);
       this.build(p, await readAirfield(await reply.arrayBuffer()));
       p.state = 'here';
     } catch {

@@ -13,6 +13,25 @@ test('the flying page waits for the player and asks no other host', async ({ pag
   expect(requests.filter((u) => u.includes('.tile') || u.includes('simulator'))).toEqual([]);
 });
 
+test('a choice made before the page is ready is kept', async ({ page }) => {
+  let go = () => {};
+  const wait = new Promise<void>((ok) => (go = ok));
+  await page.route('**/*.js', async (r) => {
+    await wait;
+    await r.continue();
+  });
+  await page.goto('./fly/', { waitUntil: 'commit' });
+  await page.getByText('Golden Gate', { exact: true }).click();
+  await page.getByText('Evening', { exact: true }).click();
+  await page.getByText('Mouse', { exact: true }).first().click();
+  await expect(page.getByRole('button', { name: 'Start the flight' })).toBeDisabled();
+  go();
+  await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
+  await expect(page.getByRole('radio', { name: /Golden Gate/ })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Evening' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Mouse' })).toBeChecked();
+});
+
 test('a browser without WebGL2 gets a calm message', async ({ page }) => {
   const problems: string[] = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
@@ -32,4 +51,34 @@ test('missing map data is explained', async ({ page }) => {
   await page.getByRole('button', { name: 'Start the flight' }).click();
   await expect(page.getByRole('alert')).toContainText('could not');
   await expect(page.getByRole('link', { name: 'Back to the start' })).toBeVisible();
+});
+
+test('stored regions are listed and can be removed', async ({ page }) => {
+  await page.goto('./about/');
+  await page.evaluate(async () => {
+    await (await caches.open('skyrenity-data/bay')).put('/a', new Response('a'));
+    await (await caches.open('something-else')).put('/b', new Response('b'));
+    await new Promise<void>((ok) => {
+      const r = indexedDB.open('skyrenity-data', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('packs', { keyPath: 'name' });
+      r.onsuccess = () => {
+        const t = r.result.transaction('packs', 'readwrite');
+        const row = { name: 'bay', bytes: 42e6, files: 1, used: Date.now(), index: '' };
+        t.objectStore('packs').put(row);
+        t.oncomplete = () => {
+          r.result.close();
+          ok();
+        };
+      };
+    });
+  });
+  await page.goto('./fly/');
+  const kept = page.getByRole('group', { name: 'Kept on this computer' });
+  await expect(kept).toContainText('San Francisco Bay');
+  await expect(kept).toContainText('42 MB');
+  await kept.getByRole('button', { name: 'Remove' }).click();
+  await expect(kept).toBeHidden();
+  const names = await page.evaluate(() => caches.keys());
+  expect(names).toContain('something-else');
+  expect(names).not.toContain('skyrenity-data/bay');
 });

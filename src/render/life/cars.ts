@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Files } from '../../platform/data.ts';
 import { type Geo, LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
 import { latToV } from '../../sim/math/mercator.ts';
 import {
@@ -50,6 +51,8 @@ const GROUP = 125;
 /** Way between two places in a parking lot, the same as its painted lines, and at the curb, m. */
 const PLACE = 3.05;
 const CURB = 6.4;
+/** This far to both sides the ground tells how a road leans, m. */
+const SIDE = 4;
 const RADIUS = 6.371e6;
 
 interface CarSize {
@@ -61,8 +64,8 @@ interface CarSize {
 
 export type CarShapes = Shapes<CarSize>;
 
-export const loadCars = (folder: string): Promise<CarShapes> =>
-  loadShapes<CarSize>(folder, 'cars.mesh');
+export const loadCars = (files: Files): Promise<CarShapes> =>
+  loadShapes<CarSize>(files, 'cars.mesh');
 
 /** Cars of one kind that have a shape: its numbers, and how many. */
 interface Shaped {
@@ -77,6 +80,8 @@ interface Field {
   /** Turns places in the square into degrees of the earth. */
   own: LocalFrame;
   heights: Float32Array;
+  /** How much the left and the right half of the road rise to the right, m for each m. */
+  tilts: Float32Array;
   /** Next point whose height is due, and how often all have been asked for. */
   next: number;
   rounds: number;
@@ -233,6 +238,7 @@ export class Cars {
       ways,
       own: new LocalFrame(square.middle),
       heights: Float32Array.from(ways.deck),
+      tilts: Float32Array.from(ways.tilt),
       next: 0,
       rounds: 0,
       change: 0,
@@ -334,14 +340,22 @@ export class Cars {
       (a, b) => a.rounds - b.rounds || away(a.square, at) - away(b.square, at),
     );
     for (const f of order) {
-      const { place, deck } = f.ways;
+      const { place, deck, right } = f.ways;
       const n = deck.length;
       while (left > 0 && f.next < n) {
         const k = f.next++;
         if (!Number.isNaN(deck[k]!)) continue;
         left--;
-        const g: Geo = f.own.toGeo({ x: place[2 * k]!, y: 0, z: place[2 * k + 1]! });
-        const h = this.heights.at(g.lon, latToV(g.lat));
+        const [h, r, l] = [0, SIDE, -SIDE].map((off) => {
+          const g: Geo = f.own.toGeo({
+            x: place[2 * k]! + right[2 * k]! * off,
+            y: 0,
+            z: place[2 * k + 1]! + right[2 * k + 1]! * off,
+          });
+          return this.heights.at(g.lon, latToV(g.lat));
+        }) as [number, number, number];
+        f.tilts[2 * k] = (h - l) / SIDE;
+        f.tilts[2 * k + 1] = (r - h) / SIDE;
         f.change = Math.max(f.change, Math.abs(h - (f.heights[k] || 0)));
         f.heights[k] = h;
       }
@@ -434,7 +448,9 @@ export class Cars {
     const rise = (f.heights[k + 1]! - f.heights[k]!) / long;
     const x = place[2 * k]! + dx * t * long - dz * lane;
     const z = place[2 * k + 1]! + dz * t * long + dx * lane;
-    const y = f.heights[k]! + rise * t * long - (x * x + z * z) / (2 * RADIUS);
+    const half = 2 * k + +(lane > 0);
+    const tilt = f.tilts[half]! + (f.tilts[half + 2]! - f.tilts[half]!) * t;
+    const y = f.heights[k]! + rise * t * long + tilt * lane - (x * x + z * z) / (2 * RADIUS);
     if ((f.count + 1) * VALUES > f.cars.length) {
       const more = new Float32Array(Math.max(200, f.cars.length * 2));
       more.set(f.cars);
@@ -501,7 +517,9 @@ export class Cars {
           const x = ways.place[2 * q]! + dx * t - dz * off * side;
           const z = ways.place[2 * q + 1]! + dz * t + dx * off * side;
           const rise = (f.heights[q + 1]! - f.heights[q]!) / piece;
-          const y = f.heights[q]! + rise * t - (x * x + z * z) / (2 * RADIUS);
+          const half = 2 * q + +(side > 0);
+          const tilt = f.tilts[half]! + ((f.tilts[half + 2]! - f.tilts[half]!) * t) / piece;
+          const y = f.heights[q]! + rise * t + tilt * off * side - (x * x + z * z) / (2 * RADIUS);
           const p = this.spot.set(x, y, z).applyQuaternion(turn).add(middle);
           const more = luck(start + j, side + 5);
           // In a lot they stand across the way, some backed in; at the curb along it.

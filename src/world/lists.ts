@@ -1,3 +1,5 @@
+import { getData } from '../platform/data.ts';
+
 /** The list of a kind of things in a pack, and the folder that its files are in. */
 export interface Listed<T> {
   index: T;
@@ -10,8 +12,7 @@ export async function loadList<T>(
   list: string | undefined,
 ): Promise<Listed<T> | null> {
   if (!list) return null;
-  const reply = await fetch(address + list);
-  if (!reply.ok) throw new Error('A part of the map could not be loaded.');
+  const reply = await getData(address + list);
   const folder = address + list.slice(0, list.lastIndexOf('/') + 1);
   return { index: (await reply.json()) as T, address: folder };
 }

@@ -51,6 +51,8 @@ export class Terrain {
   private readonly pool: TilePool;
   private readonly airports: AirportPaint;
   private readonly loaded = new Map<number, Loaded>();
+  /** Called for every tile that has been loaded. */
+  onTile: (t: TileInfo) => void = () => {};
   private readonly wanted = new Map<number, number>();
   private readonly requested = new Set<number>();
   private readonly ready: { tile: TileInfo; result: TileResult }[] = [];
@@ -178,6 +180,20 @@ export class Terrain {
     if (shift) o.set((o.x + shift.x) % 1e6, (o.y + shift.z) % 1e6);
     const g = u['uGroundOrigin']!.value as THREE.Vector2;
     if (shift) g.set((g.x + shift.x) % GROUND_REPEAT, (g.y + shift.z) % GROUND_REPEAT);
+  }
+
+  /** Bytes of all tiles that a picture from here needs, whether they have arrived or not. */
+  plan(view: TerrainView): number {
+    let bytes = 0;
+    const look = (t: TileInfo): void => {
+      bytes += t.bytes;
+      const range = this.range(t.z, view);
+      if (t.children && this.distance(t, view) < (this.visible(t, view) ? range : range * 0.5)) {
+        t.children.forEach(look);
+      }
+    };
+    this.tree.roots.forEach(look);
+    return bytes;
   }
 
   update(view: TerrainView): void {
@@ -342,7 +358,10 @@ export class Terrain {
       },
       priority,
       (result) => {
-        if (result) this.ready.push({ tile: t, result });
+        if (result) {
+          this.ready.push({ tile: t, result });
+          this.onTile(t);
+        }
         // A failed tile may be asked for again after a while.
         else setTimeout(() => this.requested.delete(key), 5000);
       },

@@ -1,3 +1,4 @@
+import type { Files } from '../../platform/data.ts';
 import type * as THREE from 'three';
 import { type Hinge, readHinges, type StoredHinges } from '../aircraft/load.ts';
 import { loadModel, loadPicture } from '../model-file.ts';
@@ -24,10 +25,10 @@ interface Extras {
   radios: Radios;
 }
 
-export async function loadCockpit(address: string): Promise<CockpitModel> {
-  const picture = (name: string) => loadPicture(`${address}${name}.webp`);
+export async function loadCockpit(files: Files): Promise<CockpitModel> {
+  const picture = (name: string) => loadPicture(files(`${name}.webp`));
   const [{ shape, extras }, ...light] = await Promise.all([
-    loadModel<Extras>(`${address}cockpit.glb`),
+    loadModel<Extras>(files('cockpit.glb')),
     picture('light-a-direct'),
     picture('light-b-direct'),
     picture('light-a-indirect'),

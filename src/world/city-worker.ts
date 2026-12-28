@@ -1,17 +1,22 @@
+import { getData } from '../platform/data.ts';
 import { buildCity, type CityMesh, readCity } from './city.ts';
+import { settle } from './true-place.ts';
 
 export interface CityJob {
   id: string;
   url: string;
   side: number;
+  /** Latitude of the middle, rad. */
+  lat: number;
 }
 
 export type CityAnswer = { id: string; mesh: CityMesh } | { id: string; error: string };
 
-async function handle({ id, url, side }: CityJob): Promise<void> {
-  const reply = await fetch(url);
-  if (!reply.ok) throw new Error(`${reply.status} for ${url}`);
-  const mesh = buildCity(await readCity(await reply.arrayBuffer()), side);
+async function handle({ id, url, side, lat }: CityJob): Promise<void> {
+  const reply = await getData(url);
+  const city = await readCity(await reply.arrayBuffer());
+  settle(city.corners, side, { lat });
+  const mesh = buildCity(city, side);
   const { place, wall, look, index, heights, ends } = mesh;
   self.postMessage({ id, mesh } satisfies CityAnswer, {
     transfer: [place, wall, look, index, heights, ends].map((a) => a.buffer),

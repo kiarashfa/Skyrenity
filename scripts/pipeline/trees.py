@@ -32,7 +32,7 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 
 from build import in_turn
-from tilemath import HALF, bounds, tile_of, tile_size
+from tilemath import HALF, bounds, tile_of, tile_size, workers
 
 ZOOM = 14
 FIELDS, PLACES = 16, 64
@@ -42,7 +42,9 @@ CELLS, EDGE = 768, 24
 GROWTH = 1.0353
 OAK, ROUND, STREET, GUM, REDWOOD, PINE, CYPRESS, PALM = range(8)
 # Half the width of roads that no trunk stands on, by kind (roads.py), m.
-ROAD = (8.5, 4.5, 8, 7.5, 7, 6, 5, 3, 1.5, 3, 3)
+ROAD = (8.5, 4.5, 8, 7.5, 7, 6, 5, 3, 1.5, 3, 3, 4.8)
+# The same beside the middle of a road on a bridge: crowns would grow through it.
+DECK = 11.0
 
 SOURCES = """# Trees
 
@@ -147,8 +149,16 @@ def taken(pack, lists, x, y):
                 n, m, raw = unpack(pack / "roads" / lists["roads"][key], b"SKR1")
                 p, first = places(raw, raw[:n], 2 * n, n, m, 0.25)
                 p = spot(p)
-                for s, c, kind in zip(first.tolist(), raw[:n].tolist(), raw[n : 2 * n].tolist()):
+                for s, c, kind in zip(first.tolist(), raw[:n].tolist(), (raw[n : 2 * n] % 32).tolist()):
                     pen.line([tuple(q) for q in p[s : s + c].tolist()], fill=1, width=max(1, round(2 * ROAD[kind] / cell)))
+    west, south, east, north = bounds(ZOOM, x, y)
+    size = (east - west) / CELLS
+    r = DECK / (size * math.cos(math.atan(math.sinh((south + north) / 2 / HALF * math.pi))))
+    first, last = np.searchsorted(lists["decks"][:, 0], (west - 60, east + 60))
+    near = lists["decks"][first:last]
+    near = near[(near[:, 1] > south - 60) & (near[:, 1] < north + 60)]
+    for u, v in zip((near[:, 0] - west) / size, (north - near[:, 1]) / size):
+        pen.ellipse((u - r, v - r, u + r, v + r), fill=1)
     for tags, mx, my in lists["airports"]:
         west, south, east, north = bounds(ZOOM, x, y)
         if mx.max() < west - 300 or mx.min() > east + 300 or my.max() < south - 300 or my.min() > north + 300:
@@ -240,6 +250,8 @@ def begin(pack, raw):
         lists[name] = {(t[0], t[1]): f"{t[0]}_{t[1]}.{t[2]}.{name}" for t in index["tiles"]}
     lists["tiles"] = {tuple(t[:3]): t[3] for t in json.loads((pack / "index.json").read_text("utf-8"))["tiles"] if t[0] in (13, 14)}
     lists["airports"], lists["outlines"] = fields(raw)
+    decks = np.load(raw / "decks.npy") if (raw / "decks.npy").exists() else np.zeros((0, 3))
+    lists["decks"] = decks[np.argsort(decks[:, 0])]
     state = pack, raw, lists, files_of(raw)
 
 
@@ -362,7 +374,7 @@ def main():
     entries, total, before = [], 0, 0
     if a.only or a.airports:
         entries = [t for t in json.loads((out / "index.json").read_text("utf-8"))["tiles"] if (t[0], t[1]) not in set(keys)]
-    with ProcessPoolExecutor(8, initializer=begin, initargs=(pack, raw)) as pool:
+    with ProcessPoolExecutor(workers(8), initializer=begin, initargs=(pack, raw)) as pool:
         for n, (key, data, count, found) in enumerate(in_turn(pool, pack_square, sorted(keys), 64)):
             if data:
                 tag = hashlib.sha256(data).hexdigest()[:10]

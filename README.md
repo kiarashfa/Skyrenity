@@ -15,7 +15,7 @@ npm run dev
 
 Useful commands: `npm run check` (types and formatting), `npm test` (unit tests), `npm run build`, `npm run test:e2e` (browser tests on the built site).
 
-World data can be rebuilt with the scripts in `scripts/pipeline/`.
+World data can be rebuilt with the scripts in [`scripts/pipeline`](scripts/pipeline/README.md).
 
 ## License
 

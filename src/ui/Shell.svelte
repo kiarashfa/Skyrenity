@@ -1,32 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { BenchReport } from '../app/bench.ts';
-  import type { HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
+  import type { Chart, HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
+  import { PLACES } from '../data/places.ts';
   import { type Help, HELP, type HelpLevel, levelOf } from '../sim/flight/help.ts';
   import { loadView, saveView } from '../camera/settings.ts';
   import { loadSettings, saveSettings } from '../audio/settings.ts';
   import Devices from './Devices.svelte';
+  import Loading from './Loading.svelte';
+  import Stored from './Stored.svelte';
   import { readSwitches, type Switches } from '../platform/switches.ts';
 
   type Phase = 'setup' | 'loading' | 'flying' | 'report' | 'message';
 
-  const places: { id: StartPlace; name: string; text: string }[] = [
-    { id: 'runway', name: 'San Francisco, runway 28R', text: 'Engine running, ready to take off' },
-    {
-      id: 'sanCarlos',
-      name: 'San Carlos, runway 30',
-      text: 'A small field on the Bay, 2,621 feet long',
-    },
-    {
-      id: 'halfMoonBay',
-      name: 'Half Moon Bay, runway 30',
-      text: 'A quiet, wide runway by the ocean',
-    },
-    { id: 'bay', name: 'Over the Bay', text: 'At 3,000 ft, with the city ahead' },
-    { id: 'gate', name: 'Golden Gate', text: 'Low over the ocean, toward the strait' },
-    { id: 'final', name: 'Approach to San Francisco', text: 'Lined up with runway 28R, flaps 15' },
-    { id: 'coast', name: 'Approach to Half Moon Bay', text: 'Lined up with runway 30, flaps 15' },
-  ];
   const keyHelp = [
     ['Up, Down', 'Nose down, nose up'],
     ['Left, Right', 'Bank and turn'],
@@ -84,16 +70,27 @@
     { id: 19.7, name: 'Noon' },
     { id: 26.2, name: 'Evening' },
   ];
+  const NOTHING: Progress = {
+    loaded: 0,
+    network: 0,
+    total: 50,
+    stage: 'files',
+  };
   const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
 
   let phase = $state<Phase>('setup');
   /** The page can be seen before it can answer; until then the button must not look ready. */
   let live = $state(false);
-  let place = $state<StartPlace>('runway');
-  let hour = $state(19.7);
+  /** What was picked on the page before it came to life; otherwise that choice would be lost. */
+  function early(name: string): string | undefined {
+    if (typeof document === 'undefined') return undefined;
+    return document.querySelector<HTMLInputElement>(`input[name="${name}"]:checked`)?.value;
+  }
+  let place = $state<StartPlace>(PLACES.find((p) => p.id === early('place'))?.id ?? 'runway');
+  let hour = $state(Number(early('hour') ?? 19.7));
   let inside = $state(false);
   let rich = $state(false);
-  let mouse = $state(false);
+  let mouse = $state(early('hands') === 'true');
   let sound = $state(loadSettings());
   // The page is also built where there is no window to ask.
   let view = $state({ head: 1 });
@@ -102,7 +99,9 @@
   let ring = $state<HTMLElement>();
   let middle = $state<HTMLElement>();
   let message = $state('');
-  let progress = $state<Progress>({ loadedMB: 0, tiles: 0, waiting: 0 });
+  let progress = $state<Progress>(NOTHING);
+  let chart = $state.raw<Chart | null>(null);
+  let loading = $state<Loading>();
   let hud = $state<HudState | null>(null);
   let report = $state<BenchReport | null>(null);
   let stats = $state(false);
@@ -141,6 +140,8 @@
             if (at) ring.style.translate = `${at.x * 100}cqw ${at.y * 100}cqh`;
           },
           progress: (p) => (progress = p),
+          chart: (c) => (chart = c),
+          tile: (west, north, side) => loading?.tile(west, north, side),
           ready: () => (phase = 'flying'),
           report: (r) => {
             report = r;
@@ -203,7 +204,7 @@
       <h2>Choose a flight</h2>
       <fieldset>
         <legend>Start</legend>
-        {#each places as p (p.id)}
+        {#each PLACES as p (p.id)}
           <label class="choice">
             <input type="radio" name="place" value={p.id} bind:group={place} />
             <span><b>{p.name}</b><small>{p.text}</small></span>
@@ -303,6 +304,7 @@
           />
         </label>
       </fieldset>
+      <Stored />
       <button onclick={fly} disabled={!live}>Start the flight</button>
       {#each sheets as h (h.name)}
         <h3>{h.name}</h3>
@@ -328,10 +330,7 @@
       </p>
     </div>
   {:else if phase === 'loading'}
-    <div class="sheet" role="status">
-      <h2>Loading the Bay</h2>
-      <p>{progress.loadedMB.toFixed(0)} MB, {progress.tiles} map tiles ready</p>
-    </div>
+    <Loading bind:this={loading} {place} {progress} {chart} />
   {:else if phase === 'message'}
     <div class="sheet" role="alert">
       <h2>No flight right now</h2>

@@ -1,12 +1,13 @@
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { frameDivider, Governor, LEVELS } from '../../src/render/quality.ts';
-import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
-import { latToV } from '../../src/sim/math/mercator.ts';
+import { DEG, geoDeg, LocalFrame } from '../../src/sim/math/geo.ts';
+import { latToV, tileSpan, tileU, tileV, vToLat } from '../../src/sim/math/mercator.ts';
 import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
 import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
 import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
+import { MAP_RADIUS, settle } from '../../src/world/true-place.ts';
 import { boatAt, type HarborIndex, movers } from '../../src/world/harbors.ts';
 import {
   CAR_KINDS,
@@ -314,6 +315,7 @@ describe('cars', () => {
     points: Float32Array.from(points),
     deck: null,
     ground: null,
+    edges: null,
   });
 
   it('give a place the same number in both squares that share it', () => {
@@ -660,6 +662,7 @@ describe('roads', () => {
     points: Float32Array.from(flat.flat()),
     deck: Float32Array.of(5, 8, 5, 20, 20),
     ground: Float32Array.of(4.9, 0, 4.9, 0, 0),
+    edges: null,
   };
 
   it('become pieces that keep the row of dashes going', () => {
@@ -680,6 +683,62 @@ describe('roads', () => {
     expect(new Set(deck)).toEqual(new Set([5, 8, 20]));
     expect(foot).toBeCloseTo(-3);
     expect(Math.max(...b.index)).toBe(b.place.length / 3 - 1);
+  });
+
+  it('lean decks to the ground at both edges, and cars with them', () => {
+    const left = Float32Array.of(4, 8, 5, 20, 20);
+    const right = Float32Array.of(5.5, 8, 5, 20, 20);
+    const leaning = { ...part, edges: [left, right] as [Float32Array, Float32Array] };
+    const b = buildBridges(leaning, 400);
+    // Heights of the road across its first end, by the way from its middle.
+    const end = new Map<number, number>();
+    for (let k = 0; k < b.place.length; k += 3) {
+      if (b.look[k + 2] === 0 && b.look[k + 1] === 0) end.set(b.look[k]!, b.place[k + 1]!);
+    }
+    expect([...end.keys()].sort((p, q) => p - q).map((k) => end.get(k))).toEqual([4, 5, 5.5]);
+    // A side that lies in another deck has no rail.
+    const top = (open: number) => {
+      const high = {
+        ...part,
+        deck: Float32Array.of(9, 9, 9, 9, 9),
+        open: new Uint8Array(5).fill(open),
+      };
+      return Math.max(...buildBridges(high, 400).place.filter((_, k) => k % 3 === 1));
+    };
+    expect([top(0), top(1), top(3)].map((v) => Math.round(v * 10) / 10)).toEqual([9.9, 9.9, 9]);
+    const ways = carWays(leaning, 400, 0, 0, 1);
+    // The middle is at 5 m: a meter up from the left edge, half a meter on to the right one.
+    expect(ways.tilt[0]).toBeCloseTo(1 / 8.65);
+    expect(ways.tilt[1]).toBeCloseTo(0.5 / 8.65);
+    // The way begins to the east: south is to its right.
+    expect([ways.right[0], ways.right[1]].map((v) => Math.round(v!) + 0)).toEqual([0, 1]);
+  });
+});
+
+describe('places in map squares', () => {
+  it('are drawn where they truly are, out to the corners', () => {
+    for (const z of [15, 12, 11]) {
+      const [x, y] = [Math.floor(0.1603 * 2 ** z), Math.floor(0.3862 * 2 ** z)];
+      const span = tileSpan(z);
+      const middle = {
+        lat: vToLat(tileV(z, y) - span / 2),
+        lon: tileU(z, x) + span / 2,
+        height: 0,
+      };
+      const side = span * MAP_RADIUS * Math.cos(middle.lat);
+      const [u, v] = [0.97, 0.04];
+      const points = Float32Array.of(u * side, v * side);
+      settle(points, side, middle);
+      const there = new LocalFrame(middle).toLocal({
+        lat: vToLat(tileV(z, y) - (1 - v) * span),
+        lon: tileU(z, x) + u * span,
+        height: 0,
+      });
+      expect(points[0]! - side / 2).toBeCloseTo(there.x, 1);
+      expect(side / 2 - points[1]!).toBeCloseTo(there.z, 1);
+      // Without this a corner of a bridge square would be 11 m off.
+      if (z === 12) expect(Math.abs(points[1]! - v * side)).toBeGreaterThan(9);
+    }
   });
 });
 

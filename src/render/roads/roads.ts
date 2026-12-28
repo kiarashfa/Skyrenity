@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { counted } from '../../platform/data.ts';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
 import { latToV, tileSpan } from '../../sim/math/mercator.ts';
 import type { CarWays } from '../../world/cars.ts';
@@ -19,6 +20,7 @@ const BRIDGES = 14_000;
 const MARGIN = 2.2;
 
 interface Part extends Square {
+  bytes: number;
   id: string;
   url: string;
   bridges: boolean;
@@ -42,6 +44,8 @@ export class Roads {
   /** Told about the ways of each square that arrives, and about squares that go. */
   onWays: (square: Square, ways: CarWays | null) => void = () => {};
   waiting = 0;
+  /** Bytes of everything that the first picture needs from here. */
+  planned = 0;
   /** Counts up with every new bridge. */
   version = 0;
   private readonly parts: Part[] = [];
@@ -97,24 +101,28 @@ export class Roads {
     if (!index) return;
     this.uniforms.uRoadsSize.value.set(...SIZES);
     const add = (z: number, list: RoadIndex['tiles'], bridges: boolean) => {
-      for (const [x, y, tag] of list) {
+      for (const [x, y, tag, bytes] of list) {
         const id = `${bridges ? 'bridge_' : ''}${x}_${y}`;
         const url = new URL(`${address}${id}.${tag}.roads`, location.href).href;
-        this.parts.push({ ...square(z, x, y), id, url, bridges, state: 'idle', mesh: null });
+        this.parts.push({ ...square(z, x, y), id, url, bytes, bridges, state: 'idle', mesh: null });
       }
     };
     add(index.zoom, index.tiles, false);
     add(index.bridgeZoom, index.bridges, true);
     const byId = new Map(this.parts.map((p) => [p.id, p]));
-    this.worker = new Worker(new URL('../../world/road-worker.ts', import.meta.url), {
-      type: 'module',
-    });
+    this.worker = counted(
+      new Worker(new URL('../../world/road-worker.ts', import.meta.url), { type: 'module' }),
+    );
     this.worker.onmessage = (e: MessageEvent<RoadAnswer>) => {
       this.busy--;
       const part = byId.get(e.data.id)!;
       if ('error' in e.data) setTimeout(() => (part.state = 'idle'), 10_000);
       else this.ready.push({ part, answer: e.data });
     };
+  }
+
+  get later(): THREE.Material[] {
+    return [this.bridgeMaterial, this.cast, this.mapMaterial];
   }
 
   get settled(): boolean {
@@ -184,6 +192,7 @@ export class Roads {
       if (d > far) continue;
       if (p.state === 'idle') wanted.push({ p, d: p.bridges ? d * 0.2 : d });
       if (p.state !== 'here') this.waiting++;
+      if (this.count === 1) this.planned += p.bytes;
     }
     wanted.sort((a, b) => a.d - b.d);
     for (const { p } of wanted) {
@@ -195,7 +204,7 @@ export class Roads {
       const wide = bridges ? 8 : 1;
       const west = (middle.lon + Math.PI) / tile - wide / 2;
       const north = (Math.PI - latToV(middle.lat)) / tile - wide / 2;
-      const job: RoadJob = { id, url, side, bridges, west, north, wide };
+      const job: RoadJob = { id, url, side, lat: middle.lat, bridges, west, north, wide };
       this.worker!.postMessage(job);
     }
   }

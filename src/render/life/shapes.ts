@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { type Files, getData } from '../../platform/data.ts';
 
 /** Models of one kind of traffic in one file, see scripts/pipeline/bake.py. */
 export interface Shapes<Kind> {
@@ -13,14 +14,8 @@ export interface ShapePart {
   triangles: number;
 }
 
-export async function loadShapes<Kind>(folder: string, file: string): Promise<Shapes<Kind>> {
-  const [index, mesh] = await Promise.all(
-    ['index.json', file].map(async (name) => {
-      const reply = await fetch(folder + name);
-      if (!reply.ok) throw new Error(`The models in ${file} could not be loaded.`);
-      return reply;
-    }),
-  );
+export async function loadShapes<Kind>(files: Files, file: string): Promise<Shapes<Kind>> {
+  const [index, mesh] = await Promise.all(['index.json', file].map((name) => getData(files(name))));
   return {
     index: (await index!.json()) as Shapes<Kind>['index'],
     mesh: await mesh!.arrayBuffer(),

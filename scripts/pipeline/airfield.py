@@ -34,7 +34,7 @@ from scipy import ndimage, signal
 import airports
 import city
 from landmarks import Shape
-from tilemath import HALF
+from tilemath import HALF, workers
 from trees import places, unpack
 
 PLACES = ("small", "twin", "business", "jet", "heavy")
@@ -128,8 +128,40 @@ def template(kind, a):
     return t, np.hypot(x, y) * STEP <= r
 
 
+# Rows of an airport that are worked at once. The largest has 54 million cells: whole maps of numbers would not fit.
+ROWS = 800
+# Distances are told up to here, m.
+FAR = 120.0
+
+
+def strips(rows, beside):
+    """Parts of a map: first and last row, and the same with some more rows on both sides."""
+    for a in range(0, rows, ROWS):
+        b = min(rows, a + ROWS)
+        yield a, b, max(0, a - beside), min(rows, b + beside)
+
+
+def distance(mask):
+    """Way from each marked cell to the next one that is not marked, in m, at most FAR."""
+    out = np.full(mask.shape, FAR, np.float16)
+    for a, b, lo, hi in strips(len(mask), int(FAR / STEP)):
+        part = mask[lo:hi]
+        if not part.all():
+            out[a:b] = np.minimum(ndimage.distance_transform_edt(part)[a - lo : b - lo] * STEP, FAR)
+    return out
+
+
 def likeness(g, kind, turns):
     """The heading in which each place agrees best with an aircraft, and how well, from -1 to 1."""
+    best, which = np.zeros(g.shape, np.float32), np.zeros(g.shape, np.int8)
+    beside = max(template(kind, 2 * math.pi * k / turns)[0].shape[0] for k in range(turns))
+    for a, b, lo, hi in strips(len(g), beside):
+        one, two = likeness_part(g[lo:hi], kind, turns)
+        best[a:b], which[a:b] = one[a - lo : b - lo], two[a - lo : b - lo]
+    return best, which
+
+
+def likeness_part(g, kind, turns):
     best, which, spread = np.full(g.shape, -1, np.float32), np.zeros(g.shape, np.int8), None
     for k in range(turns):
         t, near = template(kind, 2 * math.pi * k / turns)
@@ -164,7 +196,7 @@ class Field:
         self.w, self.h = (int(v * h["cell"] / STEP) for v in h["size"])
         x = self.low[0] + (np.arange(self.w) + 0.5) * STEP
         y = self.low[1] + (np.arange(self.h) + 0.5) * STEP
-        self.x, self.y = np.meshgrid(x.astype(np.float32), y.astype(np.float32))
+        self.x, self.y = np.meshgrid(x.astype(np.float32), y.astype(np.float32), copy=False)
         small = min(r["width"] for r in self.runways) < 30
         self.rolled, self.apron = self.blank(), self.blank()
         for pts, wide, kind in self.lines:
@@ -283,9 +315,9 @@ class Field:
     def find_small(self):
         """Small aircraft in the aerial picture."""
         pictures = airports.Pictures(self.raw)
-        zone = ndimage.binary_dilation(self.apron | ((ndimage.distance_transform_edt(~self.rolled) * STEP < 90) & self.inside), iterations=2)
-        cut = np.nonzero(zone)
-        j0, j1, i0, i1 = cut[0].min(), cut[0].max() + 1, cut[1].min(), cut[1].max() + 1
+        zone = ndimage.binary_dilation(self.apron | ((distance(~self.rolled) < 90) & self.inside), iterations=2)
+        rows, columns = np.flatnonzero(zone.any(1)), np.flatnonzero(zone.any(0))
+        j0, j1, i0, i1 = rows[0], rows[-1] + 1, columns[0], columns[-1] + 1
         x, y = self.x[j0:j1, i0:i1], self.y[j0:j1, i0:i1]
         g, tint = np.zeros(x.shape, np.float32), np.zeros(x.shape, np.float32)
         for k in range(0, len(g), 400):
@@ -295,7 +327,7 @@ class Field:
         # Grass is no place to park, and runways, taxiways and roofs are none either.
         tint = ndimage.median_filter(tint[::4, ::4], 9)
         tint = np.repeat(np.repeat(tint, 4, 0), 4, 1)[: g.shape[0], : g.shape[1]]
-        way = ndimage.distance_transform_edt(~self.built[j0:j1, i0:i1]) * STEP
+        way = distance(~self.built[j0:j1, i0:i1])
         free = zone[j0:j1, i0:i1] & ~ndimage.binary_erosion(self.rolled[j0:j1, i0:i1], iterations=3) & (way > 3) & (tint < 24)
         # Taxiways are wider than the map says, and full of marks.
         self.large = any(t.get("aeroway") == "jet_bridge" for t, _ in self.map)
@@ -305,8 +337,9 @@ class Field:
                 self.stroke(taxi, pts, 64 if self.large else 26)
         free &= ~np.asarray(taxi)[j0:j1, i0:i1]
         for r in self.runways:
-            s, t = airports.along(r, x, y)
-            free &= ~((np.abs(t) < r["width"] / 2 + 12) & (s > -120) & (s < r["length"] + 120))
+            for a, b, *_ in strips(len(free), 0):
+                s, t = airports.along(r, x[a:b], y[a:b])
+                free[a:b] &= ~((np.abs(t) < r["width"] / 2 + 12) & (s > -120) & (s < r["length"] + 120))
         found = []
         for kind, turns in (("small", 24), ("twin", 24), ("business", 32)):
             best, which = likeness(g, kind, turns)
@@ -361,7 +394,7 @@ class Field:
 
     def find_stands(self):
         """Airliners on the mapped stands: those with a jet bridge first."""
-        away = ndimage.distance_transform_edt(~self.built) * STEP
+        away = distance(~self.built)
         bridges = [p for t, p in self.map if t.get("aeroway") == "jet_bridge"]
         stands = []
         for tags, p in self.map:
@@ -486,10 +519,10 @@ class Field:
 
     def masts(self):
         """Tall lamps along the edges of the aprons."""
-        inside = ndimage.distance_transform_edt(self.apron) * STEP
-        roll = ndimage.distance_transform_edt(~self.rolled) * STEP
-        wall = ndimage.distance_transform_edt(~self.built) * STEP
-        busy = ndimage.distance_transform_edt(~self.taken) * STEP
+        inside = distance(self.apron)
+        roll = distance(~self.rolled)
+        wall = distance(~self.built)
+        busy = distance(~self.taken)
         large = any(t.get("aeroway") == "jet_bridge" for t, _ in self.map)
         good = self.apron & (roll > (16 if large else 7)) & (busy > 5) & (((wall > 5) & (wall < 9)) | ((inside > 1) & (inside < 4) & (wall > 4)))
         j, i = np.nonzero(good)
@@ -680,7 +713,7 @@ class Field:
         if not spots:
             r = max(self.runways, key=lambda r: r["length"])
             normal, spots = np.array([-r["way"][1], r["way"][0]]), []
-            near = ndimage.distance_transform_edt(~(self.rolled | self.apron | self.built)) * STEP
+            near = distance(~(self.rolled | self.apron | self.built))
             for way in (0.25, 0.75):
                 for off in (55, -55, 70, -70, 90, -90):
                     q = r["start"] + r["way"] * r["length"] * way + normal * (off + math.copysign(r["width"] / 2, off))
@@ -732,7 +765,7 @@ class Field:
 
     def roofs(self):
         """Machines on the flat roofs of terminals."""
-        beside = ndimage.distance_transform_edt(~self.apron) * STEP
+        beside = distance(~self.apron)
         for pts, foot, high, style in self.houses:
             x, y = pts[:, 0], pts[:, 1]
             area = 0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
@@ -754,8 +787,9 @@ class Field:
                         self.shape.add(c, [(0, 1, 2), (0, 2, 3)], color)
             im = self.blank()
             self.fill(im, pts)
-            deep = ndimage.distance_transform_edt(np.asarray(im)) * STEP
-            b, a = np.nonzero(deep > 7)
+            (a0, b0), (a1, b1) = (np.clip(((v - self.low) / STEP).astype(int) + k, 0, (self.w, self.h)) for v, k in ((pts.min(0), -2), (pts.max(0), 3)))
+            b, a = np.nonzero(ndimage.distance_transform_edt(np.pad(np.asarray(im)[b0:b1, a0:a1], 1))[1:-1, 1:-1] * STEP > 7)
+            b, a = b + b0, a + a0
             if not len(a):
                 continue
             edge = pts - np.roll(pts, 1, 0)
@@ -842,13 +876,16 @@ def main():
     pack, raw = Path(a.pack), Path(a.raw)
     entries = json.loads((pack / "airports" / "index.json").read_text("utf-8"))
     wanted = [e for e in entries if not a.only or e["ident"] in a.only.split(",")]
-    with ProcessPoolExecutor(min(6, len(wanted)), initializer=begin, initargs=(pack, raw)) as pool:
+    # The large ones take longest and go first.
+    wanted.sort(key=lambda e: -(pack / "airports" / e["file"]).stat().st_size)
+    # A large airport needs gigabytes, which only a new process gives back for certain.
+    with ProcessPoolExecutor(workers(min(6, len(wanted))), initializer=begin, initargs=(pack, raw), max_tasks_per_child=1) as pool:
         for ident, data, told in pool.map(furnish, wanted):
             for old in (pack / "airports").glob(f"{ident.lower()}.*.things"):
                 old.unlink()
             name = f"{ident.lower()}.{hashlib.sha256(data).hexdigest()[:10]}.things"
             (pack / "airports" / name).write_bytes(data)
-            next(e for e in entries if e["ident"] == ident)["things"] = name
+            next(e for e in entries if e["ident"] == ident).update(things=name, thingsBytes=len(data))
             print(f"{ident}: {told}", flush=True)
     (pack / "airports" / "index.json").write_text(json.dumps(entries, separators=(",", ":")), "utf-8")
 

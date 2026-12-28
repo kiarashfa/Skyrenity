@@ -180,7 +180,8 @@ export class Grass {
   readonly stats = { patches: 0 };
   private readonly map: THREE.WebGLRenderTarget;
   private readonly painter: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
-  private readonly scene = new THREE.Scene();
+  /** What the map of the grass is painted from. */
+  readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera();
   private readonly rings: {
     mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;

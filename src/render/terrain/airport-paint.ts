@@ -38,6 +38,7 @@ export class AirportPaint {
     uMarkSize: { value: new THREE.Vector4() },
     uMarkMargin: { value: 0 },
     uRunways: { value: 0 },
+    uPale: { value: 0 },
     /** Start and direction; length, half width, first row, rows. */
     uRunwayA: { value: Array.from({ length: MAX_RUNWAYS }, () => new THREE.Vector4()) },
     uRunwayB: { value: Array.from({ length: MAX_RUNWAYS }, () => new THREE.Vector4()) },
@@ -170,6 +171,8 @@ export class AirportPaint {
     u.uMarkSize.value.set(1 / size[0], 1 / size[1], cell, before);
     u.uMarkMargin.value = margin;
     u.uRunways.value = Math.min(MAX_RUNWAYS, h.runways.length);
+    // Small fields are of asphalt, however pale the sun has made it.
+    u.uPale.value = Math.max(0, ...h.runways.map((r) => r.length)) < 2100 ? 0.25 : 0;
     h.runways.slice(0, MAX_RUNWAYS).forEach((r, k) => {
       const [x, y] = [r.start[0] - h.low[0], r.start[1] - h.low[1]];
       u.uRunwayA.value[k]!.set(x, y, r.way[0], r.way[1]);
@@ -196,6 +199,7 @@ uniform vec2 uToneSize;
 uniform vec4 uMarkSize;
 uniform float uMarkMargin;
 uniform int uRunways;
+uniform float uPale;
 uniform vec4 uRunwayA[${MAX_RUNWAYS}];
 uniform vec4 uRunwayB[${MAX_RUNWAYS}];
 
@@ -208,6 +212,27 @@ float edgeAt(float v) {
 }
 float paintAt(float v) {
   return (v * 255.0 - 128.0) / 127.0 * 4.0 * uMarkSize.z;
+}
+
+/**
+ * Way to the nearest taxi line, m. Each cell knows the way to its own nearest line. Where lines meet, ways to
+ * different ones cannot be blended: every cell around the place is asked for itself, and the nearest line counts.
+ */
+float taxiLine(vec2 uv) {
+  float cell = uAreaSize.z;
+  vec2 size = vec2(textureSize(uArea, 0));
+  vec2 at = uv * size - 0.5;
+  ivec2 low = ivec2(floor(at));
+  vec2 f = at - vec2(low);
+  float best = 1.0e3;
+  for (int k = 0; k < 4; k++) {
+    ivec2 q = ivec2(k & 1, k >> 1);
+    vec2 way = (texelFetch(uArea, clamp(low + q, ivec2(0), ivec2(size) - 1), 0).gb * 255.0 - 128.0) / 127.0 * 4.0 * cell;
+    float far = length(way);
+    // Right on a line the direction to it says nothing: the other cells know better.
+    if (far > 0.3 * cell) best = min(best, abs(far + dot(vec2(q) - f, way / far) * cell));
+  }
+  return best;
 }
 
 /**
@@ -242,11 +267,21 @@ float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float 
   vec4 tone = textureLod(uTone, p * uToneSize, 0.0);
   // The same step from picture to surface color as for the aerial picture.
   vec3 own = fromPhoto(tone.rgb);
+  // The picture is blurred and holds shadows and haze. It only decides between asphalt and concrete;
+  // of its own stains a little stays.
+  float bright = dot(own, vec3(0.2126, 0.7152, 0.0722));
+  float cement = smoothstep(0.19, 0.225, bright - uPale);
+  vec3 even = mix(vec3(0.128, 0.127, 0.126), vec3(0.252, 0.243, 0.226), cement);
+  own = mix(even, own * mix(1.0, dot(even, vec3(0.2126, 0.7152, 0.0722)) / max(bright, 0.02), 0.5), 0.34);
   vec3 surface = mix(color, own, tone.a);
   float close = 1.0 - smoothstep(30.0, 400.0, dist);
   surface *= 1.0 + (grain * 0.16 + wear * 0.22) * close;
   // Concrete is cast in slabs: thin joints, and each slab a little different.
-  float slabs = smoothstep(0.17, 0.24, dot(own, vec3(0.2126, 0.7152, 0.0722))) * tone.a * (1.0 - smoothstep(120.0, 700.0, dist));
+  float slabs = cement * tone.a * (1.0 - smoothstep(120.0, 700.0, dist));
+  // Fields of slabs that were cast or mended together differ a little, which still shows from afar.
+  vec2 field = floor(p / vec2(36.6, 24.4));
+  float cast_ = fract(sin(dot(field, vec2(39.346, 11.135))) * 24634.6345) - 0.5;
+  surface *= 1.0 + 0.11 * cast_ * cement * tone.a * (1.0 - smoothstep(8.0, 24.0, foot));
   if (slabs > 0.0) {
     vec2 q = p / 6.1;
     vec2 away = (0.5 - abs(fract(q) - 0.5)) * 6.1;
@@ -271,8 +306,9 @@ float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float 
   }
   if (area.a >= 0.004 && (on < 0 || abs(place.y) > uRunwayB[on].y)) {
     vec2 way = (area.gb * 255.0 - 128.0) / 127.0 * 4.0 * uAreaSize.z;
-    float off = length(way);
-    vec2 to = way / max(off, 1.0e-3);
+    float blended = length(way);
+    vec2 to = way / max(blended, 1.0e-3);
+    float off = detail < 0.5 ? taxiLine(uv) : blended;
     float across = max(length(vec2(dot(px, to), dot(py, to))), 1.0e-3);
     float line = clamp((uAreaSize.w * 0.5 + across * 0.5 - off) / across, 0.0, 1.0) * min(1.0, uAreaSize.w / across);
     line = mix(line, area.a, smoothstep(0.5, 1.5, foot / uAreaSize.z));

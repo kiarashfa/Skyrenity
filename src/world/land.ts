@@ -1,3 +1,5 @@
+import { getData } from '../platform/data.ts';
+
 /** Where the coarse map of the region lies, edges in radians on the map (east and north grow). */
 export interface LandEntry {
   file: string;
@@ -9,6 +11,8 @@ export interface LandEntry {
   /** Depth, shore and openness of the water, and small aerial pictures, both with the same edges. */
   sea?: string;
   color?: string;
+  /** The region as a shaded map, for screens that show where a flight takes place. */
+  chart?: string;
 }
 
 /** The whole region coarsely, see scripts/pipeline/land.py. Row 0 lies in the north. */
@@ -86,11 +90,7 @@ export async function loadLand(
   entry: LandEntry | undefined,
 ): Promise<Land | null> {
   if (!entry) return null;
-  const get = async (file: string) => {
-    const reply = await fetch(address + file);
-    if (!reply.ok) throw new Error('The map of the region could not be loaded.');
-    return reply;
-  };
+  const get = (file: string) => getData(address + file);
   const [land, sea, color] = await Promise.all([
     get(entry.file).then(async (r) => readLand(await r.arrayBuffer(), entry)),
     entry.sea ? get(entry.sea).then(async (r) => readSea(await r.arrayBuffer())) : undefined,

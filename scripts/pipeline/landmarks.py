@@ -150,9 +150,12 @@ def golden_gate(length):
         for v0, v1 in ((-343, -440), (length + 343, length + 430)):
             s.beam((x, v0, 71), (x, v1, 48), 1.0, 1.0, ORANGE)
     truss(s, -343, length + 343, across, lambda y: deck(y) - 0.4, 7.6, 7.62, ORANGE)
-    for y in (-343, -446, length + 343, length + 420):
-        for x in (-across - 3, across + 3):
-            s.block(x, y, 7, 13, 0, 84 if abs(y) < length + 400 and y != -446 else 74, CONCRETE)
+    # The four pairs of pylons, and the blocks between and behind them that hold the cables.
+    for y, x, z in ((-343, across + 3, 84), (-455, across + 3, 74), (length + 345, across + 3, 84), (length + 445, 21.5, 74)):
+        for side in (-x, x):
+            s.block(side, y, 7, 11, 0, z, CONCRETE)
+    s.block(-1, -510, 40, 100, 0, deck(-510) - 1.6, CONCRETE)
+    s.block(0, length + 396, 48, 90, 0, deck(length + 396) - 1.6, CONCRETE)
     # The arch over the old fort.
     for x in (-across, across):
         a = np.linspace(-1, 1, 15)
@@ -160,6 +163,38 @@ def golden_gate(length):
         for v in a[1:-1]:
             s.beam((x, -394.5 + 48 * v, 14 + 42 * (1 - v * v)), (x, -394.5 + 48 * v, 60), 0.7, 0.7, ORANGE)
     truss(s, -446, -343, across, lambda y: 62.0, 6, 7.6, ORANGE)
+    return s
+
+
+def zampa_bridge(length):
+    """The western bridge over the Carquinez Strait. Origin at the southern tower on the water, ahead is north."""
+    s = Shape()
+    ends = (-147, length + 181)
+    deck = lambda y: float(np.interp(y, [ends[0], -90, 90, 274, 454, 638, 818, ends[1]], [51, 52, 52, 55, 55, 57, 57, 60.5]))
+    foot, top = 17.3, 14.6
+    for y in (0, length):
+        for side in (-1, 1):
+            s.beam((side * foot, y, 2), (side * top, y, 124), 4.4, 7.5, CONCRETE)
+            s.block(side * top, y, 3.4, 5.4, 124, 126, CONCRETE)
+        for z, high in ((deck(y) - 5.5, 5.5), (116, 6.5)):
+            s.beam((-foot + 1, y, z), (foot - 1, y, z), 5.0, high, CONCRETE)
+        s.block(0, y, 46, 19, -20, 4, CONCRETE)
+    for x in (-top, top):
+        stops = [(ends[0], deck(ends[0]) + 1), (0, 126), (length, 126), (ends[1], deck(ends[1]) + 1)]
+        for a, b in zip(stops, stops[1:]):
+            main = a[1] == b[1]
+            way, z = hang(a, b, deck((a[0] + b[0]) / 2) + 5 if main else min(a[1], b[1]) - 1, 32 if main else 9)
+            s.line([(x, v, h) for v, h in zip(way, z)], 0.7, WHITE)
+            for v in np.arange(a[0] + 12.4, b[0] - 5, 12.4):
+                h = float(np.interp(v, way, z))
+                if h > deck(v) + 1:
+                    s.beam((x, v, deck(v) - 1), (x, v, h), 0.22, 0.22, WHITE)
+    for x, y, z in ((0, ends[0], deck(ends[0]) - 2), (0, ends[1], deck(ends[1]) - 2)):
+        s.block(x, y, 34, 16, 0, z, CONCRETE)
+    # The deck is one closed box of steel.
+    way = np.linspace(*ends, 45)
+    for a, b in zip(way, way[1:]):
+        s.beam((0, a, deck(a) - 2.6), (0, b, deck(b) - 2.6), 29.0, 3.0, SILVER)
     return s
 
 
@@ -380,6 +415,7 @@ def meters(a, b):
 
 
 SOUTH, NORTH = (37.81402, -122.47790), (37.82550, -122.47924)
+STRAIT_SOUTH, STRAIT_NORTH = (38.05775, -122.22614), (38.06430, -122.22659)
 CITY_END, ISLAND = (37.78890, -122.38780), (37.80730, -122.36820)
 ON_WATER = 0.0
 
@@ -443,10 +479,42 @@ def small_tower():
     return s
 
 
+def portal(wide, deck):
+    """The mouth of a tunnel. Origin on the road at its end, ahead is into the hill; `deck` is the height of a road above the ground."""
+    s, side = Shape(), wide / 2 + 1.0
+    z = deck
+    for x in (-side, side):
+        s.block(x, 2.5, 2.0, 7.0, -6.0, z + 6.4, CONCRETE)
+        # Walls that hold the slope back.
+        s.beam((x, -1.0, z / 2 - 1.0), (x * 1.25, -9.0, z / 2 - 2.0), 0.8, max(5.0, z + 5.0), CONCRETE)
+    s.block(0, 2.5, 2 * side + 2.0, 7.4, z + 5.4, z + 8.6, CONCRETE)
+    s.block(0, 2.5, 2 * side + 3.0, 8.0, z + 8.6, z + 9.2, (150, 145, 136))
+    s.block(0, 4.6, 2 * side, 1.0, -6.0, z + 5.6, (16, 17, 19))
+    return s
+
+
+def tunnels(raw):
+    """Mouths of all longer tunnels of larger roads: place, direction into the hill, shape."""
+    import roads
+
+    decks = np.load(raw / "decks.npy") if (raw / "decks.npy").exists() else np.zeros((0, 3))
+    for kind, p, _, _ in roads.read_ways(raw, tunnels=True):
+        scale = roads.scale_at(p[0, 1])
+        if kind > 5 or np.hypot(*np.diff(p, axis=0).T).sum() * scale < 100:
+            continue
+        for q in (p, p[::-1]):
+            on = q[np.argmax(np.hypot(*(q - q[0]).T) * scale > 12)] - q[0]
+            lat, lon = math.degrees(math.atan(math.sinh(q[0, 1] / HALF * math.pi))), q[0, 0] / HALF * 180
+            near = decks[np.hypot(*(decks[:, :2] - q[0]).T) * scale < 14]
+            yield (lat, lon), math.degrees(math.atan2(on[1], on[0])), roads.WIDTHS[kind], near
+
+
 def all_landmarks():
     """Name, place, direction of "ahead" from the east in degrees, height of the foot (None: the ground), shape."""
     length, way = meters(SOUTH, NORTH)
     yield "golden-gate-bridge", SOUTH, way, ON_WATER, golden_gate(length)
+    length, way = meters(STRAIT_SOUTH, STRAIT_NORTH)
+    yield "zampa-bridge", STRAIT_SOUTH, way, ON_WATER, zampa_bridge(length)
     length, way = meters(CITY_END, ISLAND)
     yield "bay-bridge", CITY_END, way, ON_WATER, bay_bridge((270, 974, 1730, 2434), 1353, length)
     yield "bay-bridge-east", (37.81527, -122.35851), 35.8, ON_WATER, new_span()
@@ -484,7 +552,14 @@ def main():
     index = json.loads((folder / "index.json").read_text("utf-8"))
     ground = city.Ground(folder, Path(a.raw), index)
     data, entries = b"SKL2", []
-    for name, (lat, lon), way, foot, shape in all_landmarks():
+    every = list(all_landmarks())
+    for (lat, lon), way, wide, near in tunnels(Path(a.raw)):
+        m = np.array([[lon / 180 * HALF, math.asinh(math.tan(math.radians(lat))) / math.pi * HALF]])
+        level = float(ground.height(m[:, 0], m[:, 1])[0])
+        # A road on a bridge can lead into the hill well above the ground.
+        deck = max(0.0, float(near[:, 2].max()) - level) if len(near) else 0.0
+        every.append(("tunnel", (lat, lon), way, None, portal(wide, deck if deck > 2.5 else 0.0)))
+    for name, (lat, lon), way, foot, shape in every:
         points = np.array(shape.points)
         t = math.radians(way)
         east = points[:, 1] * math.cos(t) + points[:, 0] * math.sin(t)

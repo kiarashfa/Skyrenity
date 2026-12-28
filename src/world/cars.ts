@@ -1,4 +1,4 @@
-import type { RoadPart } from './roads.ts';
+import { deckHalf, PAINT, type RoadPart } from './roads.ts';
 
 /** Longest step between two points of a way that cars follow, m: the ground is not flat between them. */
 const STEP = 24;
@@ -15,6 +15,10 @@ export interface CarWays {
   along: Float32Array<ArrayBuffer>;
   /** Height of a deck above the sea, m; NaN where the ground tells. */
   deck: Float32Array<ArrayBuffer>;
+  /** How much the left and the right half of the road rise to the right, m for each m; NaN where the ground tells. */
+  tilt: Float32Array<ArrayBuffer>;
+  /** Direction to the right of the way: x and z. */
+  right: Float32Array<ArrayBuffer>;
   /** Number that belongs to the place of the first and of the last point, the same in all squares. */
   start: Float32Array<ArrayBuffer>;
   end: Float32Array<ArrayBuffer>;
@@ -37,18 +41,20 @@ export function carWays(
   west: number,
   north: number,
   wide: number,
+  filed: Float32Array = roads.points,
 ): CarWays {
   const [place, along, deck]: [number[], number[], number[]] = [[], [], []];
+  const [tilt, right]: [number[], number[]] = [[], []];
   const [first, count, kinds]: [number[], number[], number[]] = [[], [], []];
   const [start, end]: [number[], number[]] = [[], []];
   const p = roads.points;
   for (let w = 0, from = 0; w < roads.count.length; from += roads.count[w]!, w++) {
     const kind = roads.kind[w]!;
-    if (kind === 7 || kind === 8 || kind === 9) continue;
+    if (kind === 7 || kind === 8 || kind === 9 || kind >= PAINT) continue;
     const n = roads.count[w]!;
     const at = (i: number) => [p[2 * (from + i)]!, p[2 * (from + i) + 1]!] as const;
     const mark = (i: number) => {
-      const [x, y] = at(i);
+      const [x, y] = [filed[2 * (from + i)]!, filed[2 * (from + i) + 1]!];
       const [u, v] = [west + (x / side) * wide, north + (1 - y / side) * wide];
       return luck(Math.round(u * 300), Math.round(v * 300));
     };
@@ -67,6 +73,20 @@ export function carWays(
         const d = roads.deck;
         const before = d ? d[from + Math.max(0, i - 1)]! : NaN;
         deck.push(d ? before + (d[from + i]! - before) * f : NaN);
+        const e = roads.edges;
+        for (const half of [0, 1] as const) {
+          const lean = (q: number) => {
+            if (!d) return NaN;
+            const edge = e ? e[half][from + q]! - d[from + q]! : 0;
+            return (half ? edge : -edge) / deckHalf(kind);
+          };
+          const was = lean(Math.max(0, i - 1));
+          tilt.push(was + (lean(i) - was) * f);
+        }
+        // The first point looks along the step after it, all others along the one before.
+        const [c, g] = i ? [x - a, y - b] : [at(1)[0] - x, at(1)[1] - y];
+        const step = Math.hypot(c, g) || 1;
+        right.push(g / step, c / step);
         points++;
       }
       way += long;
@@ -83,6 +103,8 @@ export function carWays(
     place: Float32Array.from(place),
     along: Float32Array.from(along),
     deck: Float32Array.from(deck),
+    tilt: Float32Array.from(tilt),
+    right: Float32Array.from(right),
     start: Float32Array.from(start),
     end: Float32Array.from(end),
   };
@@ -139,6 +161,7 @@ export const FLOWS: readonly (Flow | null)[] = [
   null,
   null,
   null,
+  { gap: 420, speed: 19, lanes: [1.9], oneWay: false },
 ];
 
 /** Number of cars on a way between these two marks, not a whole one: its rest is that of the marks. */

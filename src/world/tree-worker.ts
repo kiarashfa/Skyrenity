@@ -1,3 +1,4 @@
+import { getData } from '../platform/data.ts';
 import { pictureLevels } from './bc1.ts';
 import { halvePlain, packChannel } from './bc4.ts';
 import { pictureType, readTile } from './tile-decode.ts';
@@ -14,7 +15,7 @@ export interface TreeJob {
 
 /** The pictures of all kinds of trees, one square below the other. */
 export interface TreePictureJob {
-  pictures: string;
+  pictures: Blob;
   size: number;
   count: number;
   levels: number;
@@ -30,9 +31,7 @@ const COLORS = 256;
 let pen: OffscreenCanvasRenderingContext2D | null = null;
 
 async function load(url: string): Promise<ArrayBuffer> {
-  const reply = await fetch(url);
-  if (!reply.ok) throw new Error(`${reply.status} for ${url}`);
-  return reply.arrayBuffer();
+  return (await getData(url)).arrayBuffer();
 }
 
 /** Heights and colors of the ground, from the same files that the ground is drawn from. */
@@ -59,7 +58,7 @@ async function plant(job: TreeJob): Promise<void> {
 /** Packs the pictures for the graphics chip: color blocks for directions, the last channel apart. */
 async function pictures(job: TreePictureJob): Promise<void> {
   const { size, count, packed } = job;
-  const image = await createImageBitmap(new Blob([await load(job.pictures)]), {
+  const image = await createImageBitmap(job.pictures, {
     colorSpaceConversion: 'none',
     premultiplyAlpha: 'none',
   });

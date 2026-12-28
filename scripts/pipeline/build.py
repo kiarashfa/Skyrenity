@@ -32,7 +32,7 @@ import airports
 import land
 import sea
 from fetch import CELLS, INFRARED_ZOOM, ROOT_ZOOM, ancestor, cover_tile, height_blocks
-from tilemath import HALF, bounds, leaves, region_areas, required_tiles, tile_size
+from tilemath import HALF, bounds, leaves, region_areas, required_tiles, tile_size, workers
 
 SIDE = CELLS + 3
 # Cells around a tile that take part in telling sea from land.
@@ -40,6 +40,8 @@ MARGIN = 12
 # Cells along the edge of the map of ground kinds.
 KINDS_SIDE = 64
 WATER_MIN_AREA = 20000
+# Land this far from any water on all sides is no bridge, in cells of the land cover (about 7.5 m).
+WIDE = 14
 PIT_MAX_AREA = 100000
 VOID_COLOR = (14, 32, 44)
 
@@ -80,23 +82,39 @@ def cover_picture(raw, z, x, y):
     return ((a == 80) | (a == 0)).astype(np.float32)
 
 
-def cover_water(raw, tile):
-    """Share of water at each height sample of a tile and its margin, from land cover."""
-    z, x, y = cover_tile(tile)
-    up = tile[0] - z
-    pad = 128
+@lru_cache(64)
+def cover_around(raw, z, x, y, pad=128):
+    """A land cover tile with a wide margin from its neighbors, so that two tiles see the same on their edge."""
     wet = np.pad(cover_picture(raw, z, x, y), pad, mode="edge")
-    # The neighbors, so that two tiles see the same on their common edge.
     for i, mine_x, theirs_x in ((-1, slice(0, pad), slice(-pad, None)), (0, slice(pad, -pad), slice(None)), (1, slice(-pad, None), slice(0, pad))):
         for j, mine_y, theirs_y in ((-1, slice(0, pad), slice(-pad, None)), (0, slice(pad, -pad), slice(None)), (1, slice(-pad, None), slice(0, pad))):
             if (i or j) and (near := cover_picture(raw, z, x + i, y + j)) is not None:
                 wet[mine_y, mine_x] = near[theirs_y, theirs_x]
+    return wet
+
+
+@lru_cache(64)
+def wide_land(raw, z, x, y):
+    """Where land cover shows land that is wide in all directions, unlike bridges and piers."""
+    dry = cover_around(raw, z, x, y) < 0.5
+    # Opening by way of distances: much faster than with the disk itself.
+    core = ndimage.distance_transform_edt(np.pad(dry, 1, mode="edge"))[1:-1, 1:-1] > WIDE
+    if not core.any():
+        return np.zeros(dry.shape, np.float32)
+    return (ndimage.distance_transform_edt(~core) <= WIDE).astype(np.float32)
+
+
+def sample_cover(raw, tile, picture):
+    """Values of a land cover picture at each height sample of a tile and its margin."""
+    z, x, y = cover_tile(tile)
+    up, pad = tile[0] - z, 128
+    a = picture(raw, z, x, y)
     size = 512 / 2**up
     left, top = (tile[1] - (x << up)) * size, (tile[2] - (y << up)) * size
     at = (np.arange(SIDE + 2 * MARGIN) - 1 - MARGIN) * size / CELLS - 0.5 + pad
     if size >= 512:
-        wet = ndimage.uniform_filter(wet, 4)
-    return ndimage.map_coordinates(wet, np.meshgrid(at + top, at + left, indexing="ij"), order=1, mode="nearest")
+        a = ndimage.uniform_filter(a, 4)
+    return ndimage.map_coordinates(a, np.meshgrid(at + top, at + left, indexing="ij"), order=1, mode="nearest")
 
 
 @lru_cache(16)
@@ -129,15 +147,19 @@ def deep_water(raw, tile):
 def settle_water(args):
     """Joins both signs of water and lays the sea flat."""
     raw, tile, h, level = args
-    wet = cover_water(raw, tile) > 0.5
+    wet = sample_cover(raw, tile, cover_around) > 0.5
     # Large roofs and aprons can be level too: land cover has to know water close by.
     level = level & ndimage.binary_dilation(wet, iterations=max(2, 2 ** (tile[0] - 13)))
     low = ndimage.minimum_filter(h, 9)
     # Waves and stray values in the height data over the sea. Lakes are level already, but some
     # surveys also give the open sea one level value far below zero, which was cut off at LOWEST.
     # Bridges hide that value from the land cover, so it always counts as sea.
-    # The map of the sea floor also sees through them: low ground over deep water is no ground.
-    sea = (wet & ~level & ((h < 2.5) | (low < 1))) | (h < LOWEST + 0.5) | (deep_water(raw, tile) & (h < 1.5) & ~level)
+    # The map of the sea floor also sees through them: low ground over deep water is no ground. It also
+    # holds the land itself, though, and farmland behind levees can lie deeper than that: it is wide.
+    deep = deep_water(raw, tile) & (h < 1.5) & ~level
+    if deep.any():
+        deep &= sample_cover(raw, tile, wide_land) < 0.5
+    sea = (wet & ~level & ((h < 2.5) | (low < 1))) | (h < LOWEST + 0.5) | deep
     h = np.where(sea, 0, h).astype(np.float32)
     # Small pits right beside the water are errors of the source. Dry land below the sea, behind
     # its levees, is wide or does not touch the water.
@@ -266,6 +288,49 @@ def smooth(low, high, v):
     return t * t * (3 - 2 * t)
 
 
+# Yards, walks and lots reach this far from a building, m.
+YARDS = 38.0
+
+
+@lru_cache(1)
+def building_boxes(raw):
+    """Boxes of all buildings on the map in meters, sorted by the column of level 13 of their middle."""
+    import pyarrow.parquet as pq
+
+    file = raw / "shapes" / "buildings.parquet"
+    if not file.exists():
+        return np.zeros((0, 4), np.float32), np.zeros(0, np.int64)
+    b = pq.read_table(file, columns=["bbox"])["bbox"].combine_chunks()
+    lon = lambda name: np.asarray(b.field(name), np.float64) / 180 * HALF
+    lat = lambda name: np.arcsinh(np.tan(np.radians(np.asarray(b.field(name), np.float64)))) / np.pi * HALF
+    boxes = np.stack([lon("xmin"), lat("ymin"), lon("xmax"), lat("ymax")], 1)
+    column = np.floor(((boxes[:, 0] + boxes[:, 2]) / 2 + HALF) / tile_size(13)).astype(np.int64)
+    order = np.argsort(column, kind="stable")
+    return boxes[order], column[order]
+
+
+def beside_buildings(raw, tile, n):
+    """Which cells of a tile, n on each side, lie close to a building."""
+    boxes, column = building_boxes(raw)
+    west, south, east, north = bounds(*tile)
+    cell = (east - west) / n
+    meter = math.cosh((south + north) / 2 / HALF * math.pi)
+    pad = int(YARDS * meter / cell) + 2
+    first, last = ((v + HALF) // tile_size(13) for v in (west - tile_size(13) / 2, east + tile_size(13) / 2))
+    near = boxes[slice(*np.searchsorted(column, [first, last + 1]))]
+    out = pad * cell
+    near = near[(near[:, 0] < east + out) & (near[:, 2] > west - out) & (near[:, 1] < north + out) & (near[:, 3] > south - out)]
+    free = np.ones((n + 2 * pad, n + 2 * pad), bool)
+    for x0, y0, x1, y1 in near:
+        i, j = (max(0, int((v - west) / cell) + pad) for v in (x0, x1))
+        k, l = (max(0, int((north - v) / cell) + pad) for v in (y1, y0))
+        free[k : l + 1, i : j + 1] = False
+    if free.all():
+        return np.zeros((n, n), np.float32)
+    away = ndimage.distance_transform_edt(free)[pad:-pad, pad:-pad] * cell / meter
+    return 1 - smooth(YARDS * 0.6, YARDS, away)
+
+
 def ground_kinds(args):
     """
     Shares of green plants, trees, pavement and bare ground in each cell of a tile. Living plants are
@@ -303,7 +368,12 @@ def ground_kinds(args):
     shaded = (1 - smooth(50, 85, light)) * (1 - smooth(0.08, 0.2, plants)) * (1 - trees)
     pavement = town * np.maximum(gray * dead, shaded) + (1 - town) * 0.8 * gray * dead * smooth(75, 105, light)
     # Bare spots between houses are yards, walks and streets, not dry meadows.
-    pavement = np.maximum(pavement, town * 0.85 * (1 - np.maximum(green, trees)))
+    beside = beside_buildings(raw, tile, n)
+    pavement = np.maximum(pavement, town * beside * 0.85 * (1 - np.maximum(green, trees)))
+    # Single gray spots in open land are dust and shade: pavement there is wide, and roads are drawn anyway.
+    meters = tile_size(z) * 0.79 / n
+    wide = ndimage.uniform_filter(gray * dead * smooth(75, 105, light), max(3, int(36 / meters)), mode="nearest")
+    pavement *= np.maximum(beside, smooth(0.45, 0.75, wide))
     kinds = np.stack([green * (1 - town * shaded), trees * smooth(-0.03, 0.15, plants), pavement * (1 - bare), np.maximum(bare, 0.35 * dead * (1 - gray) * built)], -1)
     kinds[near == 0] = 0
     return tile, kinds.reshape(KINDS_SIDE, 2, KINDS_SIDE, 2, 4).mean((1, 3))
@@ -466,7 +536,7 @@ def build_heights(tiles, raw, pool, fields):
     leaf = leaves(tiles)
     height, water = {}, {}
     # Blocks and tiles need separate workers: a waiting tile must never hold up the block it comes from.
-    with ProcessPoolExecutor(4) as loaders:
+    with ProcessPoolExecutor(workers(4)) as loaders:
         for t, h, w in in_turn(pool, settle_water, cut_tiles(loaders, raw, leaf), 64):
             lay_airports(t, h, w, fields)
             height[t], water[t] = h.copy(), w.astype(np.float16)
@@ -512,7 +582,7 @@ def main():
     raw, start = Path(a.raw), time.time()
     tiles = required_tiles(region_areas(region), ROOT_ZOOM)
     (raw / "parents").mkdir(exist_ok=True)
-    with ProcessPoolExecutor(8) as pool:
+    with ProcessPoolExecutor(workers(8)) as pool:
         fields = list(pool.map(prepare_airport, [(region, raw, a) for a in region.get("airports", [])]))
         print(f"airports {time.time() - start:.0f} s", flush=True)
         height, water, leaf = build_heights(tiles, raw, pool, fields)

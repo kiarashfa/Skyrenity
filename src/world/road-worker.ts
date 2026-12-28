@@ -1,10 +1,14 @@
+import { getData } from '../platform/data.ts';
 import { type CarWays, carWays } from './cars.ts';
 import { type BridgeMesh, buildBridges, buildRoads, readRoads, type RoadMesh } from './roads.ts';
+import { settle } from './true-place.ts';
 
 export interface RoadJob {
   id: string;
   url: string;
   side: number;
+  /** Latitude of the middle, rad. */
+  lat: number;
   bridges: boolean;
   /** Northwestern corner and side on the whole map, in tiles of level 15. */
   west: number;
@@ -17,11 +21,13 @@ export type RoadAnswer =
   | { id: string; bridges: BridgeMesh; ways: CarWays }
   | { id: string; error: string };
 
-async function handle({ id, url, side, bridges, west, north, wide }: RoadJob): Promise<void> {
-  const reply = await fetch(url);
-  if (!reply.ok) throw new Error(`${reply.status} for ${url}`);
+async function handle({ id, url, side, lat, bridges, west, north, wide }: RoadJob): Promise<void> {
+  const reply = await getData(url);
   const part = await readRoads(await reply.arrayBuffer());
-  const ways = carWays(part, side, west, north, wide);
+  // Ends of ways are known by their places in the file, which are the same in all squares.
+  const filed = part.points.slice();
+  settle(part.points, side, { lat });
+  const ways = carWays(part, side, west, north, wide, filed);
   const more = Object.values(ways).map((a) => (a as Float32Array<ArrayBuffer>).buffer);
   if (bridges) {
     const mesh = buildBridges(part, side);

@@ -1,5 +1,5 @@
 import { tileSpan, tileU, tileV } from '../sim/math/mercator.ts';
-import { CELLS, HEIGHT_SIDE } from './tiles.ts';
+import { drawnHeight } from './tiles.ts';
 
 /** Kinds in the order of scripts/pipeline/trees.py. */
 export const TREE_KINDS = 8;
@@ -132,7 +132,7 @@ export function plantTrees(
       const fx = (u - tileU(g.z, g.x)) / own;
       const fy = (tileV(g.z, g.y) - v) / own;
       if (fx < 0 || fy < 0 || fx >= 1 || fy >= 1) continue;
-      foot = heightIn(g.heights, fx * CELLS, fy * CELLS);
+      foot = drawnHeight(g.heights, fx, fy);
       const p = (Math.floor(fy * COLORS) * COLORS + Math.floor(fx * COLORS)) * 4;
       color = g.pixels[p]! | (g.pixels[p + 1]! << 8) | (g.pixels[p + 2]! << 16);
       break;
@@ -150,16 +150,6 @@ export function plantTrees(
     data[4 * k + 3] = hash(h, k);
   }
   return { data, count: list.count, low, high };
-}
-
-function heightIn(heights: Float32Array, fx: number, fy: number): number {
-  const [i, j] = [Math.floor(fx), Math.floor(fy)];
-  const [tx, ty] = [fx - i, fy - j];
-  const at = (a: number, b: number) => heights[(b + 1) * HEIGHT_SIDE + a + 1]!;
-  return (
-    (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - ty) +
-    (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * ty
-  );
 }
 
 function hash(a: number, b: number): number {

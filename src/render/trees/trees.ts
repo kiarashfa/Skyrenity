@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { counted, type Files, getData } from '../../platform/data.ts';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
 import type { TreeAnswer, TreeJob, TreePictureJob } from '../../world/tree-worker.ts';
 import { type Below, FIELDS, type Planted, type TreeIndex } from '../../world/trees.ts';
@@ -6,7 +7,7 @@ import { tileKey, type TileInfo, type TileTree } from '../../world/tiles.ts';
 import { forgetPixels } from '../forget.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { castMaterial } from '../scene-shadow.ts';
-import { away, layOut, type Square, square } from '../squares.ts';
+import { away, layOut, type MapSquare, square } from '../squares.ts';
 import {
   BUNCH,
   LAYER,
@@ -53,12 +54,15 @@ export interface TreeShapes {
 }
 
 function treeWorker(): Worker {
-  return new Worker(new URL('../../world/tree-worker.ts', import.meta.url), { type: 'module' });
+  return counted(
+    new Worker(new URL('../../world/tree-worker.ts', import.meta.url), { type: 'module' }),
+  );
 }
 
 async function stack(url: string, size: number, count: number, levels: number, packed: boolean) {
+  // The worker ends with its answer, so the page loads for it: nothing is cut off on the way.
+  const pictures = await (await getData(url)).blob();
   const worker = treeWorker();
-  const pictures = new URL(url, location.href).href;
   const job: TreePictureJob = { pictures, size, count, levels, packed };
   const data = await new Promise<Uint8Array<ArrayBuffer>[]>((ok, no) => {
     worker.onmessage = (e: MessageEvent<TreeAnswer>) =>
@@ -83,23 +87,20 @@ async function stack(url: string, size: number, count: number, levels: number, p
   return forgetPixels(t);
 }
 
-export async function loadTreeShapes(folder: string, packed: boolean): Promise<TreeShapes> {
-  const get = async (name: string) => {
-    const reply = await fetch(folder + name);
-    if (!reply.ok) throw new Error('The trees could not be loaded.');
-    return reply;
-  };
+export async function loadTreeShapes(files: Files, packed: boolean): Promise<TreeShapes> {
+  const get = (name: string) => getData(files(name));
   const index = (await (await get('index.json')).json()) as ShapeIndex;
   const count = index.kinds.length;
   const [pictures, tufts, mesh] = await Promise.all([
-    stack(`${folder}trees.webp`, index.size, count, 6, packed),
-    stack(`${folder}tufts.webp`, index.tuft, count, 6, packed),
+    stack(files('trees.webp'), index.size, count, 6, packed),
+    stack(files('tufts.webp'), index.tuft, count, 6, packed),
     get('trees.mesh').then((r) => r.arrayBuffer()),
   ]);
   return { pictures, tufts, index, mesh };
 }
 
-interface Part extends Square {
+interface Part extends MapSquare {
+  bytes: number;
   id: number;
   x: number;
   y: number;
@@ -131,6 +132,8 @@ export class Trees {
   /** The nearest trees, one mesh for each kind. */
   readonly models: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>[] = [];
   readonly stats = { trees: 0, models: 0, squares: 0, waiting: 0 };
+  /** Bytes of everything that the first picture needs from here. */
+  planned = 0;
   /** The trees as the sun sees them. */
   readonly caster: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   /** Counts up whenever squares come. */
@@ -213,12 +216,13 @@ export class Trees {
     this.caster.frustumCulled = false;
     this.makeModels(shapes, { ...common, uTufts: { value: shapes.tufts } });
     if (!index) return;
-    index.tiles.forEach(([x, y, tag], id) => {
+    index.tiles.forEach(([x, y, tag, bytes], id) => {
       this.parts.push({
         ...square(index.zoom, x, y),
         id,
         x,
         y,
+        bytes,
         url: new URL(`${address}${x}_${y}.${tag}.trees`, location.href).href,
         state: 'idle',
         slot: -1,
@@ -287,6 +291,10 @@ export class Trees {
     return new THREE.ExternalTexture(t);
   }
 
+  get later(): THREE.Material[] {
+    return [this.caster.material];
+  }
+
   /** Everything the first picture needs has arrived. */
   get settled(): boolean {
     if (!this.parts.length) return true;
@@ -318,8 +326,8 @@ export class Trees {
       if (away(p, at) > far) continue;
       const [o, e, s] = [0, 1, 2].map((k) => this.squares[p.slot * 3 + k]!) as THREE.Vector3[];
       o!.set(p.place.x - at.x, p.place.y - at.y, p.place.z - at.z);
-      e!.set(p.side, 0, 0).applyQuaternion(p.turn);
-      s!.set(0, 0, p.side).applyQuaternion(p.turn);
+      e!.set(p.side * p.stretch[0], 0, 0).applyQuaternion(p.turn);
+      s!.set(0, 0, p.side * p.stretch[1]).applyQuaternion(p.turn);
       const reach = (p.side / FIELDS) * 0.7072 + 6;
       for (let f = 0; f < p.count.length; f++) {
         if (!p.count[f]) continue;
@@ -439,6 +447,7 @@ export class Trees {
       if (p.state === 'here' && d > far * 1.15 + 500) this.drop(p);
       if (d > far + 300) continue;
       if (p.state === 'idle') wanted.push({ p, d });
+      if (this.count <= 1) this.planned += p.bytes;
       if (p.state !== 'here') this.stats.waiting++;
     }
     wanted.sort((a, b) => a.d - b.d);

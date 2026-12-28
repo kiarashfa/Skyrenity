@@ -1,8 +1,17 @@
 """Web map tile arithmetic shared by the pipeline scripts."""
 
 import math
+import os
 
 HALF = 20037508.342789244
+
+
+def workers(most):
+    """Number of processes to start. PIPELINE_WORKERS keeps it small on computers with little free memory."""
+    # Each process does one thing at a time: without this the math library sets memory aside for all cores in each.
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(name, "1")
+    return max(1, min(most, int(os.environ.get("PIPELINE_WORKERS", most))))
 
 
 def tile_of(lon, lat, z):

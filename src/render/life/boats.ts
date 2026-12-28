@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { type Files, getData } from '../../platform/data.ts';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
 import { type Airfield, readAirfield } from '../../world/airfields.ts';
 import {
@@ -12,6 +13,7 @@ import { luck } from '../../world/cars.ts';
 import { markCast, markMaterial } from '../city/landmarks.ts';
 import { castMaterial } from '../scene-shadow.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { truePlace } from '../../world/true-place.ts';
 import { away, layOut, passing, type Square, square } from '../squares.ts';
 import {
   BLOCKS,
@@ -72,10 +74,11 @@ function corners(blocks: Block[]): THREE.Vector3[] {
 
 export type BoatShapes = Shapes<Kind>;
 
-export const loadBoats = (folder: string): Promise<BoatShapes> =>
-  loadShapes<Kind>(folder, 'boats.mesh');
+export const loadBoats = (files: Files): Promise<BoatShapes> =>
+  loadShapes<Kind>(files, 'boats.mesh');
 
 interface Harbor extends Square {
+  bytes: number;
   url: string;
   state: 'idle' | 'asked' | 'here';
   group: THREE.Group;
@@ -91,6 +94,8 @@ export class Boats {
   onDraw: () => void = () => {};
   onWake: () => void = () => {};
   waiting = 0;
+  /** Bytes of everything that the first picture needs from here. */
+  planned = 0;
   /** Counts up with every harbor that arrives. */
   version = 0;
   private readonly harbors: Harbor[] = [];
@@ -221,9 +226,10 @@ export class Boats {
     this.wakes.renderOrder = 22;
     this.wakes.onBeforeRender = () => this.onWake();
     this.group.add(this.wakes);
-    for (const [x, y, tag] of index?.tiles ?? []) {
+    for (const [x, y, tag, bytes] of index?.tiles ?? []) {
       this.harbors.push({
         ...square(index!.zoom, x, y),
+        bytes,
         url: new URL(`${address}${x}_${y}.${tag}.things`, location.href).href,
         state: 'idle',
         group: new THREE.Group(),
@@ -243,6 +249,10 @@ export class Boats {
     return g;
   }
 
+  get later(): THREE.Material[] {
+    return [this.solid, this.solidCast, this.wood, this.woodCast];
+  }
+
   /** Everything the first picture needs has arrived. */
   get settled(): boolean {
     return !this.harbors.length || (this.count > 0 && this.waiting === 0);
@@ -258,6 +268,7 @@ export class Boats {
     this.waiting = 0;
     for (const h of this.harbors) {
       const d = away(h, at);
+      if (this.count === 1 && d < LOAD) this.planned += h.bytes;
       if (h.state === 'idle' && d < LOAD) void this.bring(h);
       if (h.state === 'asked') this.waiting++;
       if (h.state !== 'here') continue;
@@ -353,8 +364,7 @@ export class Boats {
   private async bring(h: Harbor): Promise<void> {
     h.state = 'asked';
     try {
-      const reply = await fetch(h.url);
-      if (!reply.ok) throw new Error(`${reply.status} for ${h.url}`);
+      const reply = await getData(h.url);
       this.build(h, await readAirfield(await reply.arrayBuffer()));
       h.state = 'here';
     } catch {
@@ -363,6 +373,10 @@ export class Boats {
   }
 
   private build(h: Harbor, { header, places, colors, faces }: Airfield): void {
+    const settled = truePlace(h.middle);
+    for (let k = 0; k < places.length; k += 3) {
+      [places[k], places[k + 2]] = settled(places[k]!, places[k + 2]!);
+    }
     const g = new THREE.BufferGeometry();
     g.boundingSphere = new THREE.Box3().setFromArray(places).getBoundingSphere(new THREE.Sphere());
     g.setAttribute('position', passing(places, 3));
@@ -381,7 +395,8 @@ export class Boats {
       const boat = i.getAttribute('aBoat') as THREE.InstancedBufferAttribute;
       const own = this.shapes.kinds.get(name)!.length;
       const box = new THREE.Box3();
-      those.forEach(([x, z, heading, long, chance], k) => {
+      those.forEach(([east, south, heading, long, chance], k) => {
+        const [x, z] = settled(east, south);
         spot.setXYZW(k, x, -(x * x + z * z) / 1.2742e7, z, (heading * Math.PI) / 180);
         boat.setXYZW(k, long / own, (chance >> 8) / 256, 0, 0);
         box.expandByPoint(new THREE.Vector3(x, 0, z));

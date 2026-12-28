@@ -1,3 +1,4 @@
+import { counted } from '../platform/data.ts';
 import type { TileFailure, TileJob, TileResult } from './tile-worker.ts';
 
 interface Waiting {
@@ -15,7 +16,9 @@ export class TileLoader {
 
   constructor(count = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 4))) {
     for (let i = 0; i < count; i++) {
-      const worker = new Worker(new URL('./tile-worker.ts', import.meta.url), { type: 'module' });
+      const worker = counted(
+        new Worker(new URL('./tile-worker.ts', import.meta.url), { type: 'module' }),
+      );
       const slot = { worker, busy: 0 };
       worker.onmessage = (e: MessageEvent<TileResult | TileFailure>) => {
         slot.busy--;

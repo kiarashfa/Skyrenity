@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { counted } from '../../platform/data.ts';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
 import type { CityAnswer, CityJob } from '../../world/city-worker.ts';
 import type { CityIndex, CityMesh } from '../../world/city.ts';
@@ -46,6 +47,7 @@ const BRIGHT = [
 const PAINTED = 0.42;
 
 interface Part extends Square {
+  bytes: number;
   id: string;
   url: string;
   kind: Kind;
@@ -59,6 +61,8 @@ interface Part extends Square {
 export class City {
   readonly group = new THREE.Group();
   readonly stats = { squares: 0, triangles: 0, waiting: 0 };
+  /** Bytes of everything that the first picture needs from here. */
+  planned = 0;
   /** Called before each mesh is drawn. */
   onDraw: () => void = () => {};
   private readonly parts: Part[] = [];
@@ -98,13 +102,14 @@ export class City {
     this.cast = castMaterial(CITY_VERTEX, this.material.uniforms);
     if (!index) return;
     const add = (z: number, kind: Kind, list: CityIndex['tiles'], name: string) => {
-      for (const [x, y, tag] of list) {
+      for (const [x, y, tag, bytes] of list) {
         const id = `${name}${x}_${y}`;
         this.parts.push({
           ...square(z, x, y),
           id,
           url: new URL(`${address}${id}.${tag}.city`, location.href).href,
           kind,
+          bytes,
           state: 'idle',
           mesh: null,
           heights: new Float32Array(),
@@ -116,9 +121,9 @@ export class City {
     add(index.blockZoom, 'block', index.blocks, 'block_');
     add(index.tallZoom, 'tall', index.tall, 'tall_');
     for (let k = 0; k < 2; k++) {
-      const worker = new Worker(new URL('../../world/city-worker.ts', import.meta.url), {
-        type: 'module',
-      });
+      const worker = counted(
+        new Worker(new URL('../../world/city-worker.ts', import.meta.url), { type: 'module' }),
+      );
       const slot = { worker, busy: 0 };
       worker.onmessage = (e: MessageEvent<CityAnswer>) => {
         slot.busy--;
@@ -128,6 +133,11 @@ export class City {
       };
       this.workers.push(slot);
     }
+  }
+
+  /** Materials of things that are not there from the beginning. */
+  get later(): THREE.Material[] {
+    return [this.material, this.cast];
   }
 
   /** Everything the first picture needs has arrived. */
@@ -183,6 +193,7 @@ export class City {
       if (p.state === 'here' && d > far * 1.2) this.drop(p);
       if (d > far) continue;
       if (p.state === 'idle') wanted.push({ p, d });
+      if (this.count === 1) this.planned += p.bytes;
       if (p.state !== 'here') this.stats.waiting++;
     }
     wanted.sort((a, b) => a.d - b.d);
@@ -191,7 +202,12 @@ export class City {
       if (slot.busy >= 3) break;
       slot.busy++;
       p.state = 'asked';
-      slot.worker.postMessage({ id: p.id, url: p.url, side: p.side } satisfies CityJob);
+      slot.worker.postMessage({
+        id: p.id,
+        url: p.url,
+        side: p.side,
+        lat: p.middle.lat,
+      } satisfies CityJob);
     }
   }
 

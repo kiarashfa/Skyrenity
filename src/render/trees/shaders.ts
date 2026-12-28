@@ -97,6 +97,8 @@ void lightTree(Tree t) {
   // Most of the crown counts, a step toward the sun, so that a tree does not lie in its own shadow.
   vec3 out_ = uSunDir * (t.size.x * 1.3 + 1.0) + vec3(0.0, t.size.y * 0.3, 0.0);
   float shade = sceneShadow(t.foot + out_, vec3(0.0)) * 0.5 + sceneShadow(t.foot + out_ + vec3(0.0, t.size.y * 0.45, 0.0), vec3(0.0)) * 0.5;
+  // Crowns side by side never shade each other whole: gaps and thin leaves let some sun through.
+  shade = mix(0.45, 1.0, shade);
   vLit = vec3(land.x * cloudShadow(t.foot) * shade, land.y, back * back * back);
 }`;
 
@@ -163,7 +165,9 @@ vec3 leaves(vec3 n, float open, float leaf) {
   // Leaves let some light through: trees before a low sun glow at their edges.
   vec3 through = vColor * vec3(1.5, 1.35, 0.5) * uLeaves.x * (0.25 * max(-sun, 0.0) + vLit.z * 1.3) * open;
   vec3 base = mix(vec3(0.115, 0.09, 0.066), vColor * mix(vec3(0.86, 0.92, 0.95), vec3(1.10, 1.06, 0.92), open), leaf);
-  vec3 c = base * (uSunColor * direct * vLit.x + ambient(n) * hollow * vLit.y);
+  // Without the sun, light of the sky wanders from leaf to leaf into the hollows.
+  float sky = hollow * mix(1.0 + 0.7 * leaf, 1.0, clamp(vLit.x, 0.0, 1.0));
+  vec3 c = base * (uSunColor * direct * vLit.x + ambient(n) * sky * vLit.y);
   return c + through * uSunColor * vLit.x * leaf;
 }
 float grainAt(vec2 at) { return fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715)))); }`;

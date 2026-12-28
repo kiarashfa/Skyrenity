@@ -33,7 +33,7 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from build import in_turn
-from tilemath import HALF, bounds, tile_size
+from tilemath import HALF, bounds, tile_size, workers
 
 ZOOM = 15
 TALL_ZOOM = 11
@@ -43,10 +43,13 @@ BLOCK_ZOOM = 13
 BLOCK_CELL = 3.0
 BLOCK_AREA = 420
 STEP = 0.25
+# Buildings under a bridge end this far below its road, m.
+ROOM = 1.4
 CELLS = 128
 # Small houses within 32 m that make a row: more than detached houses on their lots ever have.
 ROW_NEIGHBORS = 13
 HOUSE, ROW, FLATS, OFFICE, SHOP, SHED, CIVIC, TOWER = range(8)
+TANKS = ("storage_tank", "silo", "digester")
 KINDS = {
     **dict.fromkeys(("house", "detached", "semidetached_house", "farm", "bungalow", "static_caravan", "cabin"), HOUSE),
     **dict.fromkeys(("terrace",), ROW),
@@ -57,6 +60,14 @@ KINDS = {
     **dict.fromkeys(("terminal", "transportation", "train_station"), TOWER),
     **dict.fromkeys(("school", "church", "university", "college", "public", "civic", "library", "museum", "cathedral", "chapel"), CIVIC),
 }
+
+
+def keep(store, key, value, most):
+    """Remembers a value and forgets the oldest ones: a whole region of pictures would fill the memory."""
+    while len(store) >= most:
+        del store[next(iter(store))]
+    store[key] = value
+    return value
 
 
 class Ground:
@@ -76,14 +87,14 @@ class Ground:
             side = CELLS + 3
             f = raw[: side * side].astype(np.int64) + 256 * raw[side * side : 2 * side * side].astype(np.int64)
             q = np.where(f & 1, -((f + 1) >> 1), f >> 1).reshape(side, side).cumsum(0).cumsum(1) % 65536
-            self.heights[key] = (low + q * step).astype(np.float32)
+            return keep(self.heights, key, (low + q * step).astype(np.float32), 600)
         return self.heights[key]
 
     def picture(self, key):
         if key not in self.pictures:
             file = self.raw / "pictures" / "{}_{}_{}.png".format(*key)
             file = file if file.exists() else self.raw / "parents" / "{}_{}_{}.png".format(*key)
-            self.pictures[key] = np.asarray(Image.open(file).convert("RGB")) if file.exists() else None
+            return keep(self.pictures, key, np.asarray(Image.open(file).convert("RGB")) if file.exists() else None, 160)
         return self.pictures[key]
 
     def at(self, mx, my, finest, get):
@@ -110,12 +121,14 @@ class Ground:
     def height(self, mx, my):
         def get(key, u, v):
             h = self.height_tile(key)
-            x, y = u * CELLS + 1, v * CELLS + 1
-            i, j = x.astype(int), y.astype(int)
+            # The simulator draws triangles between every second height: things stand on those.
+            x, y = u * CELLS / 2, v * CELLS / 2
+            i, j = (np.clip(w.astype(int), 0, CELLS // 2 - 1) for w in (x, y))
             f, g = x - i, y - j
-            return (h[j, i] * (1 - f) + h[j, i + 1] * f) * (1 - g) + (h[j + 1, i] * (1 - f) + h[j + 1, i + 1] * f) * g
+            a, b, c, d = (h[2 * (j + q) + 1, 2 * (i + p) + 1] for q in (0, 1) for p in (0, 1))
+            return np.where(f + g <= 1, a + (b - a) * f + (c - a) * g, d + (c - d) * (1 - f) + (b - d) * (1 - g))
 
-        return self.at(mx, my, 16, get)
+        return self.at(mx, my, 17, get)
 
     def color(self, mx, my):
         def get(key, u, v):
@@ -243,15 +256,19 @@ SOURCES = """# Buildings
 The files in this folder are a database derived from OpenStreetMap and are offered under the Open Database License 1.0: https://opendatacommons.org/licenses/odbl/1-0/
 """
 
-ground, PLACES, HALLS = None, [], []
+ground, PLACES, HALLS, DECKS, LANES = None, [], [], np.zeros((0, 3)), np.zeros((0, 2))
 
 
 def begin(pack, raw):
-    global ground, PLACES, HALLS
+    global ground, PLACES, HALLS, DECKS, LANES
     from landmarks import REPLACED
 
     PLACES = [(lon / 180 * HALF, math.asinh(math.tan(math.radians(lat))) / math.pi * HALF, reach, least) for (lat, lon), reach, least in REPLACED]
     HALLS = halls(raw)
+    if (raw / "decks.npy").exists():
+        DECKS = np.load(raw / "decks.npy")
+    if (raw / "lanes.npy").exists():
+        LANES = np.load(raw / "lanes.npy")
     ground = Ground(pack, raw, json.loads((pack / "index.json").read_text("utf-8")))
 
 
@@ -279,6 +296,32 @@ def in_hall(q):
             if (x > q[0]).sum() % 2:
                 return True
     return False
+
+
+def is_round(p):
+    """Tanks and silos: every corner is as far from the middle as the others."""
+    if len(p) < 8:
+        return False
+    far = np.hypot(*(p - (p.min(0) + p.max(0)) / 2).T)
+    return bool(np.ptp(far) < 0.09 * far.mean())
+
+
+def within(p, places):
+    """Those of some places (east, north, more) that lie inside an outline in map meters."""
+    near = places[((places[:, :2] > p.min(0)) & (places[:, :2] < p.max(0))).all(1)]
+    if not len(near):
+        return near
+    odd = np.zeros(len(near), bool)
+    for a, b in zip(p, np.roll(p, -1, 0)):
+        cross = (a[1] > near[:, 1]) != (b[1] > near[:, 1])
+        if cross.any():
+            odd ^= cross & (a[0] + (near[:, 1] - a[1]) / ((b[1] - a[1]) or 1) * (b[0] - a[0]) > near[:, 0])
+    return near[odd]
+
+
+def under_deck(p, decks):
+    """The lowest height of a road on a bridge over an outline in map meters, or infinity."""
+    return within(p, decks)[:, 2].min(initial=np.inf)
 
 
 def replaced(at, height, scale):
@@ -362,6 +405,9 @@ def read_part(job):
     is_home = (size < 330) & (height < 10)
     if (~is_home).any():
         homes[~is_home] = [len(v) for v in cKDTree(middle[is_home]).query_ball_point(middle[~is_home], 110)] if is_home.any() else 0
+    spread = 400 / scale
+    decks = DECKS[((DECKS[:, :2] > (west - spread, south - spread)) & (DECKS[:, :2] < (east + spread, north + spread))).all(1)]
+    lanes = LANES[((LANES > (west - spread, south - spread)) & (LANES < (east + spread, north + spread))).all(1)]
     chance = np.random.default_rng(x * 65536 + y).integers(0, 8, len(out))
     done = []
     for n, b in enumerate(out):
@@ -369,6 +415,8 @@ def read_part(job):
         style = TOWER if HALLS and in_hall(middle[n] / scale + (west, south)) else KINDS.get(b[4])
         if style is None:
             style = {"residential": None, "commercial": SHOP, "education": CIVIC, "civic": CIVIC, "religious": CIVIC, "industrial": SHED, "agricultural": SHED, "outbuilding": SHED, "medical": OFFICE}.get(b[5])
+        if b[4] in TANKS or (style is None and is_round(p)):
+            style = SHED
         if style is None or (style == HOUSE and beside[n] >= ROW_NEIGHBORS):
             if beside[n] >= ROW_NEIGHBORS and tall > 5:
                 style = ROW
@@ -401,8 +449,17 @@ def read_part(job):
             roof = 0
         base = lowest[n] + b[3] if b[3] > 0 else lowest[n] - 0.6
         top = average[n] + tall
+        if len(decks):
+            top = min(top, under_deck(p / scale + (west, south), decks) - ROOM)
+            if top < base + 2:
+                done.append(None)
+                continue
+        if len(lanes) and len(within(p / scale + (west, south), lanes)) > 1:
+            # A freeway or main road runs through: only a roof stands there, as over a toll plaza.
+            base = average[n] + max(tall - 1.6, 5.4)
+            top = base + 1.6
         done.append((max(2.0, top - base), base, color[n], style | roof << 3 | int(chance[n]) << 5, p))
-    done = [d for d, c in zip(done, middle) if not replaced(c / scale + (west, south), d[0], scale)]
+    done = [d for d, c in zip(done, middle) if d and not replaced(c / scale + (west, south), d[0], scale)]
     done.sort(key=lambda d: -d[0])
     low = [d for d in done if d[0] < TALL_FROM]
     high = [d for d in done if d[0] >= TALL_FROM]
@@ -453,6 +510,8 @@ def load_rows(raw):
     parts = parts.select(columns)
     t = pa.concat_tables([whole, parts.cast(whole.schema)])
     t = t.filter(pc.invert(t["is_underground"].fill_null(False)))
+    # Towers and anchors of bridges are no houses: landmarks.py builds the large ones.
+    t = t.filter(pc.not_equal(t["class"].fill_null(""), "bridge_structure"))
     b = t["bbox"].combine_chunks()
     lon = (np.asarray(b.field("xmin")) + np.asarray(b.field("xmax"))) / 2
     lat = (np.asarray(b.field("ymin")) + np.asarray(b.field("ymax"))) / 2
@@ -494,7 +553,7 @@ def main():
         (out / f"{name}.{tag}.city").write_bytes(data)
         return tag, len(data)
 
-    with ProcessPoolExecutor(8, initializer=begin, initargs=(pack, Path(a.raw))) as pool:
+    with ProcessPoolExecutor(workers(8), initializer=begin, initargs=(pack, Path(a.raw))) as pool:
         jobs = (j for j in load_rows(Path(a.raw)) if (j[0][0] >> ZOOM - 13, j[0][1] >> ZOOM - 13) in have)
         for n, ((x, y), high, data, joined) in enumerate(in_turn(pool, read_part, jobs, 96)):
             if data:

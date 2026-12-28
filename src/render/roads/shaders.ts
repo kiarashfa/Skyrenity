@@ -81,7 +81,7 @@ vec3 roadPaint(int kind, float off, float row, float w, float grain) {
   }
   if (kind == 8) return vec3(0.27, 0.215, 0.145) * (0.8 + 0.4 * grain);
   // Freeways are mostly concrete, streets asphalt; small streets are older and lighter.
-  vec3 c = kind < 2 ? vec3(0.215, 0.208, 0.196) : kind < 6 ? vec3(0.105, 0.104, 0.102) : vec3(0.128, 0.125, 0.12);
+  vec3 c = kind < 2 ? vec3(0.215, 0.208, 0.196) : kind < 6 || kind == 11 ? vec3(0.105, 0.104, 0.102) : vec3(0.128, 0.125, 0.12);
   c *= 0.86 + 0.28 * grain;
   // Tires polish two tracks in each lane.
   if (kind < 6) c *= 1.0 - 0.10 * smoothstep(0.35, 0.0, abs(abs(fract(off / 3.5) - 0.5) - 0.24) * 3.5);
@@ -92,7 +92,7 @@ vec3 roadPaint(int kind, float off, float row, float w, float grain) {
     c = mix(c, WHITE, roadLine(off, kind == 0 ? 7.1 : 6.6, 0.08, w));
   } else if (kind == 1) {
     c = mix(c, WHITE, roadLine(off, 2.6, 0.08, w));
-  } else if (kind < 6) {
+  } else if (kind < 6 || kind == 11) {
     c = mix(c, YELLOW, roadLine(off, 0.16, 0.055, w));
     if (kind < 5) c = mix(c, WHITE, dash * roadLine(off, 3.4, 0.06, w));
   }
@@ -124,7 +124,7 @@ float groundRoads(inout vec3 color, vec3 pos, float dist, float grain) {
   float off = r.r * ${FAR.toFixed(1)};
   if (off > 11.0) return 0.0;
   int kind = int(texelFetch(uRoads, ivec3(ivec2(q * 2048.0), int(layer)), 0).b * 16.0);
-  if (kind > 10) return 0.0;
+  if (kind >= ROAD_HALF.length()) return 0.0;
   // Width of the pixel on the ground, across the line of sight.
   float w = max(dist * 0.0011, texel * 0.35);
   float cover = clamp((ROAD_HALF[kind] - off) / max(w, texel * 0.5) + 0.5, 0.0, 1.0);

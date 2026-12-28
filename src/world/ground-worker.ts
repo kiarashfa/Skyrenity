@@ -3,7 +3,8 @@ import { halvePlain, packChannel } from './bc4.ts';
 
 /** Loads the scanned ground materials and packs them for the graphics chip. */
 export interface GroundJob {
-  folder: string;
+  color: Blob;
+  surface: Blob;
   size: number;
   count: number;
   packed: boolean;
@@ -15,10 +16,8 @@ export interface GroundLevels {
   slope: Uint8Array<ArrayBuffer>[];
 }
 
-async function pixels(address: string, size: number, count: number) {
-  const reply = await fetch(address);
-  if (!reply.ok) throw new Error(`${reply.status} for ${address}`);
-  const image = await createImageBitmap(await reply.blob(), { colorSpaceConversion: 'none' });
+async function pixels(file: Blob, size: number, count: number) {
+  const image = await createImageBitmap(file, { colorSpaceConversion: 'none' });
   const pen = new OffscreenCanvas(size, size).getContext('2d', { willReadFrequently: true })!;
   const out = Array.from({ length: count }, (_, k) => {
     pen.drawImage(image, 0, -k * size);
@@ -28,10 +27,10 @@ async function pixels(address: string, size: number, count: number) {
   return out;
 }
 
-async function handle({ folder, size, count, packed }: GroundJob): Promise<GroundLevels> {
+async function handle({ size, count, packed, ...files }: GroundJob): Promise<GroundLevels> {
   const [colors, surfaces] = await Promise.all([
-    pixels(`${folder}color.webp`, size, count),
-    pixels(`${folder}surface.webp`, size, count),
+    pixels(files.color, size, count),
+    pixels(files.surface, size, count),
   ]);
   const out: GroundLevels = { color: [], slope: [] };
   for (let s = size; s >= 4; s >>= 1) {

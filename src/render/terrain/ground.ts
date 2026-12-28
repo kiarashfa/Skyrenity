@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { type Files, getData } from '../../platform/data.ts';
 import { forgetPixels } from '../forget.ts';
 import type { GroundJob, GroundLevels } from '../../world/ground-worker.ts';
 
@@ -54,15 +55,19 @@ function stack(levels: Uint8Array<ArrayBuffer>[], size: number, packed: false | 
   return forgetPixels(t);
 }
 
-export async function loadGround(folder: string, packed: boolean): Promise<GroundScans> {
-  const reply = await fetch(`${folder}index.json`);
-  if (!reply.ok) throw new Error('The ground materials could not be loaded.');
+export async function loadGround(files: Files, packed: boolean): Promise<GroundScans> {
+  const reply = await getData(files('index.json'));
   const { size, materials } = (await reply.json()) as Index;
   const worker = new Worker(new URL('../../world/ground-worker.ts', import.meta.url), {
     type: 'module',
   });
+  // The worker ends with its answer, so the page loads for it: nothing is cut off on the way.
+  const [color, surface] = await Promise.all(
+    ['color.webp', 'surface.webp'].map(async (n) => (await getData(files(n))).blob()),
+  );
   const job: GroundJob = {
-    folder: new URL(folder, location.href).href,
+    color: color!,
+    surface: surface!,
     size,
     count: COUNT,
     packed,

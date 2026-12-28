@@ -1,3 +1,4 @@
+import { GRID } from '../../world/tiles.ts';
 import { GLSL_AIRPORT } from './airport-paint.ts';
 import { GLSL_GROUND, GLSL_PHOTO } from './ground.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
@@ -6,7 +7,7 @@ import { GLSL_ROADS } from '../roads/shaders.ts';
 import { GLSL_LAND } from './land-shadow.ts';
 import { GLSL_AIRCRAFT_SHADOW } from './aircraft-shadow.ts';
 
-export const GRID = 64;
+export { GRID };
 
 export const TERRAIN_VERTEX = /* glsl */ `
 precision highp sampler2DArray;

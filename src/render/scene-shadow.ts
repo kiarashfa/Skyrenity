@@ -82,7 +82,7 @@ export class SceneShadow {
   drawing = false;
   /** Counts up whenever something new stands somewhere. */
   version = 0;
-  private readonly target: THREE.WebGLRenderTarget;
+  readonly target: THREE.WebGLRenderTarget;
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2 * DEEP);
   private readonly halves: Half[];
   private readonly sun = new THREE.Vector3();

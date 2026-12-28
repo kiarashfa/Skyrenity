@@ -1,3 +1,4 @@
+import type { Files } from '../../platform/data.ts';
 import * as THREE from 'three';
 import { loadModel, loadPicture } from '../model-file.ts';
 
@@ -28,10 +29,10 @@ export const readHinges = (stored: StoredHinges): Record<string, Hinge> =>
     ]),
   );
 
-export async function loadExterior(address: string): Promise<ExteriorModel> {
+export async function loadExterior(files: Files): Promise<ExteriorModel> {
   const [{ shape, extras }, shade] = await Promise.all([
-    loadModel<{ parts: string[]; hinges: StoredHinges }>(`${address}exterior.glb`),
-    loadPicture(`${address}shade.webp`),
+    loadModel<{ parts: string[]; hinges: StoredHinges }>(files('exterior.glb')),
+    loadPicture(files('shade.webp')),
   ]);
   return {
     skin: shape('skin'),

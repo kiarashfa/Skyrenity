@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getData } from '../../platform/data.ts';
 import { DEG, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
 import type { LandmarkIndex } from '../../world/tiles.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
@@ -9,6 +10,8 @@ import { GLSL_LAND } from '../terrain/land-shadow.ts';
 
 /** Way at which thin parts such as the hangers of bridges are left out, m. */
 const THIN = 3500;
+/** A landmark is drawn up to this many times its size away. */
+const SEEN = 260;
 
 const VERTEX = /* glsl */ `
 in vec4 aColor;
@@ -69,6 +72,8 @@ interface Landmark extends Square {
   mesh: THREE.Mesh;
   all: number;
   thick: number;
+  /** Way up to which it is drawn, m. */
+  seen: number;
 }
 
 /** Painted shapes without pictures: a color for each corner. */
@@ -134,6 +139,7 @@ export class Landmarks {
         mesh,
         all: m.triangles * 3,
         thick: m.thick * 3,
+        seen: Math.max(m.radius * 2, m.high - m.low) * SEEN,
       });
     }
   }
@@ -149,8 +155,13 @@ export class Landmarks {
       m.mesh.quaternion.copy(m.turn);
       m.mesh.updateMatrixWorld();
       const way = m.mesh.position.length() - m.side / 2;
+      m.mesh.visible = way < m.seen;
       m.mesh.geometry.setDrawRange(0, way < THIN ? m.all : m.thick);
     }
+  }
+
+  get later(): THREE.Material[] {
+    return [this.cast];
   }
 
   dispose(): void {
@@ -162,7 +173,6 @@ export class Landmarks {
 
 export async function loadLandmarks(address: string, index: LandmarkIndex | undefined) {
   if (!index) return null;
-  const reply = await fetch(address + index.file);
-  if (!reply.ok) throw new Error('A part of the map could not be loaded.');
+  const reply = await getData(address + index.file);
   return { index, data: await reply.arrayBuffer() };
 }

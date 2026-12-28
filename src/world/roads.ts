@@ -2,7 +2,7 @@
  * Kinds of ways in the order of scripts/pipeline/roads.py, with half the width of their pavement, m.
  * The last one is a way through a parking lot, with the places on both sides.
  */
-export const ROAD_HALF = [7.75, 3.5, 7, 6.5, 6, 5.25, 4.5, 2.5, 1.5, 1.6, 8.7];
+export const ROAD_HALF = [7.75, 3.5, 7, 6.5, 6, 5.25, 4.5, 2.5, 1.5, 1.6, 8.7, 4];
 /** A dash and the gap after it, m. */
 export const DASH = 12.2;
 
@@ -14,6 +14,10 @@ export interface RoadPart {
   points: Float32Array;
   deck: Float32Array | null;
   ground: Float32Array | null;
+  /** Heights of the left and of the right edge of the deck: at its ends they follow the ground. */
+  edges: [Float32Array, Float32Array] | null;
+  /** 1 where the left edge lies in another deck, 2 for the right one: no rail stands there. */
+  open?: Uint8Array | null;
 }
 
 /** Straight pieces of road for the map that the ground is drawn from. */
@@ -65,14 +69,20 @@ export async function readRoads(buffer: ArrayBuffer): Promise<RoadPart> {
   read(0, 0.25, points, 2, 0);
   read(1, 0.25, points, 2, 1);
   const high = raw.length >= 2 * n + 12 * m;
+  const heights = (nth: number) => read(nth, 0.1, new Float32Array(m), 1, 0);
   return {
     count,
     kind: raw.slice(n, 2 * n),
     points,
-    deck: high ? read(2, 0.1, new Float32Array(m), 1, 0) : null,
-    ground: high ? read(3, 0.1, new Float32Array(m), 1, 0) : null,
+    deck: high ? heights(2) : null,
+    ground: high ? heights(3) : null,
+    edges: raw.length >= 2 * n + 18 * m ? [heights(4), heights(5)] : null,
+    open: raw.length >= 2 * n + 21 * m ? Uint8Array.from(heights(6), (v) => v * 10 + 0.5) : null,
   };
 }
+
+/** Added to the kind of a road that is only painted on the ground, below the low part of a deck. */
+export const PAINT = 32;
 
 /** `side` is the edge length of the square, m. */
 export function buildRoads(roads: RoadPart, side: number): RoadMesh {
@@ -88,7 +98,7 @@ export function buildRoads(roads: RoadPart, side: number): RoadMesh {
       ends[4 * k + 1] = Math.round((side / 2 - an) * 4);
       ends[4 * k + 2] = Math.round((bx - side / 2) * 4);
       ends[4 * k + 3] = Math.round((side / 2 - bn) * 4);
-      look[4 * k] = roads.kind[w]!;
+      look[4 * k] = roads.kind[w]! % PAINT;
       look[4 * k + 1] = Math.round((along % DASH) * 10);
       along += Math.hypot(bx - ax, bn - an);
     }
@@ -97,12 +107,18 @@ export function buildRoads(roads: RoadPart, side: number): RoadMesh {
   return { ends, look };
 }
 
+/** Decks up to this height above the ground have walls below them, m. */
+const LOW_DECK = 3.6;
+
+/** Half the width of a deck with its rails, m. */
+export const deckHalf = (kind: number): number => ROAD_HALF[kind]! + (kind === 9 ? 0.6 : 0.9);
+
 /** Decks with their rails and piers. */
 export function buildBridges(roads: RoadPart, side: number): BridgeMesh {
   const place: number[] = [];
   const look: number[] = [];
   const index: number[] = [];
-  const { points: p, deck, ground } = roads;
+  const { points: p, deck, ground, edges, open } = roads;
   if (!deck || !ground) throw new Error('Not a file of bridges');
   const point = (x: number, y: number, z: number, a: number, s: number, kind: number): number => {
     place.push(x, y, z);
@@ -112,8 +128,10 @@ export function buildBridges(roads: RoadPart, side: number): BridgeMesh {
   for (let w = 0, from = 0; w < roads.count.length; from += roads.count[w]!, w++) {
     const n = roads.count[w]!;
     const kind = roads.kind[w]!;
-    const half = ROAD_HALF[kind]! + (kind === 9 ? 0.6 : 0.9);
+    const half = deckHalf(kind);
     const thick = kind === 8 ? 0.4 : 1.3;
+    // Ramps end below the streets that they meet, as on the ground.
+    const below = kind === 1 ? 0.1 : 0;
     const x = (i: number) => p[2 * (from + i)]! - side / 2;
     const z = (i: number) => side / 2 - p[2 * (from + i) + 1]!;
     let along = 0;
@@ -124,7 +142,7 @@ export function buildBridges(roads: RoadPart, side: number): BridgeMesh {
       const long = Math.hypot(x(b) - x(a), z(b) - z(a)) || 1;
       // To the right of the way, seen from above.
       const [rx, rz] = [-(z(b) - z(a)) / long, (x(b) - x(a)) / long];
-      const y = deck[from + i]!;
+      const y = deck[from + i]! - below;
       const step = i ? Math.hypot(x(i) - x(i - 1), z(i) - z(i - 1)) : 0;
       const high = y - ground[from + i]!;
       while (step > 0 && along + step >= nextPier) {
@@ -133,7 +151,7 @@ export function buildBridges(roads: RoadPart, side: number): BridgeMesh {
         const g = ground[from + i - 1]! + (ground[from + i]! - ground[from + i - 1]!) * f - 3;
         // High bridges stand on few piers far apart, the highest hang on towers of their own.
         const over = y0 - g;
-        if (over > 6.5 && over < 50) {
+        if (over > 5 && over < 50) {
           const [cx, cz] = [x(i - 1) + (x(i) - x(i - 1)) * f, z(i - 1) + (z(i) - z(i - 1)) * f];
           const [across, deep] = [half * 0.55, 0.8 + over * 0.02];
           const feet: number[][] = [
@@ -154,24 +172,49 @@ export function buildBridges(roads: RoadPart, side: number): BridgeMesh {
         nextPier += high > 22 ? 92 : 34;
       }
       along += step;
+      // Low ends stand on walls of earth and concrete, not in the air.
+      const foot = high < LOW_DECK ? ground[from + i]! - 3.5 : Infinity;
+      // The rail runs out where the deck comes down to the road.
+      const rail = 0.9 * Math.min(1, Math.max(0, (high - 0.3) / 1.2));
+      const [left, right] = edges
+        ? [edges[0][from + i]! - below, edges[1][from + i]! - below]
+        : [y, y];
+      const side = (off: number, h: number) =>
+        point(x(i) + rx * off, h, z(i) + rz * off, 0, along, -1);
+      // Where two decks run into each other neither has a side.
+      const [shutLeft, shutRight] = [1, 2].map((bit) => !(open && open[from + i]! & bit));
+      const [lowLeft, lowRight] = [
+        shutLeft ? Math.min(left - thick, foot) : left - 0.5,
+        shutRight ? Math.min(right - thick, foot) : right - 0.5,
+      ];
       const ring = [
         // Road, from left to right.
-        point(x(i) - rx * half, y, z(i) - rz * half, -half, along, kind),
-        point(x(i) + rx * half, y, z(i) + rz * half, half, along, kind),
+        point(x(i) - rx * half, left, z(i) - rz * half, -half, along, kind),
+        point(x(i), y, z(i), 0, along, kind),
+        point(x(i) + rx * half, right, z(i) + rz * half, half, along, kind),
         // Outer sides with the rail, and the lower edges.
-        point(x(i) - rx * half, y + 0.9, z(i) - rz * half, 0, along, -1),
-        point(x(i) - rx * half, y - thick, z(i) - rz * half, 0, along, -1),
-        point(x(i) + rx * half, y + 0.9, z(i) + rz * half, 0, along, -1),
-        point(x(i) + rx * half, y - thick, z(i) + rz * half, 0, along, -1),
+        side(-half, left + (shutLeft ? rail : 0)),
+        side(-half, lowLeft),
+        side(half, right + (shutRight ? rail : 0)),
+        side(half, lowRight),
       ];
       if (i) {
         for (const [q, r] of [
           [0, 1],
-          [2, 3],
-          [4, 5],
-          [3, 5],
+          [1, 2],
+          [3, 4],
+          [5, 6],
+          [4, 6],
         ] as const) {
           index.push(rings[q]!, rings[r]!, ring[r]!, rings[q]!, ring[r]!, ring[q]!);
+        }
+      }
+      if (high < LOW_DECK && (i === 0 || i === n - 1)) {
+        // A wall closes the end.
+        const top = [side(-half, left), side(0, y), side(half, right)];
+        const low = [side(-half, lowLeft), side(0, y - thick - 3), side(half, lowRight)];
+        for (const k of [0, 1]) {
+          index.push(top[k]!, top[k + 1]!, low[k + 1]!, top[k]!, low[k + 1]!, low[k]!);
         }
       }
       rings = ring;

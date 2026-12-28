@@ -10,7 +10,9 @@ import { Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
 import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
-import { packAddress } from '../platform/packs.ts';
+import { getData, openAssets, traffic } from '../platform/data.ts';
+import { makeRoom } from '../platform/data-store.ts';
+import { packPlace, PACKS } from '../platform/packs.ts';
 import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
 import { loadExterior } from '../render/aircraft/load.ts';
@@ -24,6 +26,7 @@ import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
+import { tileSpan, tileU, tileV } from '../sim/math/mercator.ts';
 import type { CityIndex } from '../world/city.ts';
 import { loadBoats } from '../render/life/boats.ts';
 import { loadCars } from '../render/life/cars.ts';
@@ -36,6 +39,7 @@ import { loadList } from '../world/lists.ts';
 import type { RoadIndex } from '../world/roads.ts';
 import { loadLand } from '../world/land.ts';
 import { canPackGround, loadGround } from '../render/terrain/ground.ts';
+import type { AirportEntry } from '../world/airports.ts';
 import { type AirportStore, openAirports } from '../world/airport-store.ts';
 import { sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
@@ -83,11 +87,31 @@ export interface HudState {
 }
 
 export interface Progress {
-  loadedMB: number;
-  tiles: number;
-  waiting: number;
+  /** Megabytes that are here, how many of them came over the network, and all that are needed. */
+  loaded: number;
+  network: number;
+  total: number;
+  /** What the pilot waits for: files, or the graphics chip that gets everything ready. */
+  stage: 'files' | 'picture';
 }
 
+/** The region as a map; edges in radians on the map, east and north grow. */
+export interface Chart {
+  picture: ImageBitmap;
+  west: number;
+  east: number;
+  south: number;
+  north: number;
+  /** Airports of the region, rad. */
+  airports: { ident: string; name: string; lat: number; lon: number }[];
+}
+
+/** Pack of the models and pictures that all regions share. */
+const SHARED = 'assets-core';
+/** Bytes of the ground around a start place, until they have been added up. */
+const GUESS = 21e6;
+/** The first picture waits this long for files that fail, ms. */
+const PATIENCE = 8000;
 const STEP = 1 / 240;
 const FLAPS = [0, 0.5, 1];
 /** Power for one click of the mouse wheel. */
@@ -180,6 +204,9 @@ export class Simulator {
        */
       aim: (at: { x: number; y: number } | null, yoke: boolean) => void;
       progress: (p: Progress) => void;
+      chart: (c: Chart) => void;
+      /** A piece of the ground has arrived: its western and northern edge and its side, rad. */
+      tile: (west: number, north: number, side: number) => void;
       ready: () => void;
       report: (r: BenchReport) => void;
       lost: () => void;
@@ -222,12 +249,17 @@ export class Simulator {
     }
     // A picture that stands still and a measured flight make no sound.
     if (!this.fixed) this.sounding = Sound.start(CARDINAL_VOICE, loadTone(CARDINAL_TONE));
-    const address = packAddress(this.switches.pack);
-    const reply = await fetch(`${address}index.json`);
-    if (!reply.ok) throw new Error('The map data could not be loaded.');
-    const index = (await reply.json()) as PackIndex;
+    const { address, index: contents } = packPlace(this.switches.pack);
+    const every = setInterval(() => this.tellProgress(), 100);
+    this.stopTelling = () => clearInterval(every);
+    await makeRoom(this.switches.pack, SHARED);
+    const [index, assets] = await Promise.all([
+      getData(address + contents).then((r) => r.json() as Promise<PackIndex>),
+      openAssets(SHARED),
+    ]);
+    void this.showChart(address, index);
     const s = this.switches;
-    const models = `${packAddress('assets-core')}${AIRCRAFT.id}/`;
+    const models = assets(AIRCRAFT.id);
     const [
       fields,
       exterior,
@@ -250,17 +282,17 @@ export class Simulator {
       }),
       loadExterior(models),
       loadCockpit(models),
-      loadGround(`${packAddress('assets-core')}ground/`, canPackGround(probe)),
+      loadGround(assets('ground'), canPackGround(probe)),
       loadLand(address, index.land),
       loadList<CityIndex>(address, index.city),
       loadList<RoadIndex>(address, index.roads),
       loadLandmarks(address, index.landmarks),
       loadList<TreeIndex>(address, index.trees),
-      loadTreeShapes(`${packAddress('assets-core')}trees/`, canPackGround(probe)),
-      loadParked(`${packAddress('assets-core')}parked/`),
+      loadTreeShapes(assets('trees'), canPackGround(probe)),
+      loadParked(assets('parked')),
       loadList<HarborIndex>(address, index.harbors),
-      loadBoats(`${packAddress('assets-core')}boats/`),
-      loadCars(`${packAddress('assets-core')}cars/`),
+      loadBoats(assets('boats')),
+      loadCars(assets('cars')),
     ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
@@ -289,6 +321,7 @@ export class Simulator {
         sky: s.sky,
       },
     );
+    this.view.terrain.onTile = (t) => this.on.tile(tileU(t.z, t.x), tileV(t.z, t.y), tileSpan(t.z));
     this.view.aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === s.paint) ?? CARDINAL_PAINT[0]!);
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -331,28 +364,73 @@ export class Simulator {
     this.setVolume();
     if (!this.fixed) this.restart();
     this.on.ready();
+    if (this.missing) this.tell('No connection: some of the ground is missing');
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.tick);
   }
 
   private readonly watcher = new ResizeObserver(() => this.view.resize());
 
+  private stopTelling = (): void => {};
+  private stage: Progress['stage'] = 'files';
+  /** The flight begins without all of its ground. */
+  private missing = false;
+
+  private tellProgress(): void {
+    const loaded = traffic.all / 1e6;
+    const planned = this.view?.planned ? this.view.planned + this.airports.planned : GUESS;
+    const first = [this.switches.pack, SHARED].reduce((s, p) => s + (PACKS[p]?.first ?? 0), 0);
+    // Some ground is read twice, for the trees on it, so the sum can come out a little higher.
+    const total = Math.max((first + planned) / 1e6, loaded);
+    const network = traffic.network / 1e6;
+    this.on.progress({ loaded, network, total, stage: this.stage });
+  }
+
+  /** The map comes first, so that there is something to look at. */
+  private async showChart(address: string, { land, airports }: PackIndex): Promise<void> {
+    if (!land?.chart) return;
+    try {
+      const [file, list] = await Promise.all([
+        getData(address + land.chart),
+        airports
+          ? getData(address + airports).then((r) => r.json() as Promise<AirportEntry[]>)
+          : [],
+      ]);
+      const picture = await createImageBitmap(await file.blob());
+      const marks = list.map(({ ident, name, lat, lon }) => ({
+        ident,
+        name,
+        lat: lat * DEG,
+        lon: lon * DEG,
+      }));
+      if (!this.disposed) this.on.chart({ ...land, airports: marks, picture });
+    } catch {
+      // Without the map the flight loads just as well.
+    }
+  }
+
   private async load(): Promise<void> {
     const start = performance.now();
+    const compiled = this.view.compile();
+    let [before, moved] = [traffic.all, start];
     for (;;) {
       if (this.disposed) return;
       const done = this.view.prepare(this.shot(0, 1));
-      const l = this.view.terrain.loader;
-      this.on.progress({
-        loadedMB: l.stats.bytes / 1e6,
-        tiles: this.view.terrain.stats.loaded,
-        waiting: l.pending,
-      });
-      if (done || performance.now() - start > 60_000) break;
+      if (traffic.all !== before) [before, moved] = [traffic.all, performance.now()];
+      // Without a connection the flight begins with what there is, if it is anything at all.
+      const lost = traffic.failed > 0 && performance.now() - moved > PATIENCE;
+      if (lost && this.view.terrain.stats.loaded > 0) {
+        this.missing = true;
+        break;
+      }
+      if (done || lost || performance.now() - start > 300_000) break;
       // Timers go on in a hidden page, unlike animation frames.
       await new Promise((r) => setTimeout(r, 16));
     }
     if (this.view.terrain.stats.loaded === 0) throw new Error('The map data could not be loaded.');
+    this.stage = 'picture';
+    this.tellProgress();
+    await compiled;
     // Draws both views once, so that every shader is ready before the flight begins.
     const { inside } = this;
     for (const v of [!inside, inside]) {
@@ -362,6 +440,7 @@ export class Simulator {
     }
     // Otherwise the first seconds of the flight would stand still behind this work.
     await this.view.caughtUp();
+    this.stopTelling();
   }
 
   private static readonly KEYS: Record<string, PadAction | OwnAction> = {
@@ -845,6 +924,7 @@ export class Simulator {
   }
 
   dispose(): void {
+    this.stopTelling();
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.watcher.disconnect();

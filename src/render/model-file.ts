@@ -1,11 +1,13 @@
 import * as THREE from 'three';
+import { getData } from '../platform/data.ts';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 /** Loads a model file and gives its shapes by name, with our own point data under plain names. */
 export async function loadModel<Extras>(
   address: string,
 ): Promise<{ shape: (name: string) => THREE.BufferGeometry; extras: Extras }> {
-  const file = await new GLTFLoader().loadAsync(address);
+  const data = await (await getData(address)).arrayBuffer();
+  const file = await new GLTFLoader().parseAsync(data, '');
   const shape = (name: string): THREE.BufferGeometry => {
     const mesh = file.scene.getObjectByName(name) as THREE.Mesh | undefined;
     if (!mesh) throw new Error(`The aircraft model has no ${name}.`);
@@ -23,7 +25,10 @@ export async function loadModel<Extras>(
 }
 
 export async function loadPicture(address: string, anisotropy = 4): Promise<THREE.Texture> {
-  const t = await new THREE.TextureLoader().loadAsync(address);
+  const file = URL.createObjectURL(await (await getData(address)).blob());
+  const t = await new THREE.TextureLoader()
+    .loadAsync(file)
+    .finally(() => URL.revokeObjectURL(file));
   t.flipY = false;
   t.anisotropy = anisotropy;
   return t;

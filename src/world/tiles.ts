@@ -101,6 +101,29 @@ export function waterMask(surface: Uint8Array): Uint8Array | null {
   return any ? out : null;
 }
 
+/** Edges of the triangles that a tile is drawn with: every second height. */
+export const GRID = CELLS / 2;
+
+/**
+ * Height of the ground as it is drawn: on the triangles between every second sample, which can lie a meter
+ * beside the full heights. Everything that stands on the ground has to follow what the eye sees.
+ * x and y run from 0 to 1 over the tile, to the east and to the south.
+ */
+export function drawnHeight(heights: Float32Array, x: number, y: number): number {
+  const [fx, fy] = [x * GRID, y * GRID];
+  const i = Math.min(GRID - 1, Math.max(0, Math.floor(fx)));
+  const j = Math.min(GRID - 1, Math.max(0, Math.floor(fy)));
+  const at = (a: number, b: number) => heights[(2 * b + 1) * HEIGHT_SIDE + 2 * a + 1]!;
+  const [tx, ty] = [fx - i, fy - j];
+  const [right, down] = [at(i + 1, j), at(i, j + 1)];
+  if (tx + ty <= 1) {
+    const h = at(i, j);
+    return h + (right - h) * tx + (down - h) * ty;
+  }
+  const h = at(i + 1, j + 1);
+  return h + (down - h) * (1 - tx) + (right - h) * (1 - ty);
+}
+
 /** Heights of loaded tiles, kept for wheels, cameras and anything else that touches the ground. */
 export class GroundHeights {
   private readonly grids = new Map<number, Grid>();
@@ -139,16 +162,7 @@ export class GroundHeights {
       const y = Math.floor((Math.PI - v) / span);
       const g = this.grids.get(tileKey(z, x, y));
       if (!g) continue;
-      const fx = ((u - tileU(z, x)) / span) * CELLS;
-      const fy = ((tileV(z, y) - v) / span) * CELLS;
-      const i = Math.min(CELLS - 1, Math.floor(fx));
-      const j = Math.min(CELLS - 1, Math.floor(fy));
-      const at = (a: number, b: number) => g.heights[(b + 1) * HEIGHT_SIDE + a + 1]!;
-      const [tx, ty] = [fx - i, fy - j];
-      return (
-        (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - ty) +
-        (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * ty
-      );
+      return drawnHeight(g.heights, (u - tileU(z, x)) / span, (tileV(z, y) - v) / span);
     }
     return 0;
   }

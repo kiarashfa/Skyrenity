@@ -1,3 +1,4 @@
+import { counted, getData } from '../platform/data.ts';
 import { DEG, type Geo, LocalFrame } from '../sim/math/geo.ts';
 import { Airport, type AirportEntry, type AirportParts } from './airports.ts';
 import type { AirportAnswer } from './airport-worker.ts';
@@ -18,6 +19,8 @@ export class AirportStore {
   private readonly busy = new Map<string, Promise<void>>();
   private readonly pause = new Map<string, number>();
   private place: Geo | null = null;
+  /** Bytes of the airports around the first place. */
+  planned = 0;
 
   constructor(
     private readonly folder: string,
@@ -27,6 +30,7 @@ export class AirportStore {
 
   /** Lets go of far airports and asks for close ones. Resolves when those have arrived. */
   async around(place: Geo): Promise<void> {
+    const first = !this.place;
     this.place = place;
     for (let k = this.near.length - 1; k >= 0; k--) {
       const { lat, lon } = this.near[k]!.header;
@@ -36,6 +40,7 @@ export class AirportStore {
       if (this.distance(e.lat, e.lon) > FETCH || this.busy.has(e.ident)) continue;
       if (this.near.some((a) => a.header.ident === e.ident)) continue;
       if ((this.pause.get(e.ident) ?? 0) > performance.now()) continue;
+      if (first) this.planned += e.bytes;
       this.busy.set(e.ident, this.bring(e));
     }
     await Promise.all(this.busy.values());
@@ -84,10 +89,11 @@ export async function openAirports(
       dispose: () => {},
     };
   }
-  const reply = await fetch(address + list);
-  if (!reply.ok) throw new Error('The airports could not be loaded.');
+  const reply = await getData(address + list);
   const entries = (await reply.json()) as AirportEntry[];
-  const worker = new Worker(new URL('./airport-worker.ts', import.meta.url), { type: 'module' });
+  const worker = counted(
+    new Worker(new URL('./airport-worker.ts', import.meta.url), { type: 'module' }),
+  );
   const waiting = new Map<number, { ok: (p: AirportParts) => void; no: (e: Error) => void }>();
   let last = 0;
   worker.onmessage = (e: MessageEvent<AirportAnswer>) => {

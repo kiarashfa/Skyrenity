@@ -1,3 +1,4 @@
+import { getData } from '../platform/data.ts';
 import { pictureLevels } from './bc1.ts';
 import { pictureType, readTile, surfaceMap } from './tile-decode.ts';
 
@@ -28,8 +29,7 @@ const PICTURE = 512;
 let canvas: OffscreenCanvasRenderingContext2D | null = null;
 
 async function handle(job: TileJob): Promise<TileResult> {
-  const reply = await fetch(job.url);
-  if (!reply.ok) throw new Error(`${reply.status} for ${job.url}`);
+  const reply = await getData(job.url);
   const buffer = await reply.arrayBuffer();
   const start = performance.now();
   const { heights, water, kinds, picture } = await readTile(buffer);

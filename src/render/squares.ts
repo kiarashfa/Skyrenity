@@ -1,24 +1,32 @@
 import * as THREE from 'three';
 import { type Geo, LocalFrame, type Vec3 } from '../sim/math/geo.ts';
 import { tileSpan, tileU, tileV, vToLat } from '../sim/math/mercator.ts';
+import { MAP_RADIUS, truePlace } from '../world/true-place.ts';
 
 /** A square of the map with things on it, which are given in meters from its middle: east, up, south. */
 export interface Square {
   middle: Geo;
-  /** Edge length, m. */
+  /** Edge length on the sphere of the map, which files are measured on, m. */
   side: number;
   /** Middle and axes in the frame of the anchor. */
   place: THREE.Vector3;
   turn: THREE.Quaternion;
 }
 
-export function square(z: number, x: number, y: number): Square {
+/** A square whose files are measured on the sphere of the map: see true-place.ts. */
+export interface MapSquare extends Square {
+  /** True lengths to the east and to the south for each of those meters. */
+  stretch: [number, number];
+}
+
+export function square(z: number, x: number, y: number): MapSquare {
   const half = tileSpan(z) / 2;
   const lat = vToLat(tileV(z, y) - half);
+  const true_ = truePlace({ lat });
   return {
     middle: { lat, lon: tileU(z, x) + half, height: 0 },
-    // The packers work with the scale of a sphere.
-    side: tileSpan(z) * 6378137 * Math.cos(lat),
+    side: tileSpan(z) * MAP_RADIUS * Math.cos(lat),
+    stretch: [true_(100, 0)[0] / 100, true_(0, 100)[1] / 100],
     place: new THREE.Vector3(),
     turn: new THREE.Quaternion(),
   };

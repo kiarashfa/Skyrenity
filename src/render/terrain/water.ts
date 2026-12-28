@@ -5,6 +5,8 @@ import { BIG_WAVES, SMALL_WAVES, waveTexture } from './waves.ts';
 
 /** Speed of the wind until the weather decides it, m/s. Waves and whitecaps follow it. */
 const WIND = 7.5;
+/** Meters of water that lagoons and ponds have at least. */
+const LEAST_DEPTH = 1.1;
 
 export class Water {
   readonly uniforms;
@@ -176,6 +178,8 @@ vec3 water(vec3 dir, float dist, vec2 at, vec2 land, float level, float share, f
     image = mix(image, hill.rgb, hill.a);
   }
 
+  // Lagoons, canals and ponds are deeper than the map of the sea floor knows, except at their edge.
+  depth = max(depth, ${LEAST_DEPTH.toFixed(2)} * (1.0 - ocean) * smoothstep(0.3, 0.75, share));
   // Into the water and back: red goes first, and in the Bay mud takes the rest.
   vec3 lost = mix(vec3(0.95, 0.60, 0.75), vec3(0.34, 0.085, 0.07), ocean);
   // Surf stirs up the sand: close to the open shore the water is cloudy.

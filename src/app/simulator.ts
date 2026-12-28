@@ -513,6 +513,7 @@ export class Simulator {
 
   private async load(): Promise<void> {
     const start = performance.now();
+    this.view.lamps.rehearsal = true;
     const compiled = this.view.compile();
     let [before, moved] = [traffic.all, start];
     for (;;) {
@@ -538,7 +539,11 @@ export class Simulator {
     for (const v of [!inside, inside]) {
       this.inside = v;
       this.cut = true;
-      for (let k = 0; k < 3; k++) this.view.draw(this.shot(0, 1));
+      // First with every lamp of the night, then as the hour is.
+      for (let k = 0; k < 6; k++) {
+        this.view.lamps.rehearsal = k < 3;
+        this.view.draw(this.shot(0, 1));
+      }
     }
     // Otherwise the first seconds of the flight would stand still behind this work.
     await this.view.caughtUp();

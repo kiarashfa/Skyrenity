@@ -96,10 +96,10 @@ export class Stars {
   }
 
   /** `height` is that of the picture in pixels. By day nothing is drawn at all. */
-  update(stars: THREE.Matrix3, height: number): void {
+  update(stars: THREE.Matrix3, height: number, always = false): void {
     this.toLocal.value.copy(stars);
     this.pixels.value = Math.max(1, height / 1000);
-    this.points.visible = this.eye.value > 300;
+    this.points.visible = always || this.eye.value > 300;
   }
 
   dispose(): void {

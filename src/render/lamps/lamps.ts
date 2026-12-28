@@ -323,12 +323,18 @@ export class Lamps {
     this.shared.uLampAt.value.set(a.x - at.x, a.y - at.z, b.x - at.x, b.y - at.z);
   }
 
+  /**
+   * All lamps shine whatever the hour: once behind the loading screen. The graphics chip gets each kind ready when it is
+   * drawn for the first time, and would stand still for that when night falls.
+   */
+  rehearsal = false;
+
   /** How bright lamps are for an eye that is used to the hour. */
   private light(at: Vec3, above: number, pixels: number, hour: number): void {
     const s = this.shared;
     const [sun, dark] = [s.uTrueSun.value.y, Math.min(1, s.uGray.value.w)];
-    this.lit.value = lampsOn(sun, dark);
-    const real = s.uEye.value * AGAINST_SUN;
+    this.lit.value = this.rehearsal ? 1 : lampsOn(sun, dark);
+    const real = this.rehearsal ? 1 : s.uEye.value * AGAINST_SUN;
     const power = BRIGHTEST * (1 - Math.exp(-real / BRIGHTEST));
     s.uLampPower.value = this.lit.value > 0 ? power : 0;
     const mist = s.uHaze.value.x * s.uHaze.value.z;

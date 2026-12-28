@@ -837,7 +837,7 @@ export class WorldView {
     this.sky.update(renderer, shot.eye.height);
     this.updateLamps(shot, eye);
     this.drawWeather(shot, eye);
-    this.stars?.update(this.sky.starsToLocal, target.height);
+    this.stars?.update(this.sky.starsToLocal, target.height, this.lamps.rehearsal);
     if (this.options.clouds !== 0) this.volume.update(renderer, shot.dt, 1);
     this.terrain.land.update(renderer, this.shared.uSunDir.value);
     if (shot.inside) {

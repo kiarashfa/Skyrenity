@@ -67,5 +67,9 @@ export const KNOWLEDGE = [
   'The propeller lever works like a gear: high revolutions for takeoff, fewer for a quiet cruise.',
   'In summer hot air rises inland and draws cool ocean air through the Golden Gate. The fog comes along with it.',
   'The towers of the Golden Gate Bridge stand 746 feet above the water. Know the height of what is ahead of you.',
+  'Under a growing cloud the air rises, between the clouds it sinks. Glider pilots cross whole countries that way.',
+  'In a wind from the side the nose points a little into it, and the aircraft still flies straight along the runway line.',
+  'A windsock stands straight out at 15 knots. If it hangs, there is hardly any wind.',
+  'Behind a hill the wind tumbles. On the side it blows against, the air rises and carries you up.',
   'Look outside most of the time. The horizon tells you more about your aircraft than any dial.',
 ] as const;

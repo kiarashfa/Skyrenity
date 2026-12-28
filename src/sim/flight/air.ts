@@ -44,6 +44,18 @@ export function standardAir(height: number, out: AirSample, offsetK = 0): void {
   out.pressurePa = p;
 }
 
+/** Height at which a standard day has this pressure, m. */
+export const pressureHeight = (pa: number): number =>
+  (T0 / LAPSE) * (1 - (pa / P0) ** (1 / EXPONENT));
+
+/** Air of a day that is warmer than standard, with its own pressure at sea level. */
+export function dayAir(height: number, out: AirSample, warmK: number, seaPa: number): void {
+  const more = pressureHeight(seaPa);
+  standardAir(height + more, out, warmK);
+  // The pressure belongs to another height, the warmth does not.
+  if (height < TROPOPAUSE - 500) out.temperatureK += LAPSE * more;
+}
+
 export const density = (a: AirSample): number => a.pressurePa / (GAS * a.temperatureK);
 export const soundSpeed = (a: AirSample): number => Math.sqrt(1.4 * GAS * a.temperatureK);
 

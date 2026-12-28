@@ -217,7 +217,7 @@ export class CloudVolume {
   private fading = false;
   /** The sky as it is, and the one that it turns into. */
   readonly now: Weather = { ...SKIES.fair };
-  private goal: Weather = { ...SKIES.fair };
+  goal: Readonly<Weather> = { ...SKIES.fair };
   private shapeDone = false;
   /** Seconds that the next change takes, and since the last one. */
   private fade = 4;

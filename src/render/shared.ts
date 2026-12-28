@@ -20,6 +20,10 @@ export function createShared() {
     uCloudWear: u(0.8),
     /** Fine structure of the clouds, a block that repeats. */
     uCloudFine: u<THREE.Texture | null>(null),
+    /** Wind near the ground: where it goes (east, south), m/s, and the same with a wind of 7.5 m/s as one. */
+    uAir: u(new THREE.Vector4(0.89, 0.46, 7.5, 1)),
+    /** Camera on the pattern of the gusts that the wind carries along, m; it begins again after 25 km. */
+    uAirWay: u(new THREE.Vector2()),
     /** Middle and high clouds: share of the sky and height of each. */
     uCloudSheets: u(new THREE.Vector4(0, 4600, 0, 9000)),
     /** Light of a closed sky from below, and how much of it takes the place of the blue one. */
@@ -85,6 +89,7 @@ export const SHADOW_KEYS = [
   'uCloudShift',
   'uSunDir',
 ] as const;
+export const AIR_KEYS = ['uNoise', 'uTime', 'uAir', 'uAirWay'] as const;
 export const LAMP_KEYS = [
   ...(['uLampMap', 'uLampAt', 'uLampSize', 'uLampLayer', 'uLampPower'] as const),
   ...(['uWindows', 'uBeamAt', 'uBeamWay', 'uTown', 'uTownAt'] as const),

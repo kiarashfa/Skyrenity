@@ -51,11 +51,14 @@ export class Instruments {
     rpm: 0,
     exhaust: 0,
   };
+  /** Pressure at sea level that the altimeter is set to, Pa. The co-pilot sets it. */
+  settingPa = 101_325;
   private before: number | null = null;
 
   private truth(model: FlightModel, dt: number): Omit<Readings, 'heading' | 'bank' | 'pitch'> {
     const { sums, rates, euler } = model;
-    const altitudeFt = pressureAltitudeFt(model.air.pressurePa);
+    const altitudeFt =
+      pressureAltitudeFt(model.air.pressurePa) - pressureAltitudeFt(this.settingPa);
     const climbFpm =
       this.before === null || dt <= 0
         ? model.velocity.y * 196.85

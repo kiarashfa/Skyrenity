@@ -25,7 +25,8 @@ import type { SheetLines } from './aircraft/paint.ts';
 import { Clouds } from './clouds/clouds.ts';
 import { mistFor } from '../world/atmosphere.ts';
 import { fogOfHour } from '../world/fog.ts';
-import { shut, type SkyKind, SKIES, Soak, waveAt, type Weather } from '../world/weather.ts';
+import { type Overhead, windAt } from '../world/air-flow.ts';
+import { shut, Soak, waveAt, type Weather } from '../world/weather.ts';
 import { Storm, type Thunder } from '../world/storm.ts';
 import { Fog } from './clouds/fog.ts';
 import { Bolt } from './weather/bolt.ts';
@@ -58,7 +59,8 @@ export interface ViewOptions {
   steps: number | null;
   pixels: number | null;
   wide: boolean;
-  sky: SkyKind | null;
+  /** The sky to begin with, fair without it. */
+  weather: Weather | null;
   /** Parts of the weather that are left out. */
   off: ReadonlySet<string>;
 }
@@ -87,8 +89,8 @@ export interface FrameStats {
 }
 
 const FAR = 900_000;
-/** Clouds move with the wind of the coast, m/s east and south. */
-const WIND = { x: 6, z: 2.5 };
+/** The pattern of the gusts repeats after this way, m: 25 km hold it a whole number of times. */
+const GUSTS = 25_000;
 const REANCHOR = 4000;
 /** Landing light in the nose, from the center of mass, m, and where it points: a little down. */
 const NOSE = new THREE.Vector3(0, -0.25, -2.1);
@@ -159,6 +161,11 @@ export class WorldView {
   private readonly lastEye = new THREE.Vector3();
   private readonly previous = new THREE.Matrix4();
   private readonly drift = new THREE.Vector2(0, 0);
+  /** The same for the gusts over the ground, which go with the wind down there. */
+  private readonly gusts = new THREE.Vector2(0, 0);
+  private readonly wind = { x: 0, z: 0 };
+  /** The sea takes on another wind at once. */
+  private leapt = true;
   private readonly jitter = new THREE.Vector2();
   private count = 0;
   /** Frame that the cars were last placed in. */
@@ -232,7 +239,7 @@ export class WorldView {
     this.bolt = new Bolt(this.shared, this.front.depth);
     this.stars = ground.stars && new Stars(this.shared, ground.stars);
     this.volume = new CloudVolume(this.shared);
-    if (options.sky) this.volume.setWeather(SKIES[options.sky], true);
+    if (options.weather) this.volume.setWeather(options.weather, true);
     this.fog = new Fog(ground.land);
     const { x, y, z } = craft.center;
     const center = new THREE.Vector3(y, -z, -x);
@@ -270,6 +277,7 @@ export class WorldView {
         ...this.fog.uniforms,
         uShowerMap: { value: this.volume.showers.map },
         uShower: this.shower,
+        uRainLean: this.volume.showers.lean,
         uLandEye: land.uniforms.uLandEye,
         uLandMeter: water.uniforms.uLandMeter,
       },
@@ -439,6 +447,7 @@ export class WorldView {
   setWeather(w: Weather, atOnce = false): void {
     this.volume.setWeather(w, atOnce);
     this.settle ||= atOnce;
+    this.leapt ||= atOnce;
     this.tellClouds();
   }
 
@@ -462,6 +471,10 @@ export class WorldView {
   /** The weather as it is right now. */
   get weather(): Readonly<Weather> {
     return this.volume.now;
+  }
+
+  get sunHeight(): number {
+    return this.shared.uTrueSun.value.y;
   }
 
   /** The sun is down. */
@@ -517,6 +530,8 @@ export class WorldView {
     if (shift) {
       this.drift.x += shift.x;
       this.drift.y += shift.z;
+      this.gusts.x += shift.x;
+      this.gusts.y += shift.z;
       this.lastEye.sub(new THREE.Vector3(shift.x, shift.y, shift.z));
       this.shadow.cut();
       this.cars.cut();
@@ -755,8 +770,7 @@ export class WorldView {
     this.updateCity(eye);
     updateDepth(shared, camera.near, camera.far, this.reversed);
     const wide = WIDE * CELL;
-    this.drift.x -= WIND.x * shot.dt;
-    this.drift.y -= WIND.z * shot.dt;
+    this.blow(shot.dt, eye);
     shared.uCloudShift.value.set(
       (eye.x + this.drift.x) % wide,
       shot.eye.height,
@@ -872,6 +886,42 @@ export class WorldView {
     s.memoryMB = this.gpuMemory() / 1e6;
   }
 
+  /** The wind moves the clouds, the rain below them, the sea, and all that bends in it. */
+  private blow(dt: number, eye: THREE.Vector3): void {
+    const { shared, volume, drift, gusts, wind } = this;
+    const { now, showers } = volume;
+    windAt(now, now.baseM + 300, wind);
+    drift.x -= wind.x * dt;
+    drift.y -= wind.z * dt;
+    // Rain falls behind the cloud that it comes from as far as the wind below is slower.
+    const fall = 6.5;
+    const [ex, ez] = [wind.x, wind.z];
+    windAt(now, now.baseM * 0.35, wind);
+    showers.lean.value.set((ex - wind.x) / fall + 0.03 * ex, (ez - wind.z) / fall + 0.03 * ez);
+    const { windE, windS } = now;
+    const speed = Math.hypot(windE, windS);
+    gusts.x -= windE * dt;
+    gusts.y -= windS * dt;
+    shared.uAirWay.value.set((eye.x + gusts.x) % GUSTS, (eye.z + gusts.y) % GUSTS);
+    const one = 1 / Math.max(speed, 0.3);
+    shared.uAir.value.set(windE * one, windS * one, speed, speed / 7.5);
+    const { goal } = volume;
+    // Hard gusts leave a rougher sea than their mean wind would.
+    const felt = speed + 0.4 * Math.max(0, now.gust - 2.5);
+    this.terrain.water.setWind(goal.windE, goal.windS, felt, this.leapt ? Infinity : dt);
+    this.leapt = false;
+  }
+
+  /** Clouds and rain over a place, for all that flies there; null while they are not known. */
+  overhead(p: Geo): Overhead | null {
+    const { showers } = this.volume;
+    if (!showers.ready || !this.frame) return null;
+    const { x, z } = this.frame.toLocal(p);
+    const [a, b] = [x + this.drift.x, z + this.drift.y];
+    const rain = this.options.off.has('showers') ? 0 : showers.rain(a, p.height, b);
+    return { heap: showers.heap(a, b), rain };
+  }
+
   /** How hard it rains at the eye, and what that does to the ground. */
   private rainNow({ dt }: Shot): void {
     const { volume, soak } = this;
@@ -904,21 +954,14 @@ export class WorldView {
     // It falls out of the clouds: nothing above them.
     const below = 1 - THREE.MathUtils.smoothstep(shot.eye.height, now.baseM + 50, now.baseM + 500);
     const amount = { rain: this.rainHere * below, snow: now.snow * below };
+    const over = this.lamps.over.value;
+    windAt(now, over, this.wind);
     const pixel = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / this.target!.height;
-    this.rain.update(
-      amount,
-      going,
-      WIND,
-      dt,
-      pixel,
-      shot.inside ? 2.4 : 0.4,
-      this.lamps.over.value,
-    );
+    this.rain.update(amount, going, this.wind, dt, pixel, shot.inside ? 2.4 : 0.4, over);
     const ground = (east: number, south: number) => {
       const { lon, lat } = this.frame.toGeo({ x: eye.x + east, y: eye.y, z: eye.z + south });
       return this.terrain.ground.at(lon, latToV(lat)) - shot.eye.height;
     };
-    const over = -ground(0, 0);
     const splash = this.options.off.has('waves') ? 0 : amount.rain;
     const step = shot.cut ? new THREE.Vector3() : eye.clone().sub(this.lastEye);
     this.splashes.update(splash, over, step, ground, pixel);

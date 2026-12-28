@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../../sim/math/geo.ts';
-import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { AIR_KEYS, LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT } from '../glsl.ts';
 import { GLSL_AIRPORT } from '../terrain/airport-paint.ts';
 import { GLSL_GROUND, GLSL_PHOTO, GROUND_REPEAT } from '../terrain/ground.ts';
@@ -96,6 +96,8 @@ uniform float uHeads;
 uniform float uTime;
 uniform sampler2D uNoise;
 uniform vec2 uNoiseOrigin;
+uniform vec4 uAir;
+uniform vec2 uAirWay;
 uniform vec2 uLandEye;
 uniform vec2 uLandMeter;
 out vec3 vColor;
@@ -138,8 +140,10 @@ void main() {
   float wide = max(uRing.z * (0.7 + 0.6 * r2.x), dist * 0.0011);
   float up = position_.y;
   vec2 lean = (vec2(r2.x, r.z) - 0.5) * 0.9;
-  float gust = texture(uNoise, (at + uNoiseOrigin) * 0.012 + uTime * vec2(0.021, 0.008)).x - 0.4;
-  lean += vec2(0.9, 0.35) * gust * 0.7 + 0.07 * sin(uTime * (3.0 + 2.0 * r2.y) + r.x * 40.0);
+  // Gusts run over the grass with the wind, and in between it stands up again.
+  float blow = min(uAir.w, 1.7);
+  float gust = texture(uNoise, (at + uAirWay) * 0.012).x - 0.4 + 0.12 * max(0.0, blow - 1.0);
+  lean += uAir.xy * gust * 0.68 * blow + 0.07 * min(1.4, blow + 0.15) * sin(uTime * (3.0 + 2.0 * r2.y) + r.x * 40.0);
   vec3 p = foot;
   p.xz += side * position_.x * wide * (1.0 - 0.75 * up * up) + lean * tall * up * up;
   p.y += tall * up * (1.0 - 0.18 * dot(lean, lean));
@@ -264,7 +268,7 @@ export class Grass {
         vertexShader: VERTEX,
         fragmentShader: FRAGMENT,
         uniforms: {
-          ...pick(shared, 'uNoise', 'uTime', ...SHADOW_KEYS, ...LIGHT_KEYS),
+          ...pick(shared, ...AIR_KEYS, ...SHADOW_KEYS, ...LIGHT_KEYS),
           ...lit,
           uNoiseOrigin: u['uNoiseOrigin']!,
           uGroundColor: { value: this.map.textures[0]! },

@@ -128,7 +128,7 @@ function drawDial(c: Pen, r: number, d: Dial): void {
   for (const [text, x, y, s] of d.words) write(c, text, x * r, y * r, s * r);
 }
 
-function altitude(c: Pen, r: number): void {
+function altitude(c: Pen, r: number, setting = '29.92'): void {
   for (let k = 0; k < 50; k++) {
     tick(c, k * 7.2, r * 0.955, r * (k % 5 ? 0.88 : 0.81), k % 5 ? r * 0.011 : r * 0.022);
   }
@@ -139,7 +139,7 @@ function altitude(c: Pen, r: number): void {
   c.fillStyle = '#1b1b1d';
   c.fillRect(r * 0.3, -r * 0.075, r * 0.36, r * 0.15);
   c.fillStyle = INK;
-  write(c, '29.92', r * 0.48, 0, r * 0.105);
+  write(c, setting, r * 0.48, 0, r * 0.105);
   c.save();
   c.beginPath();
   c.arc(0, 0, r * 0.5, 0.3 * Math.PI, 0.7 * Math.PI);
@@ -289,11 +289,17 @@ function placard(c: Pen, cells: Cells, name: string, text: string): void {
   c.fillText(text, x + w / 2, y + h / 2 + px * 0.05);
 }
 
+/** Shows another pressure in the window of the altimeter. */
+export function printSetting(sheet: PrintSheet, print: Prints, inHg: number): void {
+  const c = print.image.getContext('2d')!;
+  inCell(c, sheet.cells, 'altitude', (r) => altitude(c, r, inHg.toFixed(2)));
+  print.needsUpdate = true;
+}
+
+export type Prints = THREE.CanvasTexture<OffscreenCanvas>;
+
 /** Prints every face and label of the panel once, sharp enough to lean in. */
-export function drawPrints(
-  sheet: PrintSheet,
-  faces: PanelFaces,
-): THREE.CanvasTexture<OffscreenCanvas> {
+export function drawPrints(sheet: PrintSheet, faces: PanelFaces): Prints {
   const { cells } = sheet;
   const canvas = new OffscreenCanvas(...sheet.size);
   const c = canvas.getContext('2d')!;

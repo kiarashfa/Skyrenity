@@ -75,6 +75,8 @@ export class Assist {
   /** Margin to the stall a moment ago, and how fast it changes. */
   private margin = 0.2;
   private closing = 0;
+  /** The same over a longer time: a gust passes, a stall keeps coming. */
+  private trend = 0;
   private wasDown = true;
   /** Pull that the hands had at touchdown, given up slowly. */
   private flare = 0;
@@ -85,7 +87,7 @@ export class Assist {
     this.pitch = a.pitch;
     this.bank = a.bank;
     this.heading = a.heading;
-    this.pull = this.pedal = this.lean = this.closing = this.flare = 0;
+    this.pull = this.pedal = this.lean = this.closing = this.trend = this.flare = 0;
     this.margin = m.wing.stallMargin;
     this.wasDown = m.wheels.some((w) => w.onGround);
   }
@@ -111,7 +113,7 @@ export class Assist {
 
   /** Margin to the stall as it will be in three seconds: speed is lost before the wing shows it. */
   private soon(m: FlightModel): number {
-    return m.wing.stallMargin + 3 * Math.min(0, this.closing);
+    return m.wing.stallMargin + 3 * Math.min(0, Math.max(this.closing, this.trend));
   }
 
   update(m: FlightModel, wish: Wishes, dt: number): void {
@@ -126,6 +128,7 @@ export class Assist {
     const change = (m.wing.stallMargin - this.margin) / dt;
     this.margin = m.wing.stallMargin;
     this.closing += (between(change, -0.3, 0.3) - this.closing) * Math.min(1, dt * 2);
+    this.trend += (this.closing - this.trend) * Math.min(1, dt * 0.8);
     const fast = m.calibrated / m.data.neverExceed;
     const firm = help.guard === 'firm';
 
@@ -252,7 +255,7 @@ export class Assist {
     c.pitch += limit(limit(pitch) - c.pitch, 5 * dt);
     c.roll += limit(limit(roll) - c.roll, 6 * dt);
     if (down) {
-      if (!this.wasDown) this.heading = a.heading;
+      if (!this.wasDown) this.heading = this.way(m, a.heading);
       this.wheels(m, wish, a, dt);
     } else if (help.rudder) this.feet(m, wish, a.bank, dt);
     else c.yaw = wish.yaw;
@@ -266,7 +269,7 @@ export class Assist {
   ): void {
     const c = this.controls;
     const along = Math.hypot(m.velocity.x, m.velocity.z);
-    if (!this.wasDown) this.heading = a.heading;
+    if (!this.wasDown) this.heading = this.way(m, a.heading);
     const aim = Math.abs(wish.pitch) + Math.abs(wish.yaw) > 0.03 ? null : wish.aim;
     // Fast enough to fly, an aim above the horizon lifts the nose.
     const lift = aim && m.calibrated > 27 && aim.climb > 2 * DEG ? Math.min(0.9, 6 * aim.climb) : 0;
@@ -290,6 +293,12 @@ export class Assist {
       this.heading = a.heading + limit(swing(a.heading, aim.heading), most);
     }
     this.wheels(m, wish, a, dt);
+  }
+
+  /** In a wind from the side the aircraft does not go where its nose points: the wheels follow its way. */
+  private way({ velocity: v }: FlightModel, nose: number): number {
+    if (Math.hypot(v.x, v.z) < 8) return nose;
+    return nose + limit(swing(nose, Math.atan2(v.x, -v.z)), 0.35);
   }
 
   /** Feet on the ground: steer the nose wheel. */

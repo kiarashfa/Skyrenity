@@ -2,7 +2,9 @@
   import { onMount } from 'svelte';
   import type { BenchReport } from '../app/bench.ts';
   import type { Chart, HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
+  import { STARTS } from '../app/start-places.ts';
   import { PLACES } from '../data/places.ts';
+  import { SKY_LIST } from '../data/skies.ts';
   import { type Help, HELP, type HelpLevel, levelOf } from '../sim/flight/help.ts';
   import { loadView, saveView } from '../camera/settings.ts';
   import { loadSettings, saveSettings } from '../audio/settings.ts';
@@ -10,6 +12,11 @@
   import Loading from './Loading.svelte';
   import Stored from './Stored.svelte';
   import { readSwitches, type Switches } from '../platform/switches.ts';
+  import { load } from '../platform/store.ts';
+  import { askLive } from '../world/live-weather.ts';
+  import { fromOwn, readChoice, type WeatherChoice } from '../world/own-weather.ts';
+  import { SKIES, type Weather } from '../world/weather.ts';
+  import WeatherPicker from './Weather.svelte';
 
   type Phase = 'setup' | 'loading' | 'flying' | 'report' | 'message';
 
@@ -25,6 +32,7 @@
     ['R, P', 'Start again, pause'],
     ['M, K', 'Mark a moment, save the flight'],
     ['H', 'Landing light on, off'],
+    ['J', 'Change the weather'],
     ['L', 'Relaxed, Assisted or Real'],
     ['O', 'Sound on, sound off'],
   ];
@@ -66,6 +74,8 @@
     ['Move', 'Moves the yoke, back is nose up'],
     ['Click', 'Yoke to the middle'],
   ];
+  /** Stands for the hour and the day outside. */
+  const NOW = -1;
   const hours = [
     { id: 12.85, name: 'Sunrise' },
     { id: 14, name: 'Morning' },
@@ -73,6 +83,7 @@
     { id: 26.2, name: 'Evening' },
     { id: 27.4, name: 'Sunset' },
     { id: 29.25, name: 'Night' },
+    { id: NOW, name: 'As it is now' },
   ];
   const NOTHING: Progress = {
     loaded: 0,
@@ -100,6 +111,14 @@
   let view = $state({ head: 1 });
   let help = $state<Help>({ ...HELP.assisted });
   const level = $derived(levelOf(help));
+  let weather = $state<WeatherChoice>(readChoice(null));
+  const firstSky = early('sky');
+  /** The list of skies is open in flight, and what came of the last question for live weather. */
+  let changing = $state(false);
+  let news = $state('');
+  /** The sky of this flight came from the weather service. */
+  let credited = $state(false);
+  let fresh = $state(false);
   let ring = $state<HTMLElement>();
   let middle = $state<HTMLElement>();
   let message = $state('');
@@ -123,17 +142,61 @@
     { name: 'Controller', rows: padHelp },
   ]);
 
+  /** The sky that was picked. Without an answer from outside it is the last one from the list. */
+  async function skyOf(c: WeatherChoice, latDeg: number, lonDeg: number): Promise<Weather> {
+    news = '';
+    if (c.source === 'own') return fromOwn(c.own);
+    if (c.source === 'live') {
+      try {
+        const w = await askLive(latDeg, lonDeg);
+        credited = true;
+        const kt = Math.round(Math.hypot(w.windE, w.windS) / 0.514444);
+        news = `Live weather: wind ${kt} kt, ${Math.round((15 + w.warmK) * 1.8 + 32)} °F`;
+        return w;
+      } catch {
+        news = `Live weather is out of reach, so the sky stays "${nameOf(c)}"`;
+      }
+    }
+    return SKIES[c.id];
+  }
+  const nameOf = (c: WeatherChoice) => SKY_LIST.find((s) => s.id === c.id)?.name ?? c.id;
+
+  /** Picked in flight: the sky changes over the next half minute. */
+  async function change(c: WeatherChoice) {
+    const s = simulator;
+    if (!s) return;
+    const w = await skyOf(c, s.place.latDeg, s.place.lonDeg);
+    // Somebody may have picked another one while the answer was on its way.
+    if (s !== simulator || weather.source !== c.source || weather.id !== c.id) return;
+    if (c.source === 'live' && news.startsWith('Live weather is')) return;
+    s.setWeather(w, c.source === 'live');
+  }
+
   async function start(switches: Switches) {
     if (!canvas) return;
     phase = 'loading';
     stats = switches.stats;
     try {
-      const { Simulator } = await import('../app/simulator.ts');
-      const day = Date.UTC(2026, 5, 21) + hour * 3_600_000;
+      const { at } = STARTS[place];
+      const [{ Simulator }, sky] = await Promise.all([
+        import('../app/simulator.ts'),
+        // An address that names a sky, and a measured flight, ask nobody.
+        switches.sky || switches.bench
+          ? SKIES.fair
+          : skyOf($state.snapshot(weather), (at.lat * 180) / Math.PI, (at.lon * 180) / Math.PI),
+      ]);
+      const day = hour === NOW ? Date.now() : Date.UTC(2026, 5, 21) + hour * 3_600_000;
       simulator = new Simulator(
         canvas,
         switches,
-        { place, timeUtc: day, mouse, help: { ...help } },
+        {
+          place,
+          timeUtc: day,
+          mouse,
+          help: { ...help },
+          weather: sky,
+          live: weather.source === 'live',
+        },
         {
           hud: (h) => (hud = h),
           // Moved directly: this happens for every picture.
@@ -146,7 +209,12 @@
           progress: (p) => (progress = p),
           chart: (c) => (chart = c),
           tile: (west, north, side) => loading?.tile(west, north, side),
-          ready: () => (phase = 'flying'),
+          ready: () => {
+            phase = 'flying';
+            // What the live weather is shows for a moment at the beginning.
+            fresh = true;
+            setTimeout(() => (fresh = false), 8000);
+          },
           report: (r) => {
             report = r;
             phase = 'report';
@@ -179,16 +247,33 @@
     void start(s);
   }
 
+  function openWeather(on: boolean) {
+    changing = on;
+    // The mouse may belong to the aircraft; it is needed here now.
+    if (on) document.exitPointerLock?.();
+    else (document.activeElement as HTMLElement | null)?.blur();
+  }
+
   onMount(() => {
     live = true;
     view = loadView();
+    weather = readChoice(load('weather'));
+    // The page arrives with the usual sky; any other was clicked before it could answer.
+    if (firstSky && firstSky !== 'fair') {
+      const source = firstSky === 'own' || firstSky === 'live' ? firstSky : 'preset';
+      weather = readChoice({ ...weather, source, ...(source === 'preset' && { id: firstSky }) });
+    }
     const s = readSwitches(location.search);
     rich = s.mode === 'rich';
     inside = s.view === 'cockpit';
     // Measured flights and fixed views come from an address that asks for them.
     if (s.bench || s.at) void start(s);
     const keys = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLInputElement && e.target.type === 'text';
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'KeyI') stats = !stats;
+      if (e.code === 'KeyJ' && phase === 'flying') openWeather(!changing);
+      if (e.code === 'Escape' && changing) openWeather(false);
     };
     window.addEventListener('keydown', keys);
     return () => {
@@ -221,6 +306,7 @@
           <label><input type="radio" name="hour" value={h.id} bind:group={hour} /> {h.name}</label>
         {/each}
       </fieldset>
+      <WeatherPicker bind:choice={weather} />
       <fieldset class="row">
         <legend>Fly with</legend>
         <label><input type="radio" name="hands" value={false} bind:group={mouse} /> Keys</label>
@@ -248,6 +334,9 @@
             <input type="checkbox" bind:checked={help.hold} /> Holds nose and bank where you leave them
           </label>
           <label><input type="checkbox" bind:checked={help.limits} /> No steep bank or nose</label>
+          <label>
+            <input type="checkbox" bind:checked={help.calm} /> Softer gusts and less wind
+          </label>
           <label>
             <input type="checkbox" bind:checked={help.engine} /> Sets propeller lever and cowl flaps
           </label>
@@ -354,6 +443,17 @@
       <span><b>{(Math.round(hud.altitudeFt / 10) * 10).toLocaleString('en-US')}</b> ft</span>
       <span><b>{(Math.round(hud.headingDeg) % 360).toString().padStart(3, '0')}</b>°</span>
       <span><b>{(Math.round(hud.climbFpm / 20) * 20 || 0).toLocaleString('en-US')}</b> ft/min</span>
+      <span>
+        <svg
+          class="arrow"
+          viewBox="0 0 16 16"
+          style:rotate={`${hud.windFrom - hud.headingDeg}deg`}
+          style:opacity={hud.windKt < 0.5 ? 0 : 1}
+        >
+          <path d="M8 1v12M3.5 8.5 8 14l4.5-5.5" />
+        </svg>
+        <b>{hud.windKt.toFixed(0)}</b> kt wind
+      </span>
       <span><b>{(hud.power * 100).toFixed(0)}</b>% power</span>
       <span><b>{(Math.round(hud.rpm / 10) * 10).toLocaleString('en-US')}</b> rpm</span>
       <span><b>{hud.flapsDeg.toFixed(0)}</b>° flaps</span>
@@ -380,8 +480,20 @@
         {#if hud.click}<p>Click to steer with the mouse</p>{/if}
       {/if}
       {#if hud.note}<p>{hud.note}</p>{/if}
+      {#if news && (changing || fresh)}<p>{news}</p>{/if}
     </div>
-    <p class="credit">Map: U.S. Geological Survey, USDA, © OpenStreetMap contributors</p>
+    {#if changing}
+      <div class="panel">
+        <WeatherPicker bind:choice={weather} name="sky-aloft" onpick={change} />
+        <button onclick={() => openWeather(false)}>Close (J)</button>
+      </div>
+    {/if}
+    <p class="credit">
+      Map: U.S. Geological Survey, USDA, © OpenStreetMap contributors{credited &&
+      weather.source === 'live'
+        ? ' · Weather: Open-Meteo.com'
+        : ''}
+    </p>
     {#if stats}
       <div class="stats">
         <p>
@@ -586,6 +698,26 @@
   .warn {
     color: #ffc46b;
     font-weight: 600;
+  }
+  .arrow {
+    display: inline-block;
+    width: 1.15rem;
+    height: 1.15rem;
+    vertical-align: -0.1rem;
+    fill: none;
+    stroke: currentcolor;
+    stroke-width: 2.2;
+  }
+  .panel {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    width: min(23rem, 100% - 2rem);
+    max-height: calc(100% - 6rem);
+    overflow: auto;
+    padding: 0.25rem 1.25rem 1.25rem;
+    border-radius: 0.4rem;
+    background: #0a0c10d9;
   }
   .hud b {
     font-size: 1.4rem;

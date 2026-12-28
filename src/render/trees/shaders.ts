@@ -267,6 +267,9 @@ in vec4 aNormal;
 in vec2 aTree;
 uniform float uNear;
 uniform float uTime;
+uniform sampler2D uNoise;
+uniform vec4 uAir;
+uniform vec2 uAirWay;
 /** Radius against the height that this kind was grown with. */
 uniform float uWide;
 out vec4 vSpot;
@@ -285,7 +288,9 @@ void main() {
   // Wind moves the tops more than the trunk.
   float high = position.y * 0.5 + 0.5;
   float sway = uTime * (0.9 + 0.5 * t.chance.y) + t.chance.x * 40.0;
-  p.xz += vec2(sin(sway), cos(sway * 0.8)) * high * high * t.size.y * 0.0022;
+  float gust = texture(uNoise, (t.foot.xz + uAirWay) * 0.004).x;
+  float bend = uAir.w * uAir.w * (0.0015 + 0.0075 * gust);
+  p.xz += (uAir.xy * min(bend, 0.03) + vec2(sin(sway), cos(sway * 0.8)) * 0.0022 * min(2.4, uAir.w + 0.15)) * high * high * t.size.y;
   vRight = vec3(1.0, 0.0, 0.0);
   vUp = vec3(0.0, 1.0, 0.0);
   if (aCorner.x != 0.0) {

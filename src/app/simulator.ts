@@ -48,6 +48,9 @@ import { PoseKeeper } from './aircraft-pose.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
 import { Ears, WARN } from './ears.ts';
 import { LiveWorld } from './live-world.ts';
+import { windAt, windFrom } from '../world/air-flow.ts';
+import { askLive } from '../world/live-weather.ts';
+import { KNOT, SKIES, type Weather } from '../world/weather.ts';
 import { saveFlight } from './save-flight.ts';
 import { AIRCRAFT, LOAD, type StartPlace, STARTS } from './starts.ts';
 
@@ -58,6 +61,9 @@ export interface HudState {
   altitudeFt: number;
   headingDeg: number;
   climbFpm: number;
+  /** Wind without its gusts: where it comes from, degrees, and its speed. */
+  windFrom: number;
+  windKt: number;
   /** Position of the power lever, 0 to 1. */
   power: number;
   rpm: number;
@@ -114,6 +120,12 @@ const GUESS = 21e6;
 /** The first picture waits this long for files that fail, ms. */
 const PATIENCE = 8000;
 const STEP = 1 / 240;
+/** The weather outside is asked for again after this time, ms. */
+const NEWS = 15 * 60_000;
+/** Share of gusts and wind that is left on a gentle day. */
+const GENTLE = 0.45;
+/** Hectopascals in an inch of mercury. */
+const HPA_INHG = 33.8639;
 const FLAPS = [0, 0.5, 1];
 /** Power for one click of the mouse wheel. */
 const NOTCH = 0.05;
@@ -200,7 +212,15 @@ export class Simulator {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly switches: Switches,
-    private readonly begin: { place: StartPlace; timeUtc: number; mouse: boolean; help: Help },
+    private readonly begin: {
+      place: StartPlace;
+      timeUtc: number;
+      mouse: boolean;
+      help: Help;
+      /** The sky to begin with; `live` keeps it like the weather outside. */
+      weather: Weather;
+      live: boolean;
+    },
     private readonly on: {
       hud: (h: HudState) => void;
       /**
@@ -344,7 +364,7 @@ export class Simulator {
         steps: s.steps,
         pixels: s.pixels,
         wide: s.color === 'wide',
-        sky: s.sky ?? this.bench?.scene.sky ?? null,
+        weather: this.firstSky(),
         off: s.off,
       },
     );
@@ -383,7 +403,9 @@ export class Simulator {
     );
     this.watcher.observe(this.canvas);
     this.updateSun();
-    this.world = new LiveWorld(this.view.terrain.ground, this.airports.near);
+    this.world = new LiveWorld(this.view.terrain.ground, this.airports.near, this.view);
+    this.view.cockpit.setPressure(this.view.weather.pressureHpa / HPA_INHG);
+    this.live = this.begin.live && !this.switches.sky && !this.bench;
     this.model = new FlightModel(AIRCRAFT, this.world, LOAD);
     await this.load();
     this.sound = await this.sounding;
@@ -394,6 +416,42 @@ export class Simulator {
     if (this.missing) this.tell('No connection: some of the ground is missing');
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.tick);
+  }
+
+  /** The sky follows the weather outside. */
+  private live = false;
+  private asked = 0;
+
+  private firstSky(): Weather {
+    if (this.bench) return SKIES[this.bench.scene.sky ?? 'fair'];
+    return this.switches.sky ? SKIES[this.switches.sky] : this.begin.weather;
+  }
+
+  /** Turns the sky into another one, slowly enough to watch it. */
+  setWeather(w: Weather, live = false): void {
+    this.live = live;
+    this.asked = performance.now();
+    this.view.setWeather(w);
+    this.view.cockpit.setPressure(w.pressureHpa / HPA_INHG);
+  }
+
+  /** Middle of the flight, for asking about the weather there. */
+  get place(): { latDeg: number; lonDeg: number } {
+    return { latDeg: this.now.at.lat / DEG, lonDeg: this.now.at.lon / DEG };
+  }
+
+  /** Asks for the weather outside now and then. Without an answer the sky stays as it is. */
+  private followWeather(now: number): void {
+    if (!this.live) return;
+    this.asked ||= now;
+    if (now - this.asked < NEWS) return;
+    this.asked = now;
+    const { latDeg, lonDeg } = this.place;
+    void askLive(latDeg, lonDeg)
+      .then((w) => {
+        if (this.live && !this.disposed) this.setWeather(w, true);
+      })
+      .catch(() => {});
   }
 
   private readonly watcher = new ResizeObserver(() => this.view.resize());
@@ -594,10 +652,25 @@ export class Simulator {
     this.paused = false;
     this.owed = 0;
     this.cut = true;
+    const { flow } = this.world;
+    const w = this.view.weather;
+    flow.ease = assist.help.calm ? GENTLE : 1;
+    flow.reset();
     if (flying) {
-      model.place(at, { heading, pitch: 0, bank: 0 }, flying.calibrated * 1.03, flying.climb, 2300);
+      // Against the wind the ground goes by more slowly, so the same way down needs less sinking.
+      const wind = { x: 0, z: 0 };
+      windAt(w, at.height - this.world.groundHeight(at), wind);
+      const along = (wind.x * Math.sin(heading) - wind.z * Math.cos(heading)) / flying.calibrated;
+      const climb = flying.climb * Math.max(0.5, 1 + along);
+      // Steady flight is found in still air, then the air begins to move and takes the aircraft along.
+      flow.still = true;
+      model.place(at, { heading, pitch: 0, bank: 0 }, flying.calibrated * 1.03, climb, 2300);
       wish.flaps = flying.flaps;
-      wish.throttle = settleInAir(model, assist, flying);
+      wish.throttle = settleInAir(model, assist, { ...flying, climb });
+      flow.still = false;
+      flow.at(model.position, model.time, this.push);
+      model.meetWind(flow.steady);
+      assist.reset(model);
     } else {
       const lowest = Math.max(...AIRCRAFT.wheels.map((w) => w.at.z)) - model.mass.cg.z;
       const height = this.world.groundHeight(at) + lowest - 0.08;
@@ -613,6 +686,7 @@ export class Simulator {
       assist.reset(model);
     }
     this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
+    this.instruments.settingPa = w.pressureHpa * 100;
     this.pointer.look.x = this.pointer.look.y = 0;
     this.instruments.update(model, 0);
     this.ears.reset(model);
@@ -625,6 +699,7 @@ export class Simulator {
 
   private fly(dt: number): void {
     const { model, assist, wish, keys, pointer, aim } = this;
+    this.world.flow.ease = assist.help.calm ? GENTLE : 1;
     const k = keys.value;
     const pad = this.pads.state;
     const own = this.devices.state;
@@ -816,6 +891,7 @@ export class Simulator {
     if (now - this.hudAt > 125) {
       this.hudAt = now;
       void this.airports.around(this.now.at);
+      this.followWeather(now);
       this.publish();
     }
   };
@@ -846,6 +922,7 @@ export class Simulator {
 
   /** Hands the readings and the controls to the cockpit. */
   private showInstruments(dt: number, still: boolean): void {
+    this.instruments.settingPa = this.view.weather.pressureHpa * 100;
     if (!still) this.instruments.update(this.model, dt);
     const { controls } = this.model;
     const pose = this.view.cockpit.pose;
@@ -958,7 +1035,15 @@ export class Simulator {
     const { model } = this;
     const mean = this.frames.reduce((a, b) => a + b, 0) / Math.max(1, this.frames.length);
     const { stats } = this.view;
+    const wind = this.fixed ? { x: 0, z: 0 } : this.world.flow.steady;
+    if (this.fixed) {
+      const { at } = this.now;
+      windAt(this.view.weather, at.height - this.world.groundHeight(at), wind);
+    }
+    const { from, speed } = windFrom(wind.x, wind.z);
     this.on.hud({
+      windFrom: from,
+      windKt: speed / KNOT,
       speedKt: indicated(model.data, model.calibrated) * 1.94384,
       altitudeFt: this.now.at.height * 3.28084,
       headingDeg: quatToAttitude(this.now.attitude).heading / DEG,

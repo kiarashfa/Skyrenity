@@ -13,6 +13,18 @@ import {
   unpackAirport,
 } from '../../src/world/airports.ts';
 import { GroundHeights } from '../../src/world/tiles.ts';
+import { SKIES } from '../../src/world/weather.ts';
+
+/** A day without wind, as the standard has it. */
+const SKY = {
+  weather: {
+    ...SKIES.clear,
+    ...{ windE: 0, windS: 0, aloftE: 0, aloftS: 0, highE: 0, highS: 0, gust: 0 },
+    ...{ thermals: 0, warmK: 0, pressureHpa: 1013.25 },
+  },
+  overhead: () => null,
+  sunHeight: 0,
+};
 
 /** A field with one runway of 600 x 20 m along its axis and a square apron beside it. */
 const header: AirportHeader = {
@@ -107,7 +119,7 @@ describe('airports', () => {
     expect(at(0, 50)!).toBeLessThan(-25);
     expect(at(-310, 0)!).toBeLessThan(0);
     expect(at(5000, 0)).toBeNull();
-    const world = new LiveWorld(new GroundHeights(), [a]);
+    const world = new LiveWorld(new GroundHeights(), [a], SKY);
     expect(world.surface(a.place(100, 3))).toBe('asphalt');
     expect(world.surface(a.place(100, 40))).toBe('grass');
     expect(world.surface(geoDeg(38, -121))).toBe('grass');
@@ -116,7 +128,7 @@ describe('airports', () => {
   it('let a rolling aircraft slow down sooner on grass', async () => {
     const a: Airport = await readAirport(file());
     const roll = (y: number) => {
-      const world = new LiveWorld(new GroundHeights(), [a]);
+      const world = new LiveWorld(new GroundHeights(), [a], SKY);
       const model = new FlightModel(AIRCRAFT, world, LOAD);
       const pilot = new Pilot(model);
       pilot.controls.ignition = false;

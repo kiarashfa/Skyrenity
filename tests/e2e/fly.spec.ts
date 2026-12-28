@@ -5,8 +5,8 @@ test('the flying page waits for the player and asks no other host', async ({ pag
   page.on('request', (r) => requests.push(r.url()));
   await page.goto('./fly/');
   await expect(page.getByRole('heading', { name: 'Choose a flight' })).toBeVisible();
-  await page.getByText('Golden Gate').click();
-  await expect(page.getByRole('radio', { name: /Golden Gate/ })).toBeChecked();
+  await page.getByText('Golden Gate', { exact: true }).click();
+  await expect(page.getByRole('radio', { name: /^Golden Gate/ })).toBeChecked();
   await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
   const origin = new URL(baseURL!).origin;
   expect(requests.filter((u) => u.startsWith('http') && !u.startsWith(origin))).toEqual([]);
@@ -23,12 +23,14 @@ test('a choice made before the page is ready is kept', async ({ page }) => {
   await page.goto('./fly/', { waitUntil: 'commit' });
   await page.getByText('Golden Gate', { exact: true }).click();
   await page.getByText('Evening', { exact: true }).click();
+  await page.getByText('Showers', { exact: true }).click();
   await page.getByText('Mouse', { exact: true }).first().click();
   await expect(page.getByRole('button', { name: 'Start the flight' })).toBeDisabled();
   go();
   await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
-  await expect(page.getByRole('radio', { name: /Golden Gate/ })).toBeChecked();
+  await expect(page.getByRole('radio', { name: /^Golden Gate/ })).toBeChecked();
   await expect(page.getByRole('radio', { name: 'Evening' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: /^Showers/ })).toBeChecked();
   await expect(page.getByRole('radio', { name: 'Mouse' })).toBeChecked();
 });
 
@@ -81,4 +83,38 @@ test('stored regions are listed and can be removed', async ({ page }) => {
   const names = await page.evaluate(() => caches.keys());
   expect(names).toContain('something-else');
   expect(names).not.toContain('skyrenity-data/bay');
+});
+
+test('a sky is chosen, changed by hand and kept for the next visit', async ({ page }) => {
+  await page.goto('./fly/');
+  const skies = page.getByRole('group', { name: 'Weather' });
+  await expect(skies.getByRole('radio', { name: /^Fair/ })).toBeChecked();
+  await skies.getByRole('radio', { name: /^Thunderstorm/ }).check();
+  await skies.getByRole('radio', { name: /^Your own/ }).check();
+  // The editor begins with the sky that was picked before.
+  const gusts = skies.getByRole('slider', { name: 'Wind, Gusts' });
+  await expect(gusts).toHaveValue('14');
+  await gusts.press('ArrowRight');
+  await expect(skies).toContainText('15 kt more');
+  await page.reload();
+  await expect(skies.getByRole('radio', { name: /^Your own/ })).toBeChecked();
+  await expect(gusts).toHaveValue('15');
+});
+
+test('only a flight in live weather asks the weather service, and it goes on without it', async ({
+  page,
+}) => {
+  const asked: URL[] = [];
+  await page.route('https://api.open-meteo.com/**', (r) => {
+    asked.push(new URL(r.request().url()));
+    return r.abort();
+  });
+  await page.route('**/index.json', (r) => r.fulfill({ status: 404 }));
+  await page.goto('./fly/');
+  await page.getByRole('radio', { name: /^Live weather/ }).check();
+  expect(asked).toEqual([]);
+  await page.getByRole('button', { name: 'Start the flight' }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  expect(asked).toHaveLength(1);
+  expect(asked[0]!.searchParams.get('latitude')).toBe('37.61');
 });

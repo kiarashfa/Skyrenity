@@ -29,6 +29,8 @@ export interface AirfieldHeader {
   aircraft: [number, number, number, number, number, number][];
   /** East, up, south, heading of a landing aircraft, angle at which red turns to white (degrees). */
   lamps: [number, number, number, number, number][];
+  /** Rings that hold the cloth of the windsocks: east, up, south. */
+  socks?: [number, number, number][];
   /** Boats at piers: east, south (m), heading (degrees), length (m), a number by chance. */
   boats?: [number, number, number, number, number][];
 }

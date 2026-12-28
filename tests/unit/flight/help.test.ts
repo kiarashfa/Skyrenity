@@ -41,7 +41,7 @@ describe('levels of help', () => {
           for (const level of ['always', 'keys', 'never'] as const)
             for (const guard of ['firm', 'soft', 'off'] as const) {
               const assist = new Assist();
-              assist.help = { rudder, hold, limits, level, guard, engine: hold };
+              assist.help = { rudder, hold, limits, level, guard, calm: false, engine: hold };
               model.place(at, { heading: 1, pitch: 0, bank: 0.2 }, 50, 0, 2300);
               model.settle(assist.controls, 0.2);
               assist.reset(model);

@@ -23,8 +23,12 @@ export function landingKeys(m: FlightModel, throttle: number, aim: Geo, heading:
   const a = m.euler;
 
   const track = Math.max(-6, Math.min(6, side * 0.06)) * DEG;
-  const off = Math.atan2(Math.sin(a.heading - heading), Math.cos(a.heading - heading));
-  if (m.wheels.some((w) => w.onGround)) {
+  const down = m.wheels.some((w) => w.onGround);
+  // In the air it looks where the aircraft goes, which in a wind is not where the nose points.
+  const v = m.velocity;
+  const going = down ? a.heading : Math.atan2(v.x, -v.z);
+  const off = Math.atan2(Math.sin(going - heading), Math.cos(going - heading));
+  if (down) {
     const turn = track - off - 0.5 * m.rates.z;
     const yaw = Math.abs(turn) < 1 * DEG ? 0 : Math.sign(turn);
     return { ...keys, yaw, power: -1, brake: 1 };

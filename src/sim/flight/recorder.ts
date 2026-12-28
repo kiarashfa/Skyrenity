@@ -34,6 +34,9 @@ const COLUMNS = [
   ['rpm', 0],
   ['flapsDeg', 1],
   ['wheelsDown', 0],
+  ['windEastMps', 2],
+  ['windSouthMps', 2],
+  ['windUpMps', 2],
 ] as const;
 
 export interface FlightEvent {
@@ -135,6 +138,9 @@ export class FlightRecorder {
       ((m.propeller?.speed ?? 0) * 30) / Math.PI,
       m.flaps / DEG,
       wheels,
+      m.wind.x,
+      m.wind.z,
+      m.wind.y,
     ];
     this.rows.set(values, (this.count % this.capacity) * this.width);
     this.count++;

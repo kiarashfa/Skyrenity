@@ -1,6 +1,6 @@
 export type HelpLevel = 'relaxed' | 'assisted' | 'real';
 
-/** What is done for the pilot. All of it only moves the controls; the physics stays the same. */
+/** What is done for the pilot. It moves the controls or picks the day; the physics stays the same. */
 export interface Help {
   /** Feet: keep the flight straight, turns clean, and the pull of the propeller away. */
   rudder: boolean;
@@ -14,6 +14,8 @@ export interface Help {
   limits: boolean;
   /** Propeller lever and cowl flaps look after themselves. */
   engine: boolean;
+  /** A gentler day: about half of the gusts, and less wind across the runway. */
+  calm: boolean;
 }
 
 export const HELP: Record<HelpLevel, Help> = {
@@ -24,6 +26,7 @@ export const HELP: Record<HelpLevel, Help> = {
     guard: 'firm',
     limits: true,
     engine: true,
+    calm: true,
   },
   assisted: {
     rudder: true,
@@ -32,6 +35,7 @@ export const HELP: Record<HelpLevel, Help> = {
     guard: 'soft',
     limits: false,
     engine: true,
+    calm: false,
   },
   real: {
     rudder: false,
@@ -40,6 +44,7 @@ export const HELP: Record<HelpLevel, Help> = {
     guard: 'off',
     limits: false,
     engine: false,
+    calm: false,
   },
 };
 

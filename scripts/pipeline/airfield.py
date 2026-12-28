@@ -243,7 +243,7 @@ class Field:
         self.inside = np.asarray(inside)
         self.random = np.random.default_rng(sum(map(ord, self.ident)))
         self.taken = np.zeros((self.h, self.w), bool)
-        self.aircraft, self.lamps, self.shape = [], [], Shape()
+        self.aircraft, self.lamps, self.socks, self.shape = [], [], [], Shape()
         # Place, direction, kind, first and second color, number.
         self.lights, self.masts_at, self.holds = [], [], []
 
@@ -883,13 +883,8 @@ class Field:
             z = float(self.height([(x, y)])[0])
             s = self.shape
             s.tube(x, y, [(z, 0.09), (z + 7.2, 0.06)], 6, WHITE)
-            # The wind of the Bay comes from the west.
-            t = math.radians(self.head["headingDeg"] - 100)
-            c = np.array([math.cos(t), math.sin(t), -0.10])
-            side, up = np.array([-math.sin(t), math.cos(t), 0]), np.array([0, 0, 1.0])
-            rings = [[np.array([x, y, z + 7.0]) + c * (0.3 + 3.4 * k / 4) + (side * math.cos(b) + up * math.sin(b)) * (0.46 - 0.055 * k) for b in np.arange(8) * math.pi / 4] for k in range(5)]
-            for k in range(4):
-                s.rings(rings[k : k + 2], ORANGE if k % 2 == 0 else WHITE, closed=False)
+            # The cloth turns with the wind, so it is not part of the shape.
+            self.socks.append((x, y, z + 7.0))
 
     def fences(self):
         for tags, p in self.map:
@@ -977,7 +972,8 @@ class Field:
             heading = (self.head["headingDeg"] - math.degrees(a)) % 360
             craft.append([PLACES.index(kind), *(round(float(v), 2) for v in e), round(heading, 1), int(self.random.integers(0, 65536))])
         lamps = [[*(round(float(v), 2) for v in self.place([(x, y, z)])[0]), round((self.head["headingDeg"] - math.degrees(a)) % 360, 2), round(t, 2)] for x, y, z, a, t in self.lamps]
-        head = json.dumps({"corners": len(points), "triangles": len(faces), "thick": int((~thin).sum()), "aircraft": craft, "lamps": lamps}, separators=(",", ":")).encode()
+        socks = [[round(float(v), 2) for v in p] for p in self.place(self.socks)] if self.socks else []
+        head = json.dumps({"corners": len(points), "triangles": len(faces), "thick": int((~thin).sum()), "aircraft": craft, "lamps": lamps, "socks": socks}, separators=(",", ":")).encode()
         c = zlib.compressobj(9, zlib.DEFLATED, -15)
         return b"SKO1" + struct.pack("<I", len(head)) + head + c.compress(points.tobytes() + colors.tobytes() + faces.tobytes()) + c.flush()
 

@@ -143,6 +143,8 @@ export class FlightModel {
   private readonly aft: Float64Array;
   /** Wind in body axes: at the center, then its change per meter along x and y. */
   private readonly gust = new Float64Array(9);
+  /** Movement of the air over the ground at the center, local axes, m/s. */
+  readonly wind: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly spot: Geo = { lat: 0, lon: 0, height: 0 };
   private readonly normal: Vec3 = { x: 0, y: 1, z: 0 };
   private readonly at: Vec3 = { x: 0, y: 0, z: 0 };
@@ -210,6 +212,19 @@ export class FlightModel {
     this.velocity.x = x * Math.cos(by) - z * Math.sin(by);
     this.velocity.z = z * Math.cos(by) + x * Math.sin(by);
     this.attitude = attitudeToQuat({ ...this.euler, heading });
+  }
+
+  /**
+   * Still air begins to move: the aircraft goes along with it. Its nose turns into the wind, so that the way
+   * over the ground stays the same.
+   */
+  meetWind(wind: { x: number; z: number }): void {
+    const { heading } = this.euler;
+    const aside = wind.x * Math.cos(heading) + wind.z * Math.sin(heading);
+    const speed = Math.max(1, Math.hypot(this.velocity.x, this.velocity.z));
+    this.face(heading - Math.asin(clamp(aside / speed, -0.8, 0.8)));
+    this.velocity.x += wind.x;
+    this.velocity.z += wind.z;
   }
 
   /** Lets the airflow settle around an aircraft that is held in place. */
@@ -311,6 +326,7 @@ export class FlightModel {
     const reachX = this.data.tailplane.root.x - this.mass.cg.x;
     const reachY = this.data.wing.halfSpan * 0.7;
     read(0, 0, 0);
+    Object.assign(this.wind, w);
     read(reachX, 0, 3);
     read(0, reachY, 6);
     for (let k = 0; k < 3; k++) {

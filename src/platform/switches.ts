@@ -1,6 +1,6 @@
 const SKY_NAMES = [
   ...(['clear', 'fair', 'broken', 'overcast', 'towers', 'high'] as const),
-  ...(['fog', 'showers', 'rain', 'storm', 'snow'] as const),
+  ...(['fog', 'showers', 'rain', 'storm', 'snow', 'crosswind'] as const),
 ];
 type SkyName = (typeof SKY_NAMES)[number];
 

@@ -116,6 +116,7 @@ export class Boats {
   private readonly lampsOf = new Map<Sailing, ShipLamp[]>();
   private frame: LocalFrame | null = null;
   private count = 0;
+  private readonly wind: { value: THREE.Vector4 };
 
   constructor(
     shared: Shared,
@@ -128,6 +129,7 @@ export class Boats {
     lit: { uLit: { value: number }; uAbove: THREE.IUniform; uSea: THREE.IUniform },
   ) {
     this.lamps = new BoatLamps(shared, lit);
+    this.wind = shared.uAir;
     for (const o of [this.lamps.points, this.lamps.mirrored]) {
       o.onBeforeRender = () => this.onWake();
       this.group.add(o);
@@ -337,6 +339,7 @@ export class Boats {
       THREE.InstancedBufferAttribute,
     ];
     let n = 0;
+    const wind = this.wind.value;
     this.lamps.begin();
     for (const s of this.ships) {
       const { place, ahead, speed } = s.at(time);
@@ -364,7 +367,9 @@ export class Boats {
       const spot = geometry.getAttribute('aSpot') as THREE.InstancedBufferAttribute;
       const boat = geometry.getAttribute('aBoat') as THREE.InstancedBufferAttribute;
       // Sailing boats lean away from the wind.
-      const lean = s.kind === 'sailing' ? -0.2 - 0.08 * Math.sin(time * 0.3 + s.chance) : 0;
+      const aside = (Math.cos(heading) * wind.x + Math.sin(heading) * wind.y) * wind.z;
+      const gusty = 1 + 0.35 * Math.sin(time * 0.3 + s.chance);
+      const lean = s.kind === 'sailing' ? 0.24 * Math.tanh(aside / 5) * gusty : 0;
       spot.setXYZW(k, x, y, z, heading);
       boat.setXYZW(k, size, luck(s.chance, 3), lean, speed);
     }

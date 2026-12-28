@@ -5,7 +5,7 @@ import type { TreeAnswer, TreeJob, TreePictureJob } from '../../world/tree-worke
 import { type Below, FIELDS, type Planted, type TreeIndex } from '../../world/trees.ts';
 import { tileKey, type TileInfo, type TileTree } from '../../world/tiles.ts';
 import { forgetPixels } from '../forget.ts';
-import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { AIR_KEYS, LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { castMaterial } from '../scene-shadow.ts';
 import { away, layOut, type MapSquare, square } from '../squares.ts';
 import {
@@ -181,7 +181,7 @@ export class Trees {
     g.instanceCount = 0;
     if (index) this.texture = this.makeTexture();
     const common = {
-      ...pick(shared, 'uNoise', 'uTime', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      ...pick(shared, ...AIR_KEYS, ...SHADOW_KEYS, ...LIGHT_KEYS),
       ...ground,
       uTrees: { value: this.texture },
       uSquares: { value: this.squares },

@@ -36,6 +36,14 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database License</a>.
   </p>
 
+  <h2 class="mt-8 text-xl font-semibold">Weather</h2>
+  <p class="mt-2">
+    Live weather comes from <a href="https://open-meteo.com">Open-Meteo.com</a> (
+    <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), which joins the models of
+    national weather services. It is turned into a sky here, so clouds stand in other places than
+    outside.
+  </p>
+
   <h2 class="mt-8 text-xl font-semibold">Aircraft</h2>
   <p class="mt-2">
     The aircraft is based on
@@ -54,9 +62,12 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     GitHub Pages, which receives the technical details every web server receives, such as the
     network address. Pages that were opened are kept in the browser so that they also open offline.
     Map data that was loaded for a flight is kept there too, one gigabyte at most; the flying page
-    shows how much it is and removes it. Your settings for sound, head movement and joysticks or
-    similar devices are kept in this browser until you change them or clear its site data; they are
-    not sent anywhere.
+    shows how much it is and removes it. Your settings for sound, weather, head movement and
+    joysticks or similar devices are kept in this browser until you change them or clear its site
+    data; they are not sent anywhere. Only when you choose live weather does the browser ask
+    Open-Meteo for it, at the start and then every 15 minutes. That service then receives the place
+    of the flight in the simulator, not yours, and your network address, as described in its
+    <a href="https://open-meteo.com/en/terms">terms and privacy notes</a>.
   </p>
 
   <h2 class="mt-8 text-xl font-semibold">Contact</h2>

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Hinge } from '../aircraft/load.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { SunShadow } from '../sun-shadow.ts';
-import { drawPrints, type PanelFaces, pointerAngle } from './dials.ts';
+import { drawPrints, type PanelFaces, pointerAngle, type Prints, printSetting } from './dials.ts';
 import { grainTexture } from './grain.ts';
 import type { CockpitModel } from './load.ts';
 import {
@@ -160,6 +160,8 @@ export class Cockpit {
   private readonly shadowScene = new THREE.Scene();
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
   private readonly textures: THREE.Texture[];
+  private readonly print: Prints;
+  private setting = 29.92;
 
   constructor(
     private readonly shared: Shared,
@@ -174,6 +176,7 @@ export class Cockpit {
     this.shadow = new SunShadow(1024, 1.15, new THREE.Vector3(-0.05, 0.05, 2.3), reversed);
     const [lightA, lightB, bounceA, bounceB] = model.light;
     const print = drawPrints(model.prints, faces);
+    this.print = print;
     const grain = grainTexture(4);
     this.textures = [...model.light, print, grain];
     const part = { value: this.parts };
@@ -257,6 +260,13 @@ export class Cockpit {
     p.y = (p.y + dt * Math.min(0.55, -0.03 + 0.00016 * speed ** 2 + 0.002 * speed)) % 500;
     this.drops.visible = this.group.visible && p.x > 0.003;
     if (this.drops.visible) this.drops.matrixWorld.copy(this.glass.matrixWorld);
+  }
+
+  /** Pressure in the window of the altimeter, inches of mercury. */
+  setPressure(inHg: number): void {
+    if (Math.abs(inHg - this.setting) < 0.005) return;
+    this.setting = inHg;
+    printSetting(this.model.prints, this.print, inHg);
   }
 
   setProjection(m: THREE.Matrix4): void {

@@ -3,8 +3,8 @@ import { LAND_LOW, type Land } from '../../world/land.ts';
 import { forgetPixels } from '../forget.ts';
 import { BIG_WAVES, SMALL_WAVES, waveTexture } from './waves.ts';
 
-/** Speed of the wind until the weather decides it, m/s. Waves and whitecaps follow it. */
-const WIND = 7.5;
+/** Seconds in which the sea turns into the waves of another wind. */
+const TURNING = 9;
 /** Meters of water that lagoons and ponds have at least. */
 const LEAST_DEPTH = 1.1;
 
@@ -53,8 +53,10 @@ export class Water {
       uLandHeights: { value: heights },
       uWaveBig: { value: big },
       uWaveSmall: { value: small },
-      /** Direction in which the wind blows (east, south), its speed, spare. */
+      /** Direction in which the wind blows (east, south), and its speed. */
       uWind: { value: new THREE.Vector4(0.87, 0.5, 0, 0) },
+      /** The wind before, while its waves still run: direction, and what is left of them. */
+      uWindOld: { value: new THREE.Vector3(0.87, 0.5, 0) },
       /** Whitecaps, surf. */
       uFoam: { value: new THREE.Vector2() },
       /** Light that comes back out of deep water, in the ocean and in the Bay. */
@@ -63,12 +65,28 @@ export class Water {
       /** One meter on the ground as share of the region map; zero without a map. */
       uLandMeter: { value: new THREE.Vector2() },
     };
-    this.setWind(WIND);
+    this.setWind(0.87, 0.5, 7.5, Infinity);
   }
 
-  /** Below 4 m/s there are no whitecaps; at 11 m/s they are everywhere. */
-  setWind(speed: number): void {
-    this.uniforms.uWind.value.z = speed;
+  /**
+   * Where the wind goes, any length, and its speed in m/s. Waves cannot turn: those of a new direction grow
+   * while the old ones die out. Below 4 m/s there are no whitecaps; at 11 m/s they are everywhere.
+   */
+  setWind(east: number, south: number, speed: number, dt: number): void {
+    const now = this.uniforms.uWind.value;
+    const old = this.uniforms.uWindOld.value;
+    const size = Math.hypot(east, south);
+    old.z = Math.max(0, old.z - dt / TURNING);
+    if (size > 1e-3 && old.z === 0) {
+      const [x, y] = [east / size, south / size];
+      // Less than three degrees cannot be seen.
+      if (x * now.x + y * now.y < 0.9986) {
+        old.set(now.x, now.y, dt === Infinity ? 0 : 1);
+        now.x = x;
+        now.y = y;
+      }
+    }
+    now.z = speed;
     this.uniforms.uFoam.value.set(Math.max(0, Math.min(1, (speed - 4) / 7)), 0.7 + speed * 0.075);
   }
 
@@ -84,6 +102,7 @@ uniform highp sampler2D uLandHeights;
 uniform sampler2D uWaveBig;
 uniform sampler2D uWaveSmall;
 uniform vec4 uWind;
+uniform vec3 uWindOld;
 uniform vec2 uFoam;
 uniform vec3 uOceanTint;
 uniform vec3 uBayTint;
@@ -161,6 +180,38 @@ vec4 mirroredCloud(vec3 ray) {
   return vec4(uSunColor * v.g * 0.20 + uAmbientUp * 0.45, thick);
 }
 
+struct Waves {
+  vec2 slope;
+  /** What the pixel cannot show of them makes the surface rough instead. */
+  float rough;
+  /** Height of the long waves, and where they and the short ones stand up steeply. */
+  float crest;
+  float steep;
+};
+
+/** Waves that a wind has made. at are meters on the ground; big and small are how steep they are. */
+Waves wavesOf(vec2 wind, vec2 at, float big, float small) {
+  mat2 turn = mat2(wind.x, -wind.y, wind.y, wind.x);
+  const mat2 side = mat2(0.94, 0.34, -0.34, 0.94);
+  vec2 q = turn * at;
+  const float B = ${(1 / BIG_WAVES).toFixed(7)};
+  const float S = ${(1 / SMALL_WAVES).toFixed(7)};
+  vec4 b1 = texture(uWaveBig, q * B - vec2(uTime * 9.5 * B, 0.0));
+  vec4 b2 = texture(uWaveBig, side * q * B * 1.73 - vec2(uTime * 7.0 * B * 1.73, 0.37));
+  vec4 s1 = texture(uWaveSmall, q * S - vec2(uTime * 2.9 * S, 0.0));
+  vec4 s2 = texture(uWaveSmall, q * side * S * 2.9 - vec2(uTime * 1.7 * S * 2.9, 0.61));
+  vec2 slope = (b1.xy + b2.xy * side * 0.7) * big * 0.82 + (s1.xy + side * s2.xy * 0.8) * small * 0.78;
+  Waves w;
+  w.slope = slope * turn;
+  w.rough = big * big * 0.67 * (max(0.0, b1.w - dot(b1.xy, b1.xy)) + 0.49 * max(0.0, b2.w - dot(b2.xy, b2.xy)))
+    + small * small * 0.61 * (max(0.0, s1.w - dot(s1.xy, s1.xy)) + 0.64 * max(0.0, s2.w - dot(s2.xy, s2.xy)));
+  w.crest = (b1.z + b2.z * 0.7) * 0.5;
+  // Whitecaps are short, wide across the wind, and sit on the crests.
+  float torn = texture(uNoise, q * vec2(0.115, 0.042) - vec2(uTime * 0.35, 0.0)).z;
+  w.steep = s1.z * 0.35 + w.crest * 0.75 + (torn - 0.5) * 3.4;
+  return w;
+}
+
 /**
  * The surface of the water. at are meters on the ground, land the
  * place on the region map, level the height of the water, share how much of the cell is water, sun and open the light that arrives.
@@ -179,21 +230,19 @@ vec3 water(vec3 dir, float dist, vec2 at, vec2 land, float level, float share, f
   float big = (0.0135 * uWind.z * open2 + 0.022 * sea.a) * mix(0.8, 1.2, slow.y);
   float small = (0.028 + 0.0195 * uWind.z) * mix(0.35, 1.0, sea.b) * gust;
 
-  mat2 turn = mat2(uWind.x, -uWind.y, uWind.y, uWind.x);
-  const mat2 side = mat2(0.94, 0.34, -0.34, 0.94);
-  vec2 q = turn * at;
-  const float B = ${(1 / BIG_WAVES).toFixed(7)};
-  const float S = ${(1 / SMALL_WAVES).toFixed(7)};
-  vec4 b1 = texture(uWaveBig, q * B - vec2(uTime * 9.5 * B, 0.0));
-  vec4 b2 = texture(uWaveBig, side * q * B * 1.73 - vec2(uTime * 7.0 * B * 1.73, 0.37));
-  vec4 s1 = texture(uWaveSmall, q * S - vec2(uTime * 2.9 * S, 0.0));
-  vec4 s2 = texture(uWaveSmall, q * side * S * 2.9 - vec2(uTime * 1.7 * S * 2.9, 0.61));
-  vec2 slope = (b1.xy + b2.xy * side * 0.7) * big * 0.82 + (s1.xy + side * s2.xy * 0.8) * small * 0.78;
-  // What the pixel cannot show any more makes the surface rough instead.
-  float rough = 0.0006
-    + big * big * 0.67 * (max(0.0, b1.w - dot(b1.xy, b1.xy)) + 0.49 * max(0.0, b2.w - dot(b2.xy, b2.xy)))
-    + small * small * 0.61 * (max(0.0, s1.w - dot(s1.xy, s1.xy)) + 0.64 * max(0.0, s2.w - dot(s2.xy, s2.xy)));
-  slope = slope * turn;
+  Waves w = wavesOf(uWind.xy, at, big, small);
+  if (uWindOld.z > 0.0) {
+    // Two seas at once: strengths whose squares add up to one keep it as rough as each of them.
+    Waves o = wavesOf(uWindOld.xy, at, big, small);
+    float t = uWindOld.z * uWindOld.z * (3.0 - 2.0 * uWindOld.z);
+    vec2 k = sqrt(vec2(1.0 - t, t));
+    w.slope = k.x * w.slope + k.y * o.slope;
+    w.rough = mix(w.rough, o.rough, t);
+    w.crest = k.x * w.crest + k.y * o.crest;
+    w.steep = k.x * w.steep + k.y * o.steep;
+  }
+  vec2 slope = w.slope;
+  float rough = 0.0006 + w.rough;
   float sigma = sqrt(rough);
 
   vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
@@ -234,8 +283,7 @@ vec3 water(vec3 dir, float dist, vec2 at, vec2 land, float level, float share, f
   tint = mix(tint, vec3(0.060, 0.074, 0.058), 0.8 * stirred);
   vec3 body = mix(tint, ground, through);
   // Thin crests let light through.
-  float crest = (b1.z + b2.z * 0.7) * 0.5;
-  body += tint * max(0.0, crest) * big * 7.0;
+  body += tint * max(0.0, w.crest) * big * 7.0;
 
   // The sun, spread over all slopes that a pixel holds.
   vec3 halfway = normalize(uSunDir - dir);
@@ -250,10 +298,8 @@ vec3 water(vec3 dir, float dist, vec2 at, vec2 land, float level, float share, f
 
   // Foam: on the crests in strong wind, in lines that run to the shore, and at its very edge.
   float froth = texture(uNoise, at * 0.31).x * 0.55 + texture(uNoise, at * 0.071 + 0.3).y * 0.45;
-  // Whitecaps are short, wide across the wind, and sit on the crests.
-  float torn = texture(uNoise, q * vec2(0.115, 0.042) - vec2(uTime * 0.35, 0.0)).z;
   float close = 1.0 - smoothstep(700.0, 4000.0, dist);
-  float steep = s1.z * 0.35 + crest * 0.75 + (torn - 0.5) * 3.4 + (slow.x - 0.5) * 1.5;
+  float steep = w.steep + (slow.x - 0.5) * 1.5;
   float caps = smoothstep(1.35, 2.1, steep) * smoothstep(0.34, 0.6, froth) * open2 * uFoam.x;
   caps = mix(0.03 * open2 * uFoam.x, caps, close);
   float wave = fract(shore / 46.0 + uTime * 0.11 + slow.y * 1.4 + slow.z * 0.7);

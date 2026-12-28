@@ -15,6 +15,7 @@ import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { layOut, passing, type Square } from '../squares.ts';
 import { liveriesOf, liveryUniforms } from './liveries.ts';
 import { LAMP_FRAGMENT, LAMP_VERTEX, PARKED_FRAGMENT, PARKED_VERTEX } from './shaders.ts';
+import { Windsocks } from './windsocks.ts';
 
 /** Airports are loaded this close to the aircraft and let go beyond the second distance, m. */
 const LOAD = 12_000;
@@ -22,6 +23,8 @@ const LEAVE = 16_000;
 /** Way at which thin parts are left out, and all that stands there except aircraft, m. */
 const THIN = 1600;
 const FAR = 9000;
+/** Windsocks are a few pixels high at this way, m. */
+const SOCKS = 3500;
 /** How far aircraft of each class are seen, m. */
 const SEEN = [3200, 3800, 4500, 8500, 9500];
 const AGAIN = 10_000;
@@ -48,6 +51,7 @@ interface Place extends Square {
   state: 'idle' | 'asked' | 'here';
   group: THREE.Group;
   things: THREE.Mesh | null;
+  socks: THREE.Mesh | null;
   header: Airfield['header'] | null;
   /** Largest way of its things from the origin, m. */
   reach: number;
@@ -68,6 +72,7 @@ export class Airfields {
   /** Counts up with every airport that arrives. */
   version = 0;
   private readonly lamps: THREE.ShaderMaterial;
+  private readonly windsocks: Windsocks;
   private readonly corners: Record<'position' | 'normal' | 'aColor', THREE.BufferAttribute>;
   private readonly faces: THREE.BufferAttribute;
   private readonly kinds: ParkedKind[];
@@ -82,6 +87,7 @@ export class Airfields {
     shapes: ParkedShapes,
   ) {
     this.solid = markMaterial(shared, ground);
+    this.windsocks = new Windsocks(shared, ground);
     const uniforms = { ...pick(shared, 'uSky', 'uGray', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground };
     this.kinds = shapes.index.kinds;
     this.parked = this.kinds.map((k) => {
@@ -131,6 +137,7 @@ export class Airfields {
         state: 'idle',
         group: new THREE.Group(),
         things: null,
+        socks: null,
         header: null,
         reach: 3000,
       });
@@ -140,7 +147,7 @@ export class Airfields {
   get later(): THREE.Material[] {
     const [parked, cast] = [this.parked[0]!, this.parkedCast[0]!];
     parked.userData['normals'] = cast.userData['normals'] = true;
-    return [this.solid, this.solidCast, parked, cast, this.lamps];
+    return [this.solid, this.solidCast, parked, cast, this.lamps, this.windsocks.material];
   }
 
   /** Everything the first picture needs has arrived. */
@@ -174,6 +181,7 @@ export class Airfields {
       group.visible = near < SEEN[4]!;
       const { header, things } = p;
       things!.visible = near < FAR;
+      if (p.socks) p.socks.visible = near < SOCKS;
       things!.geometry.setDrawRange(0, 3 * (near < THIN ? header!.triangles : header!.thick));
       this.stats.aircraft += header!.aircraft.length;
     }
@@ -229,6 +237,7 @@ export class Airfields {
       mesh.userData['cast'] = this.parkedCast[k]!;
       add(mesh);
     });
+    if (header.socks?.length) add((p.socks = this.windsocks.of(header.socks)));
     if (header.lamps.length) {
       const l = new THREE.BufferGeometry();
       const spots = header.lamps.flatMap((a) => a.slice(0, 3));
@@ -244,12 +253,13 @@ export class Airfields {
     this.group.remove(p.group);
     for (const o of p.group.children) (o as THREE.Mesh).geometry.dispose();
     p.group.clear();
-    Object.assign(p, { state: 'idle', things: null, header: null });
+    Object.assign(p, { state: 'idle', things: null, socks: null, header: null });
   }
 
   dispose(): void {
     for (const p of this.places) if (p.state === 'here') this.drop(p);
     const all = [this.solid, this.lamps, this.solidCast, ...this.parked, ...this.parkedCast];
     for (const m of all) m.dispose();
+    this.windsocks.dispose();
   }
 }

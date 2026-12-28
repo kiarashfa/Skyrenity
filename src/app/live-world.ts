@@ -1,26 +1,45 @@
-import { type AirSample, type FlightWorld, standardAir, type Surface } from '../sim/flight/air.ts';
+import { type AirSample, dayAir, type FlightWorld, type Surface } from '../sim/flight/air.ts';
 import { bumps } from '../sim/flight/bumps.ts';
 import { EARTH_A, type Geo, type Vec3 } from '../sim/math/geo.ts';
 import { latToV } from '../sim/math/mercator.ts';
+import { AirFlow, type Overhead } from '../world/air-flow.ts';
 import type { Airport } from '../world/airports.ts';
 import type { GroundHeights } from '../world/tiles.ts';
+import type { Weather } from '../world/weather.ts';
 
 /** Distance between the points that give the slope of the ground, m. */
 const REACH = 3;
 
+/** The sky as it is now. */
+export interface SkyNow {
+  readonly weather: Readonly<Weather>;
+  overhead(p: Geo): Overhead | null;
+  /** Sine of the height of the sun. */
+  readonly sunHeight: number;
+}
+
 /**
- * The loaded map as the flight model meets it: heights, slopes and water. The air is still and
- * standard. Off the pavement of an airport all land counts as grass.
+ * The loaded map and the sky as the flight model meets them: heights, slopes, water and moving air.
+ * Off the pavement of an airport all land counts as grass.
  */
 export class LiveWorld implements FlightWorld {
   /** Difference between the ground that is felt and the ground of the map. */
   private step = 0;
   private seen = 0;
+  readonly flow: AirFlow;
 
   constructor(
     private readonly ground: GroundHeights,
     private readonly airports: Airport[],
-  ) {}
+    private readonly sky: SkyNow,
+  ) {
+    this.flow = new AirFlow(() => sky.weather, {
+      ground: (lat, lon) => ground.at(lon, latToV(lat)),
+      water: (lat, lon) => ground.water(lon, latToV(lat)),
+      over: (p) => sky.overhead(p),
+      sun: () => sky.sunHeight,
+    });
+  }
 
   groundHeight(p: Geo): number {
     return this.ground.at(p.lon, latToV(p.lat)) + this.step;
@@ -48,11 +67,12 @@ export class LiveWorld implements FlightWorld {
   }
 
   air(p: Geo, out: AirSample): void {
-    standardAir(p.height, out);
+    const { warmK, pressureHpa } = this.sky.weather;
+    dayAir(p.height, out, warmK, pressureHpa * 100);
   }
 
-  wind(_: Geo, _time: number, out: Vec3): void {
-    out.x = out.y = out.z = 0;
+  wind(p: Geo, time: number, out: Vec3): void {
+    this.flow.at(p, time, out);
   }
 
   /** Call before and after new map tiles arrive, with the place of the aircraft. */

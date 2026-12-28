@@ -118,3 +118,24 @@ test('only a flight in live weather asks the weather service, and it goes on wit
   expect(asked).toHaveLength(1);
   expect(asked[0]!.searchParams.get('latitude')).toBe('37.61');
 });
+
+test('the look of the picture is chosen and kept', async ({ page }) => {
+  await page.goto('./fly/');
+  await expect(page.getByRole('radio', { name: 'Natural' })).toBeChecked();
+  await page.getByRole('radio', { name: 'Cinematic' }).check();
+  await page.locator('summary', { hasText: 'Camera effects' }).click();
+  const blur = page.getByRole('slider', { name: 'Motion blur' });
+  await expect(blur).toHaveValue('0.5');
+  await blur.press('ArrowRight');
+  await page.getByRole('checkbox', { name: /Black bars/ }).check();
+  // Each look keeps its own changes.
+  await page.getByRole('radio', { name: 'Natural' }).check();
+  await expect(blur).toHaveValue('0');
+  await page.reload();
+  await page.getByRole('radio', { name: 'Cinematic' }).check();
+  await page.locator('summary', { hasText: 'Camera effects' }).click();
+  await expect(blur).toHaveValue('0.55');
+  await expect(page.getByRole('checkbox', { name: /Black bars/ })).toBeChecked();
+  await page.getByRole('button', { name: 'Reset to Cinematic' }).click();
+  await expect(blur).toHaveValue('0.5');
+});

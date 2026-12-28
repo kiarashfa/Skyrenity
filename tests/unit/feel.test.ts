@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { AIRCRAFT, LOAD } from '../../src/app/starts.ts';
 import { Head } from '../../src/camera/head.ts';
+import { EFFECTS, effectsOf } from '../../src/camera/effects.ts';
 import { readView } from '../../src/camera/settings.ts';
+import { Shake } from '../../src/camera/shake.ts';
 import { flatWorld, type Surface } from '../../src/sim/flight/air.ts';
 import { Assist, noWishes } from '../../src/sim/flight/assist.ts';
 import { bumps } from '../../src/sim/flight/bumps.ts';
@@ -108,6 +110,25 @@ describe('the head in the seat', () => {
     expect(readView(null, true).head).toBe(0);
     expect(readView({ head: 0.3 }, true).head).toBe(0.3);
     expect(readView({ head: 'much' }, false).head).toBe(1);
+    // Settings from before there were two looks stay as they were.
+    expect(readView({ head: 0.3 }, false).look).toBe('natural');
+    expect(readView({ look: 'cinematic' }, false).look).toBe('cinematic');
+    expect(readView({ look: 'sepia' }, false).look).toBe('natural');
+    const kept = readView(
+      { effects: { cinematic: { blur: 0.2, glow: 9, dust: 1 }, other: 1 } },
+      false,
+    );
+    expect(kept.effects).toEqual({ natural: {}, cinematic: { blur: 0.2 } });
+    expect(effectsOf('cinematic', kept.effects, false)).toEqual({
+      ...EFFECTS.cinematic,
+      blur: 0.2,
+    });
+    // Who asks for less motion gets none, unless it was set by hand.
+    expect(effectsOf('cinematic', readView(null, true).effects, true)).toMatchObject({
+      blur: 0,
+      shake: 0,
+    });
+    expect(effectsOf('cinematic', kept.effects, true).blur).toBe(0.2);
   });
 });
 
@@ -167,4 +188,27 @@ describe('landing', () => {
       expect(nose).toBeLessThan(20 * DEG);
     }
   });
+});
+
+it('a camera in a hand wanders gently and shakes with rough air, never far', () => {
+  const swing = (rough: number, buffet: number, amount: number) => {
+    const shake = new Shake();
+    let [most, quickest, last] = [0, 0, 0];
+    for (let k = 0; k < 60 * 30; k++) {
+      const q = shake.step(rough, buffet, 0, amount, 1 / 60);
+      const angle = 2 * Math.acos(Math.min(1, Math.abs(q.w)));
+      most = Math.max(most, angle);
+      if (k) quickest = Math.max(quickest, Math.abs(angle - last));
+      last = angle;
+    }
+    return { most: (most * 180) / Math.PI, quickest: (quickest * 180) / Math.PI };
+  };
+  expect(swing(0, 0, 0).most).toBe(0);
+  const calm = swing(0, 0, 1);
+  expect(calm.most).toBeGreaterThan(0.2);
+  expect(calm.most).toBeLessThan(0.7);
+  expect(calm.quickest).toBeLessThan(0.02);
+  const storm = swing(4, 0.5, 1);
+  expect(storm.most).toBeGreaterThan(2 * calm.most);
+  expect(storm.most).toBeLessThan(3.5);
 });

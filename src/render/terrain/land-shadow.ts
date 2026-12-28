@@ -11,6 +11,8 @@ import { GLSL_SCENE_SHADOW } from '../scene-shadow.ts';
 
 /** Rows of the shadow map that are worked out for one picture. */
 const SLICE = 128;
+/** New shadows take the place of the old ones in so many steps. */
+const ROUNDS = 5;
 /** The shadows are made anew when the sun has moved this far, rad. */
 const MOVED = 0.004;
 
@@ -26,6 +28,9 @@ uniform float uCell;
 uniform float uSlope;
 /** Highest ground of the region, m. */
 uniform float uTop;
+/** The shadows that are shown now, and how far this round goes from them to the new ones. */
+uniform sampler2D uShown;
+uniform float uStep;
 ${GLSL_FOG}
 void main() {
   float here = textureLod(uHeights, vUv, 0.0).r;
@@ -53,6 +58,7 @@ void main() {
     open *= 0.55 + 0.45 * exp(-thick * 0.012);
   }
   color = vec4(lit, open, 0.0, 1.0);
+  if (uStep < 1.0) color = mix(textureLod(uShown, vUv, 0.0), color, uStep);
 }`;
 
 /** Half precision numbers for whole meters. */
@@ -66,7 +72,8 @@ function halves(heights: Uint16Array): Uint16Array<ArrayBuffer> {
 /**
  * Shadows that hills cast on the land, for any place of the sun. From one coarse map of the region the
  * graphics chip finds for each cell whether higher ground stands before the sun. It does so in slices,
- * into a second copy that takes over when it is complete.
+ * into a second copy that takes over when it is complete. New shadows come in several such rounds, each a little
+ * closer to them, so that no hillside turns dark from one picture to the next.
  */
 export class LandShadow {
   readonly uniforms = {
@@ -87,6 +94,8 @@ export class LandShadow {
   private shown = 0;
   /** Next row of the copy in the making; -1 when nothing is to do. */
   private row = -1;
+  /** Rounds that are left until the new shadows are all there. */
+  private rounds = 0;
 
   /** Fog that the present shadows were made for. */
   private readonly foggy = new THREE.Vector3();
@@ -141,6 +150,8 @@ export class LandShadow {
       uCell: { value: 1 },
       uSlope: { value: 1 },
       uTop: { value: top },
+      uShown: this.uniforms.uLand,
+      uStep: { value: 1 },
       ...fog,
     });
   }
@@ -167,11 +178,22 @@ export class LandShadow {
   /** Does the next part of the work. `sun` points to it in local axes; `all` does everything at once. */
   update(renderer: THREE.WebGLRenderer, sun: THREE.Vector3, all = false): void {
     if (!this.pass) return;
+    if (all && (this.row >= 0 || this.rounds)) {
+      // Whatever was on its way is out of date.
+      this.row = -1;
+      this.rounds = 0;
+      this.sun.set(0, 0, 0);
+    }
     if (this.row < 0) {
-      if (this.uniforms.uLand.value && this.sun.angleTo(sun) < MOVED && !this.fogMoved()) return;
-      this.sun.copy(sun);
-      this.foggy.copy(this.fog.uFog.value);
-      this.aim(sun);
+      if (all || !this.rounds) {
+        if (this.uniforms.uLand.value && this.sun.angleTo(sun) < MOVED && !this.fogMoved()) return;
+        this.sun.copy(sun);
+        this.foggy.copy(this.fog.uFog.value);
+        this.aim(sun);
+        this.rounds = all || !this.uniforms.uLand.value ? 1 : ROUNDS;
+      }
+      // A fifth of the way, then a fourth of the rest, and so on: even steps that end exactly there.
+      this.pass.uniforms['uStep']!.value = 1 / this.rounds--;
       this.row = 0;
     }
     const target = this.targets[1 - this.shown]!;

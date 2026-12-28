@@ -31,6 +31,7 @@ export interface Switches {
   /** Color format of the scene: 32 or 64 bits per pixel. */
   color: 'small' | 'wide';
   view: 'cockpit' | 'outside' | null;
+  look: 'natural' | 'cinematic' | null;
   /** Parts of the weather that are left out, to compare: names with commas. */
   off: ReadonlySet<string>;
   pack: string;
@@ -69,6 +70,7 @@ export function readSwitches(search: string): Switches {
     sky: one('sky', SKY_NAMES),
     color: one('color', ['small', 'wide']) ?? 'small',
     view: one('view', ['cockpit', 'outside']),
+    look: one('look', ['natural', 'cinematic']),
     off: new Set(q.get('off')?.split(',') ?? []),
     pack: q.get('pack') ?? 'bay',
     paint: q.get('paint'),

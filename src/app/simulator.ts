@@ -1,7 +1,9 @@
 import { loadSettings, loadTone, saveSettings } from '../audio/settings.ts';
 import { Sound } from '../audio/sound.ts';
 import { Head } from '../camera/head.ts';
-import { loadView } from '../camera/settings.ts';
+import { type Effects, effectsOf, type LookName } from '../camera/effects.ts';
+import { loadView, prefersCalm } from '../camera/settings.ts';
+import { Shake } from '../camera/shake.ts';
 import { type CameraPose, ChaseCamera, cockpitCamera, pictureAngle } from '../camera/shots.ts';
 import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
@@ -172,7 +174,8 @@ export class Simulator {
   private world!: LiveWorld;
   private readonly chase = new ChaseCamera();
   private readonly head = new Head();
-  private readonly headMoves = loadView().head;
+  private readonly seeing = loadView();
+  private readonly headMoves = this.seeing.head;
   private readonly push = { x: 0, y: 0, z: 0 };
   private readonly zoom = { inside: 1, outside: 1 };
   private readonly keeper = new PoseKeeper();
@@ -382,6 +385,10 @@ export class Simulator {
       this.governor.level = Math.max(0, Math.min(LEVELS.length - 1, Math.round(s.quality)));
     }
     this.view.setQuality(LEVELS[this.governor.level]!);
+    // A measured flight looks the same for everybody.
+    const look = s.look ?? (this.bench ? 'natural' : this.seeing.look);
+    const own = this.bench ? { natural: {}, cinematic: {} } : this.seeing.effects;
+    this.setPicture(look, effectsOf(look, own, prefersCalm()), true);
     this.view.timers.enabled = true;
     this.view.timers.onValue = (name, ms) => this.measured(name, ms);
     this.keys = new Keyboard((code) => this.key(code));
@@ -436,6 +443,14 @@ export class Simulator {
     this.view.setWeather(w);
     this.view.cockpit.setPressure(w.pressureHpa / HPA_INHG);
   }
+
+  /** Look and camera effects; they change within half a second. */
+  setPicture(look: LookName, effects: Effects, atOnce = false): void {
+    this.view.setLook(look, effects, atOnce);
+    this.shaking = effects.shake;
+  }
+  private shaking = 0;
+  private readonly shake = new Shake();
 
   /** Middle of the flight, for asking about the weather there. */
   get place(): { latDeg: number; lonDeg: number } {
@@ -606,7 +621,8 @@ export class Simulator {
     this.sound?.setVolume(this.hearing.on ? this.hearing.volume : 0);
   }
 
-  private tell(text: string): void {
+  /** Shows a line for a moment. */
+  tell(text: string): void {
     this.note = { text, until: performance.now() + 2500 };
   }
 
@@ -842,6 +858,7 @@ export class Simulator {
           look,
           (g) => this.world.groundHeight(g),
           cut ? null : dt,
+          this.shaking > 0 && !this.fixed ? this.shaken(dt) : null,
         );
     this.cut = false;
     return {
@@ -852,6 +869,13 @@ export class Simulator {
       dt,
       cut,
     };
+  }
+
+  private shaken(dt: number): Quat {
+    const { feel } = this.model.snapshot();
+    const { rough } = this.world.flow.bent;
+    const air = this.model.wheels.some((w) => w.onGround) ? 0 : rough;
+    return this.shake.step(air, feel.buffet, feel.bump, this.shaking, dt);
   }
 
   private airports!: AirportStore;

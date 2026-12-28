@@ -36,7 +36,7 @@ export const GLSL_SCENE_SHADOW = /* glsl */ `
 uniform highp sampler2DShadow uSceneMap;
 /** From the eye into the fine and into the wide half of the map. */
 uniform mat4 uSceneSun[2];
-/** Size of a pixel of both, m; whether there is a map at all. */
+/** Size of a pixel of both, m; how dark the shadows are, 0 without a map. */
 uniform vec3 uSceneTexel;
 float sceneTaps(vec3 q, float half_) {
   const float P = ${(1 / PIXELS).toFixed(8)};
@@ -49,17 +49,21 @@ float sceneTaps(vec3 q, float half_) {
 }
 /** n is the surface there, or zero for things that throw no shadow themselves. */
 float sceneShadow(vec3 p, vec3 n) {
-  if (uSceneTexel.z < 0.5) return 1.0;
+  if (uSceneTexel.z <= 0.0) return 1.0;
   vec3 q = (uSceneSun[0] * vec4(p + n * uSceneTexel.x * 1.7, 1.0)).xyz;
   vec2 off = abs(q.xy - 0.5);
-  if (max(off.x, off.y) < 0.492) return sceneTaps(q, 0.0);
+  if (max(off.x, off.y) < 0.492) return 1.0 - uSceneTexel.z * (1.0 - sceneTaps(q, 0.0));
   q = (uSceneSun[1] * vec4(p + n * uSceneTexel.y * 1.7, 1.0)).xyz;
   off = abs(q.xy - 0.5);
   float rim = max(off.x, off.y);
   if (rim > 0.492) return 1.0;
-  return mix(sceneTaps(q, 1.0), 1.0, smoothstep(0.42, 0.49, rim));
+  float light = mix(sceneTaps(q, 1.0), 1.0, smoothstep(0.42, 0.49, rim));
+  return 1.0 - uSceneTexel.z * (1.0 - light);
 }
 `;
+
+/** Below this height of the sun, as a sine, shadows are too long for the maps. */
+const LOWEST = 0.028;
 
 interface Half {
   size: number;
@@ -139,7 +143,7 @@ export class SceneShadow {
     prepareTrees: (middle: THREE.Vector3, reach: number) => void,
   ): void {
     const texel = this.uniforms.uSceneTexel.value;
-    if (sun.y < 0.03) {
+    if (sun.y < LOWEST) {
       texel.z = 0;
       return;
     }
@@ -176,7 +180,8 @@ export class SceneShadow {
       if (k) texel.y = h.size / PIXELS;
       else texel.x = h.size / PIXELS;
     });
-    texel.z = 1;
+    // They come and go within some minutes, or the whole land would change in one picture.
+    texel.z = THREE.MathUtils.smoothstep(sun.y, LOWEST, LOWEST + 0.024);
   }
 
   private draw(

@@ -70,6 +70,8 @@ export class ChaseCamera {
     /** Height of the ground at a place: the camera stays above it. */
     ground: (g: Geo) => number,
     dt: number | null,
+    /** A small turn of the camera itself. */
+    shake: Quat | null = null,
   ): CameraPose {
     const share = (time: number) => (dt === null ? 1 : 1 - Math.exp(-dt / time));
     this.heading += wrap(a.heading - this.heading) * share(FOLLOW.heading);
@@ -81,7 +83,7 @@ export class ChaseCamera {
     });
     const eye = shifted(at, rotate(q, { x: 0, y: 1.5, z: 12.5 }));
     eye.height = Math.max(eye.height, ground(eye) + 0.6);
-    return { eye, look: q };
+    return { eye, look: shake ? combine(q, shake) : q };
   }
 }
 

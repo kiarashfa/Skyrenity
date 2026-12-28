@@ -124,6 +124,8 @@ float grain(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.
 const BRIGHT = /* glsl */ `
 in vec2 vUv;
 out vec4 color;
+/** From here on light glows, in the units of the finished picture. */
+uniform float uFrom;
 ${BLEND}
 ${TONE}
 void main() {
@@ -137,8 +139,63 @@ void main() {
   for (int k = 0; k < 4; k++) c += textureLod(uScene, vUv + (vec2(float(k & 1), float(k >> 1)) * 2.0 - 1.0) * uPixel, 0.0).rgb;
   c = blend(vUv, c * 0.25, d) * opened(false);
   float l = max(c.r, max(c.g, c.b));
-  color.rgb = min(c * max(l - 0.35, 0.0) / max(l, 1e-4), vec3(6.0));
+  color.rgb = min(c * max(l - uFrom, 0.0) / max(l, 1e-4), vec3(6.0));
 }`;
+
+/**
+ * The cinematic look, laid over the natural one as film would see it: a steeper middle with soft ends, cool shadows
+ * against warm light, richer color while the sun is low, and a little grain. At sunset and at night the
+ * ground is dark already: there depth comes from color, not from darker shadows.
+ */
+const FILM = /* glsl */ `
+/** 0 is the natural look, 1 the cinematic one. */
+uniform float uFilm;
+uniform float uTime;
+float speck(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+/** Takes and gives values of the screen, 0 to 1. The cabin gets less of it, so that every label stays readable. */
+vec3 film(vec3 s, bool cabin) {
+  float much = uFilm * (cabin ? 0.5 : 1.0);
+  // The hour before sunset and after sunrise, until the sky has lost its color.
+  float gold = smoothstep(0.40, 0.08, uTrueSun.y) * smoothstep(-0.17, -0.05, uTrueSun.y);
+  float steep = mix(mix(0.42, 0.22, gold), 0.03, uNight);
+  // What is brighter than this gets brighter, what is darker gets darker.
+  const float P = 0.38;
+  vec3 low = P * pow(max(s, 0.0) / P, vec3(1.0 + steep));
+  vec3 high = 1.0 - (1.0 - P) * pow(max(1.0 - s, 0.0) / (1.0 - P), vec3(1.0 + steep));
+  vec3 c = mix(low, high, step(P, s));
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float shade = 1.0 - smoothstep(0.0, 0.50, l);
+  float light = smoothstep(0.30, 0.92, l);
+  // Shadows go toward blue and get back what the curve took from them.
+  c += shade * mix(mix(vec3(-0.004, 0.010, 0.026), vec3(-0.004, 0.012, 0.034), gold), vec3(-0.004, 0.006, 0.030), uNight);
+  c *= mix(vec3(1.0), mix(vec3(1.030, 1.002, 0.950), vec3(1.050, 0.976, 0.905), gold), light);
+  l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float warm = clamp((c.r - c.b) * 2.2, 0.0, 1.0);
+  // Low sun turns gold into orange, and runs into cream instead of a hard yellow where it is brightest.
+  c.g -= 0.036 * gold * warm * smoothstep(0.10, 0.45, l) * (1.0 - smoothstep(0.75, 1.0, l));
+  float green = clamp((c.g - max(c.r, c.b)) * 5.0, 0.0, 1.0);
+  c = l + (c - l) * (1.12 - 0.12 * green + 0.12 * gold * warm * (1.0 - smoothstep(0.45, 0.80, l)) + 0.12 * uNight * warm);
+  c = mix(c, l * vec3(1.075, 0.985, 0.80), 0.62 * gold * warm * smoothstep(0.58, 0.95, l));
+  return mix(s, clamp(c, 0.0, 1.0), much);
+}
+/** Film has grain where it is neither black nor white, new 24 times a second. */
+vec3 grained(vec3 c, vec2 at, float much) {
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float tick = floor(uTime * 24.0);
+  float dust = speck(at * 0.75 + tick * vec2(17.3, 9.1)) + speck(at * 0.75 + tick * vec2(3.7, 29.9) + 40.0) - 1.0;
+  return c + dust * 0.04 * much * (0.25 + 3.0 * l * (1.0 - l));
+}
+/** Dark corners. The upper half of the way leads to black. */
+float corners(vec2 uv, float much) {
+  vec2 v = uv - 0.5;
+  float r = dot(v, v);
+  return max(0.0, 1.0 - r * 1.1 * much - 4.0 * r * r * 0.5 * smoothstep(0.5, 1.0, much));
+}
+`;
 
 const GLOWING = /* glsl */ `
 uniform sampler2D uGlow;
@@ -151,11 +208,80 @@ out vec4 color;
 uniform float uSharpen;
 ${BLEND}
 ${TONE}
+${FILM}
 ${GLOWING}
+uniform float uGrain;
+uniform float uCorners;
+uniform float uFringes;
+/** Lens flare: where the sun is in the picture, how strong, and width over height. */
+uniform vec4 uFlare;
+/** Motion blur: how many pictures long the shutter is open, 0 for none. */
+uniform float uShutter;
+uniform mat4 uOldView;
+uniform vec3 uMoved;
+/** Turns a place seen from the camera into a box around the own aircraft, -1 to 1. */
+uniform mat4 uCraftBox;
+/** The own aircraft goes along with the camera and stays sharp. */
+bool own(vec2 uv, float d) {
+  if (isCockpit(d)) return true;
+  if (isSky(d) || worldDepth(d) > 40.0) return false;
+  vec3 p = uToWorld * vec3((uv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0) * worldDepth(d);
+  vec3 q = abs((uCraftBox * vec4(p, 1.0)).xyz);
+  return max(q.x, max(q.y, q.z)) < 1.0;
+}
+/** Way of a pixel across the picture while the shutter is open. */
+vec2 way(vec2 uv, float d) {
+  float far = isSky(d) ? 1.0e6 : worldDepth(d);
+  vec3 p = uToWorld * vec3((uv * 2.0 - 1.0) * uRay.xy + uRayShift, -1.0) * far;
+  vec4 q = uOldView * vec4(p + (isSky(d) ? vec3(0.0) : uMoved), 1.0);
+  if (q.w <= 0.0) return vec2(0.0);
+  vec2 v = (uv - (q.xy / q.w * 0.5 + 0.5)) * uShutter;
+  return v * min(1.0, 0.045 / max(length(v), 1e-6));
+}
+/** Soft circles that the sun throws through a lens onto the line across the middle, and a thin streak. */
+vec3 flare(vec2 uv) {
+  vec2 wide = vec2(uFlare.w, 1.0);
+  vec2 s = (uFlare.xy - 0.5) * wide;
+  vec2 p = (uv - 0.5) * wide;
+  vec3 sum = vec3(0.0);
+  const vec4 AT = vec4(-0.35, -0.62, -1.05, 0.45);
+  const vec4 SIZE = vec4(0.045, 0.085, 0.16, 0.028);
+  const mat4x3 TINT = mat4x3(0.9, 0.55, 0.25, 0.25, 0.65, 0.45, 0.35, 0.40, 0.95, 1.0, 0.75, 0.40);
+  for (int k = 0; k < 4; k++) {
+    float r = length(p - s * AT[k]) / SIZE[k];
+    // Brighter at the rim, as the blades of the aperture draw it.
+    sum += TINT[k] * smoothstep(1.0, 0.86, r) * (0.35 + 0.65 * r * r) * 0.10;
+  }
+  vec2 o = p - s;
+  sum += vec3(0.45, 0.62, 1.0) * exp(-abs(o.y) * 130.0) * exp(-abs(o.x) * 2.6) * 0.34;
+  return sum * uFlare.z;
+}
 void main() {
   vec3 c = textureLod(uScene, vUv, 0.0).rgb;
   float d = textureLod(uDepth, vUv, 0.0).r;
-  if (uSharpen > 0.0) {
+  float blurred = 0.0;
+  if (uShutter > 0.0 && !own(vUv, d)) {
+    vec2 v = way(vUv, d);
+    float long_ = length(v / uPixel);
+    blurred = smoothstep(0.8, 1.8, long_);
+    if (blurred > 0.0) {
+      float shift = grain(gl_FragCoord.xy) + 0.5;
+      vec3 sum = c;
+      float count = 1.0;
+      for (int k = 0; k < 8; k++) {
+        vec2 at = vUv + v * ((float(k) + shift) / 8.0 - 0.5);
+        if (own(at, textureLod(uDepth, at, 0.0).r)) continue;
+        sum += textureLod(uScene, at, 0.0).rgb;
+        count += 1.0;
+      }
+      c = mix(c, sum / count, blurred);
+    }
+  }
+  if (uFringes > 0.0 && !isCockpit(d)) {
+    vec2 o = (vUv - 0.5) * dot(vUv - 0.5, vUv - 0.5) * 0.022 * uFringes;
+    c.r = textureLod(uScene, vUv - o, 0.0).r;
+    c.b = textureLod(uScene, vUv + o, 0.0).b;
+  } else if (uSharpen > 0.0 && blurred < 1.0) {
     vec3 a = textureLod(uScene, vUv + vec2(uPixel.x, 0.0), 0.0).rgb;
     vec3 b = textureLod(uScene, vUv - vec2(uPixel.x, 0.0), 0.0).rgb;
     vec3 e = textureLod(uScene, vUv + vec2(0.0, uPixel.y), 0.0).rgb;
@@ -163,7 +289,7 @@ void main() {
     vec3 lo = min(c, min(min(a, b), min(e, f)));
     vec3 hi = max(c, max(max(a, b), max(e, f)));
     // Held inside the range of the neighbors, so edges get crisp without halos.
-    c = clamp(c + (c - (a + b + e + f) * 0.25) * uSharpen, lo, hi);
+    c = clamp(c + (c - (a + b + e + f) * 0.25) * uSharpen * (1.0 - blurred), lo, hi);
   }
   bool cabin = isCockpit(d);
   float open = opened(cabin);
@@ -171,9 +297,13 @@ void main() {
   c = blend(vUv, c, d);
   // A window frame before a bright town gets some of it as well: it is the eye that glows, not the town.
   if (uGlows > 0.0) c += textureLod(uGlow, vUv, 0.0).rgb * uGlows * (cabin ? 0.4 : 1.0) / open;
-  vec3 o = toScreen(tone(c, open, cabin ? 0.0 : 1.0));
-  vec2 v = vUv - 0.5;
-  o *= 1.0 - dot(v, v) * (0.22 + 0.5 * focus);
+  vec3 shown = tone(c, open, cabin ? 0.0 : 1.0);
+  // The brightness of the glow at the place of the sun knows whether a cloud or a hill hides it.
+  if (uFlare.z > 0.0) shown += flare(vUv) * min(textureLod(uGlow, uFlare.xy, 0.0).rgb, 1.5) * (1.0 - shown);
+  vec3 o = toScreen(shown);
+  if (uFilm > 0.0) o = film(o, cabin);
+  if (uGrain > 0.0) o = grained(o, gl_FragCoord.xy, cabin ? uGrain * 0.5 : uGrain);
+  o *= corners(vUv, max(uCorners, uCorners + 0.35 * focus));
   // The panel stays readable, but no longer outshines the world.
   if (cabin) o *= 1.0 - 0.3 * focus * (1.0 - uFocusNight);
   color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
@@ -295,7 +425,10 @@ uniform sampler2D uPictureIn;
 uniform vec2 uPixel;
 uniform float uSharpen;
 ${TONE}
+${FILM}
 ${GLOWING}
+uniform float uGrain;
+uniform float uCorners;
 void main() {
   float e = opened(false);
   vec3 c = tone(textureLod(uPictureIn, vUv, 0.0).rgb, e, 1.0);
@@ -306,10 +439,29 @@ void main() {
   c = clamp(c + (c - s * 0.25) * uSharpen, 0.0, 1.0);
   if (uGlows > 0.0) c = 1.0 - (1.0 - c) * exp(-textureLod(uGlow, vUv, 0.0).rgb * uGlows);
   vec3 o = toScreen(c);
-  vec2 v = vUv - 0.5;
-  o *= 1.0 - dot(v, v) * 0.22;
+  if (uFilm > 0.0) o = film(o, false);
+  if (uGrain > 0.0) o = grained(o, gl_FragCoord.xy, uGrain);
+  o *= corners(vUv, uCorners);
   color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
 }`;
+
+/** Two ways to develop the same light: as the eye sees it, and as film would show it. */
+export type Look = 'natural' | 'cinematic';
+
+/** What a camera adds to the picture, 0 to 1 each; see camera/effects.ts. */
+export interface Lens {
+  blur: number;
+  corners: number;
+  grain: number;
+  glow: number;
+  flare: number;
+  fringes: number;
+  sharp: number;
+}
+/** Seconds that the shutter of a film camera is open. */
+const SHUTTER = 1 / 48;
+/** A box around the aircraft in its own axes, m: middle and half its size. The ground under it stays outside. */
+const CRAFT = { middle: [0, 0.4, 1.2], half: [5.8, 1.55, 5.4] } as const;
 
 /** Last step: clouds and haze over the scene, then exposure, contrast and sharpening. */
 export class FinalPicture {
@@ -323,6 +475,11 @@ export class FinalPicture {
   /** How strongly bright things glow; nothing is drawn for it at 0. */
   shine = 0;
   private glowed = false;
+  readonly lens: Lens = {
+    ...{ blur: 0, corners: 0.2, grain: 0, glow: 1, flare: 0, fringes: 0, sharp: 0.35 },
+  };
+  /** How much of the cinematic look is laid over the natural one, 0 to 1. */
+  film = 0;
   /** How far the world steps back behind the threads of the air, 0 to 1. */
   focus = 0;
   private readonly eyes = [0, 1].map(
@@ -357,6 +514,14 @@ export class FinalPicture {
     uGlow: { value: null as THREE.Texture | null },
     uGlows: { value: 0 },
     uFocus: { value: 0 },
+    uFilm: { value: 0 },
+    uFrom: { value: 0.35 },
+    uGrain: { value: 0 },
+    uCorners: { value: 0.2 },
+    uFringes: { value: 0 },
+    uFlare: { value: new THREE.Vector4() },
+    uShutter: { value: 0 },
+    uCraftBox: { value: new THREE.Matrix4() },
   };
   private mixed: THREE.WebGLRenderTarget | null = null;
   private past: THREE.WebGLRenderTarget[] = [];
@@ -369,7 +534,16 @@ export class FinalPicture {
     const all = {
       ...this.u,
       uFocusNight: shared.uNight,
-      ...pick(shared, 'uExposure', 'uNight', 'uTrueSun', 'uKey', ...DEPTH_KEYS, ...HAZE_KEYS),
+      ...pick(
+        shared,
+        'uExposure',
+        'uNight',
+        'uTrueSun',
+        'uKey',
+        'uTime',
+        ...DEPTH_KEYS,
+        ...HAZE_KEYS,
+      ),
     };
     this.direct = new Fullscreen(DIRECT, all);
     this.combine = new Fullscreen(COMBINE, all);
@@ -393,7 +567,9 @@ export class FinalPicture {
     front: THREE.Texture | null,
     dt: number,
     /** The own aircraft from the camera, or null inside of it. */
-    craft: THREE.Vector3 | null,
+    body: THREE.Object3D | null,
+    /** Way of the camera since the last picture, and the view of that picture. */
+    motion: { moved: THREE.Vector3; previous: THREE.Matrix4 },
     temporal: {
       moved: THREE.Vector3;
       previous: THREE.Matrix4;
@@ -402,7 +578,9 @@ export class FinalPicture {
       height: number;
     } | null,
   ): void {
-    const { u } = this;
+    const { u, lens } = this;
+    const craft = body?.position ?? null;
+    this.expose(camera, body, motion, dt);
     const p = camera.projectionMatrix.elements;
     u.uScene.value = scene.texture;
     u.uDepth.value = scene.depthTexture;
@@ -431,9 +609,14 @@ export class FinalPicture {
     u.uAdapted.value = this.eyes[this.eye]!.texture;
     this.blink = false;
     u.uFocus.value = this.focus;
-    u.uGlows.value = this.shine;
+    u.uFilm.value = this.film;
+    // At night every lamp glows. The cinematic look glows by day too, but only around the sun and what mirrors it.
+    const night = this.shared.uNight.value;
+    u.uFrom.value = 0.35 + 0.95 * (1 - night) * this.film;
+    const { shine } = this;
+    u.uGlows.value = shine * lens.glow;
     // Drawn once by day too, while the flight is being prepared: its programs must be there when night falls.
-    const due = this.shine > 0 || !this.glowed;
+    const due = u.uGlows.value > 0 || u.uFlare.value.z > 0 || !this.glowed;
     u.uGlow.value = due ? this.glow.draw(renderer, scene.width, scene.height) : null;
     this.glowed = true;
     if (!temporal) {
@@ -464,6 +647,40 @@ export class FinalPicture {
     u.uPixel.value.set(1 / temporal.width, 1 / temporal.height);
     this.show.draw(renderer, null);
     this.fresh = false;
+  }
+
+  /** Sets everything that belongs to the lens and the shutter. */
+  private expose(
+    camera: THREE.PerspectiveCamera,
+    body: THREE.Object3D | null,
+    { moved, previous }: { moved: THREE.Vector3; previous: THREE.Matrix4 },
+    dt: number,
+  ): void {
+    const { u, lens } = this;
+    u.uGrain.value = lens.grain;
+    u.uCorners.value = lens.corners;
+    u.uFringes.value = lens.fringes;
+    u.uSharpen.value = lens.sharp;
+    // A slow picture shows a longer way: the shutter does not wait for it.
+    u.uShutter.value = dt > 0 && !this.blink ? Math.min(2, (lens.blur * SHUTTER) / dt) : 0;
+    u.uMoved.value.copy(moved);
+    u.uOldView.value.copy(previous);
+    if (body) {
+      const { middle, half } = CRAFT;
+      const box = new THREE.Matrix4().makeScale(...half).setPosition(...middle);
+      u.uCraftBox.value.copy(body.matrixWorld).multiply(box).invert();
+    } else u.uCraftBox.value.makeScale(0, 0, 0).setPosition(9, 9, 9);
+    const sun = this.shared.uTrueSun.value;
+    const f = u.uFlare.value;
+    f.z = 0;
+    if (lens.flare <= 0 || sun.y < -0.02) return;
+    const q = sun.clone().multiplyScalar(1000).applyMatrix4(camera.matrixWorldInverse);
+    if (q.z > -1) return;
+    q.applyMatrix4(camera.projectionMatrix);
+    const [x, y] = [q.x * 0.5 + 0.5, q.y * 0.5 + 0.5];
+    // It fades out at the edge of the picture, where nothing tells any more whether the sun is hidden.
+    const edge = Math.min(x, 1 - x, y, 1 - y);
+    f.set(x, y, 1.6 * lens.flare * Math.max(0, Math.min(1, edge / 0.04)), camera.aspect);
   }
 
   dispose(): void {

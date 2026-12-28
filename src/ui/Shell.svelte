@@ -6,7 +6,14 @@
   import { PLACES } from '../data/places.ts';
   import { SKY_LIST } from '../data/skies.ts';
   import { type Help, HELP, type HelpLevel, levelOf } from '../sim/flight/help.ts';
-  import { loadView, saveView } from '../camera/settings.ts';
+  import { type Effects, effectsOf } from '../camera/effects.ts';
+  import {
+    loadView,
+    prefersCalm,
+    readView,
+    saveView,
+    type ViewSettings,
+  } from '../camera/settings.ts';
   import { loadSettings, saveSettings } from '../audio/settings.ts';
   import Devices from './Devices.svelte';
   import Loading from './Loading.svelte';
@@ -16,6 +23,7 @@
   import { askLive } from '../world/live-weather.ts';
   import { fromOwn, readChoice, type WeatherChoice } from '../world/own-weather.ts';
   import { SKIES, type Weather } from '../world/weather.ts';
+  import PicturePicker from './Picture.svelte';
   import WeatherPicker from './Weather.svelte';
 
   type Phase = 'setup' | 'loading' | 'flying' | 'report' | 'message';
@@ -32,8 +40,9 @@
     ['R, P', 'Start again, pause'],
     ['M, K', 'Mark a moment, save the flight'],
     ['H', 'Landing light on, off'],
-    ['J', 'Change the weather'],
+    ['J', 'Change weather, look and camera effects'],
     ['B', 'See the air: orange rises, blue sinks'],
+    ['U', 'Natural or cinematic look'],
     ['L', 'Relaxed, Assisted or Real'],
     ['O', 'Sound on, sound off'],
   ];
@@ -109,13 +118,15 @@
   let mouse = $state(early('hands') === 'true');
   let sound = $state(loadSettings());
   // The page is also built where there is no window to ask.
-  let view = $state({ head: 1 });
+  let view = $state<ViewSettings>(readView(null, false));
+  const firstLook = early('look');
   let help = $state<Help>({ ...HELP.assisted });
   const level = $derived(levelOf(help));
   let weather = $state<WeatherChoice>(readChoice(null));
   const firstSky = early('sky');
   /** The list of skies is open in flight, and what came of the last question for live weather. */
   let changing = $state(false);
+  let tab = $state<'weather' | 'picture'>('weather');
   let news = $state('');
   /** The sky of this flight came from the weather service. */
   let credited = $state(false);
@@ -212,6 +223,7 @@
           tile: (west, north, side) => loading?.tile(west, north, side),
           ready: () => {
             phase = 'flying';
+            effects = effectsOf(view.look, $state.snapshot(view.effects), prefersCalm());
             // What the live weather is shows for a moment at the beginning.
             fresh = true;
             setTimeout(() => (fresh = false), 8000);
@@ -248,6 +260,20 @@
     void start(s);
   }
 
+  function pickLook(look: ViewSettings['look']) {
+    view = { ...view, look };
+    saveView($state.snapshot(view));
+    showPicture();
+  }
+
+  let effects = $state.raw<Effects | null>(null);
+  /** Hands look and effects to the flight. An address that names a look keeps it. */
+  function showPicture() {
+    const v = $state.snapshot(view);
+    effects = effectsOf(v.look, v.effects, prefersCalm());
+    simulator?.setPicture(v.look, effects);
+  }
+
   function openWeather(on: boolean) {
     changing = on;
     // The mouse may belong to the aircraft; it is needed here now.
@@ -258,6 +284,7 @@
   onMount(() => {
     live = true;
     view = loadView();
+    if (firstLook === 'cinematic') pickLook('cinematic');
     weather = readChoice(load('weather'));
     // The page arrives with the usual sky; any other was clicked before it could answer.
     if (firstSky && firstSky !== 'fair') {
@@ -274,6 +301,10 @@
       if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'KeyI') stats = !stats;
       if (e.code === 'KeyJ' && phase === 'flying') openWeather(!changing);
+      if (e.code === 'KeyU' && phase === 'flying') {
+        pickLook(view.look === 'cinematic' ? 'natural' : 'cinematic');
+        simulator?.tell(view.look === 'cinematic' ? 'Cinematic look' : 'Natural look');
+      }
       if (e.code === 'Escape' && changing) openWeather(false);
     };
     window.addEventListener('keydown', keys);
@@ -359,8 +390,9 @@
           </label>
         </details>
       </fieldset>
+      <PicturePicker bind:view />
       <fieldset class="row">
-        <legend>Picture</legend>
+        <legend>View</legend>
         <label><input type="checkbox" bind:checked={inside} /> Start in the cockpit</label>
         <label><input type="checkbox" bind:checked={rich} /> Richer picture at 30 fps</label>
         <label>
@@ -433,6 +465,9 @@
     </div>
   {/if}
 
+  {#if phase === 'flying' && effects?.bars}
+    <div class="bars" aria-hidden="true"></div>
+  {/if}
   <div class="glass" aria-hidden="true">
     <div class="ring" bind:this={ring} hidden={phase !== 'flying'}></div>
     <div class="middle" bind:this={middle} hidden={phase !== 'flying'}></div>
@@ -490,7 +525,18 @@
     </div>
     {#if changing}
       <div class="panel">
-        <WeatherPicker bind:choice={weather} name="sky-aloft" onpick={change} />
+        <div class="tabs" role="tablist">
+          {#each ['weather', 'picture'] as const as t (t)}
+            <button role="tab" aria-selected={tab === t} onclick={() => (tab = t)}>
+              {t === 'weather' ? 'Weather' : 'Picture'}
+            </button>
+          {/each}
+        </div>
+        {#if tab === 'weather'}
+          <WeatherPicker bind:choice={weather} name="sky-aloft" onpick={change} />
+        {:else}
+          <PicturePicker bind:view name="look-aloft" onpick={showPicture} />
+        {/if}
         <button onclick={() => openWeather(false)}>Close (J)</button>
       </div>
     {/if}
@@ -719,6 +765,42 @@
   }
   .sinking {
     color: #9cc6ff;
+  }
+  /* Two black bars that leave a picture 2.39 times as wide as high. */
+  .bars {
+    --bar: max(0px, (100dvh - 100vw / 2.39) / 2);
+    position: absolute;
+    inset: 0;
+    border: solid #000;
+    border-width: var(--bar) 0;
+    pointer-events: none;
+    animation: bars 0.6s ease-out;
+  }
+  @keyframes bars {
+    from {
+      border-width: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bars {
+      animation: none;
+    }
+  }
+  .tabs {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+  .tabs button {
+    padding: 0.35rem 0.9rem;
+    border: 1px solid var(--line);
+    background: none;
+    color: inherit;
+    font-weight: 500;
+  }
+  .tabs button[aria-selected='true'] {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .panel {
     position: absolute;

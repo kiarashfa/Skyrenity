@@ -38,7 +38,7 @@ import { CELL, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
 import type { PanelFaces } from './cockpit/dials.ts';
 import type { CockpitModel } from './cockpit/load.ts';
-import { FinalPicture } from './final.ts';
+import { FinalPicture, type Lens, type Look } from './final.ts';
 import { DEPTH_SPLIT } from './glsl.ts';
 import type { AntiAlias, QualitySettings } from './quality.ts';
 import { Boats, type BoatShapes } from './life/boats.ts';
@@ -138,6 +138,11 @@ export class WorldView {
   private readonly threads: Threads;
   /** The air that is shown as threads, or null. */
   air: AirField | null = null;
+  /** The look of the picture. It changes within half a second. */
+  private look: Look = 'natural';
+  private film = 0;
+  /** Settings of the lens as they are wanted; the picture follows within half a second. */
+  private lens: Lens | null = null;
   /** How far the world has stepped back for it, 0 to 1. */
   private focus = 0;
   private readonly splashes: Splashes;
@@ -479,6 +484,24 @@ export class WorldView {
       off.has('rainbow') ? 0 : 1,
       now.rain,
     );
+  }
+
+  /** How the picture is developed; light and weather stay the same. */
+  setLook(look: Look, lens: Lens, atOnce = false): void {
+    this.look = look;
+    this.lens = { ...lens };
+    if (!atOnce) return;
+    this.film = look === 'cinematic' ? 1 : 0;
+    this.turnLens(1);
+  }
+
+  private turnLens(share: number): void {
+    const { lens } = this.final;
+    if (!this.lens) return;
+    for (const k of Object.keys(lens) as (keyof Lens)[]) {
+      const gap = this.lens[k] - lens[k];
+      lens[k] = Math.abs(gap) < 0.002 ? this.lens[k] : lens[k] + gap * share;
+    }
   }
 
   /** The weather as it is right now. */
@@ -886,7 +909,13 @@ export class WorldView {
     const front = this.front.draw(renderer, camera, target);
     this.timers.part('final');
     this.final.foggy = this.volume.now.fog > 0;
-    this.final.shine = this.options.off.has('glow') ? 0 : 0.16 * shared.uNight.value;
+    const wanted = this.look === 'cinematic' ? 1 : 0;
+    this.film += Math.max(-2 * shot.dt, Math.min(2 * shot.dt, wanted - this.film));
+    this.final.film = this.film;
+    this.turnLens(1 - Math.exp(-shot.dt / 0.12));
+    const night = shared.uNight.value;
+    const shine = 0.16 * night + this.film * (0.1 + 0.12 * night);
+    this.final.shine = this.options.off.has('glow') ? 0 : shine;
     this.final.draw(
       renderer,
       camera,
@@ -894,7 +923,8 @@ export class WorldView {
       cloudsOn ? this.clouds.texture : null,
       front,
       shot.dt,
-      shot.inside ? null : aircraft.group.position,
+      shot.inside ? null : aircraft.group,
+      { moved, previous: this.previous },
       temporal
         ? {
             moved,

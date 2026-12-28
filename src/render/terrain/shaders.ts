@@ -1,5 +1,4 @@
 import { GLSL_AIRPORT } from './airport-paint.ts';
-import { GRIT_METERS } from './grit.ts';
 import { GLSL_GROUND, GLSL_PHOTO } from './ground.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_WATER } from './water.ts';
@@ -88,7 +87,6 @@ out vec4 color;
 uniform sampler2DArray uSurface;
 uniform sampler2DArray uPicture;
 uniform sampler2D uNoise;
-uniform sampler2D uGrit;
 uniform float uTime;
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
@@ -148,13 +146,17 @@ void main() {
   // Service roads on an apron are only lines on the same concrete.
   if (paved < 0.5) paved = max(paved, groundRoads(photo, vPos, dist, e.x));
   vec2 land = landLight(vLand);
-  float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos);
+  float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos) * sceneShadow(vPos, vec3(0.0));
   vec2 tilt = s.xy * 2.0 - 1.0;
   if (near > 0.0) {
     float close = 1.0 - smoothstep(12.0, 130.0, dist);
     if (close * paved > 0.0) {
-      vec4 f = texture(uGrit, vGround * ${(1 / GRIT_METERS).toFixed(6)});
-      photo *= 1.0 + (f.r - 0.5) * 0.75 * close * paved;
+      // Stones in the asphalt, from its scan.
+      // Two turned copies: one alone would show its repetition as stripes.
+      const mat2 other = mat2(0.6, 0.8, -0.8, 0.6);
+      vec2 q = vScan * uScanScale[6];
+      float stones = texture(uScanColor, vec3(q * 5.0, 6.0)).a + texture(uScanColor, vec3(other * q * 7.0, 6.0)).a;
+      photo *= 1.0 + (stones - 1.0) * 0.22 * (1.0 - smoothstep(8.0, 50.0, dist)) * paved;
     }
     photo *= mix(1.0 + (b.y - 0.5) * 0.35 * near, 1.0, paved);
     tilt += (a.yz - 0.5) * 0.2 * near * (1.0 - 0.75 * paved);
@@ -162,7 +164,7 @@ void main() {
       length(s.xy * 2.0 - 1.0), vec3(e.xy, b.z), paved, max(fieldEdge, yards * 0.8));
   }
   // Under trees little light arrives.
-  photo *= 1.0 - 0.6 * smoothstep(0.35, 0.9, kinds.g) * (1.0 - paved) * (1.0 - smoothstep(2600.0, 4400.0, dist));
+  photo *= 1.0 - 0.25 * smoothstep(0.35, 0.9, kinds.g) * (1.0 - paved) * (1.0 - smoothstep(2600.0, 4400.0, dist));
   // Ground that the water has just left is darker.
   photo *= 1.0 - 0.45 * smoothstep(0.02, 0.35, s.b) * (1.0 - paved);
   vec3 n = normalize(vec3(tilt.x, sqrt(max(0.05, 1.0 - dot(tilt, tilt))), -tilt.y));
@@ -196,7 +198,7 @@ void main() {
   float dist = length(vPos);
   vec4 slow = vec4(texture(uNoise, vGround * 0.00083).x, texture(uNoise, vGround * 0.0031).y, texture(uNoise, vGround * 0.013).z, 0.0);
   vec2 land = landLight(vLand);
-  float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos);
+  float sun = land.x * cloudShadow(vPos) * aircraftShadow(vPos) * sceneShadow(vPos, vec3(0.0));
   vec3 c = water(vPos / dist, dist, vGround, vLand, vHeight, share, sun, land.y, slow);
   color = vec4(c, smoothstep(0.35, 0.65, share));
 }`;

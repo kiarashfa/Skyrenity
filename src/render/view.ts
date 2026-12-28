@@ -28,6 +28,10 @@ import type { CockpitModel } from './cockpit/load.ts';
 import { FinalPicture } from './final.ts';
 import { DEPTH_SPLIT } from './glsl.ts';
 import type { AntiAlias, QualitySettings } from './quality.ts';
+import { Boats, type BoatShapes } from './life/boats.ts';
+import type { HarborIndex } from '../world/harbors.ts';
+import { Cars } from './life/cars.ts';
+import { SceneShadow } from './scene-shadow.ts';
 import { createNoise, createShared, updateDepth } from './shared.ts';
 import { Sky } from './sky.ts';
 import { AircraftShadow } from './terrain/aircraft-shadow.ts';
@@ -86,6 +90,9 @@ export class WorldView {
   readonly trees: Trees;
   readonly grass: Grass;
   readonly airfields: Airfields;
+  private readonly shadow: SceneShadow;
+  readonly cars: Cars;
+  readonly boats: Boats;
   readonly stats: FrameStats = {
     draws: 0,
     triangles: 0,
@@ -113,6 +120,8 @@ export class WorldView {
   private readonly drift = new THREE.Vector2(0, 0);
   private readonly jitter = new THREE.Vector2();
   private count = 0;
+  /** Frame that the cars were last placed in. */
+  private carsIn: LocalFrame | null = null;
   private inside = false;
 
   constructor(
@@ -137,6 +146,8 @@ export class WorldView {
       leaves: TreeShapes;
       fields: { entries: AirportEntry[]; folder: string };
       parked: ParkedShapes;
+      harbors: Listed<HarborIndex> | null;
+      hulls: BoatShapes;
     },
     readonly options: ViewOptions,
   ) {
@@ -199,7 +210,15 @@ export class WorldView {
       ground.land,
     );
     const { mesh, land, water } = this.terrain;
-    const lit = { ...land.uniforms, uLandMeter: water.uniforms.uLandMeter };
+    this.shadow = new SceneShadow(this.reversed);
+    this.shadow.prepare(this.renderer);
+    Object.assign(mesh.material.uniforms, this.shadow.uniforms);
+    Object.assign(this.terrain.waterMesh.material.uniforms, this.shadow.uniforms);
+    const lit = {
+      ...land.uniforms,
+      ...this.shadow.uniforms,
+      uLandMeter: water.uniforms.uLandMeter,
+    };
     this.city = new City(
       this.shared,
       { uPhotoLook: mesh.material.uniforms['uPhotoLook']!, ...lit },
@@ -213,6 +232,19 @@ export class WorldView {
       ground.roads?.address ?? '',
     );
     Object.assign(mesh.material.uniforms, this.roads.uniforms);
+    this.cars = new Cars(this.shared, lit, this.terrain.ground);
+    this.boats = new Boats(
+      this.shared,
+      lit,
+      mesh.material.uniforms['uNoiseOrigin']!,
+      ground.harbors?.index ?? null,
+      ground.harbors?.address ?? '',
+      ground.hulls,
+    );
+    this.roads.onWays = (square, ways) => {
+      if (ways) this.cars.add(square, ways);
+      else this.cars.remove(square);
+    };
     this.marks = new Landmarks(this.shared, lit, ground.marks);
     this.trees = new Trees(
       this.renderer,
@@ -256,6 +288,7 @@ export class WorldView {
     let order = 10;
     // Near things first: what they hide is not shaded again.
     this.city.onDraw = () => {
+      if (this.shadow.drawing) return;
       this.timers.part('city');
       world();
     };
@@ -263,11 +296,23 @@ export class WorldView {
     this.scene.add(this.city.group, this.roads.group, this.marks.group);
     add('trees', 13, [...this.trees.models, this.trees.mesh], world);
     this.airfields.onDraw = () => {
+      if (this.shadow.drawing) return;
       this.timers.part('airport');
       world();
     };
-    this.scene.add(this.airfields.group);
+    this.cars.onDraw = () => {
+      this.timers.part('cars');
+      world();
+    };
+    this.boats.onDraw = () => {
+      if (this.shadow.drawing) return;
+      this.timers.part('boats');
+      world();
+    };
+    this.boats.onWake = this.boats.onDraw;
+    this.scene.add(this.airfields.group, this.cars.group, this.boats.group);
     this.grass.onDraw = () => {
+      if (this.shadow.drawing) return;
       this.timers.part('grass');
       world();
     };
@@ -342,6 +387,8 @@ export class WorldView {
       this.drift.x += shift.x;
       this.drift.y += shift.z;
       this.lastEye.sub(new THREE.Vector3(shift.x, shift.y, shift.z));
+      this.shadow.cut();
+      this.cars.cut();
     }
   }
 
@@ -377,6 +424,7 @@ export class WorldView {
       this.city.settled &&
       this.roads.settled &&
       this.trees.settled &&
+      this.boats.settled &&
       this.airfields.settled;
     this.terrain.uploadsPerFrame = 2;
     return done;
@@ -426,7 +474,36 @@ export class WorldView {
     this.city.update(this.frame, eye, Math.min(1.4, this.settings.buildingsM / 14_000), uploads);
     const pixels = this.canvas.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
     this.airfields.update(this.frame, eye, pixels);
+    this.boats.update(this.frame, eye, this.shared.uTime.value);
     this.trees.update(this.frame, eye, this.frustum, this.settings.treesM, uploads);
+  }
+
+  /** Draws the shadows of everything on the ground anew, where that is due. */
+  private castShadows(eye: THREE.Vector3, height: number): void {
+    this.timers.part('shadows');
+    const { city, roads, trees, airfields, marks, boats, shadow } = this;
+    shadow.version =
+      city.version + roads.version + trees.version + airfields.version + boats.version;
+    const { lon, lat } = this.frame.toGeo(eye);
+    const over = Math.max(2, height - this.terrain.ground.at(lon, latToV(lat)));
+    const look = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const groups = [
+      city.group,
+      roads.group,
+      marks.group,
+      airfields.group,
+      boats.group,
+      trees.caster,
+    ];
+    shadow.update(
+      this.renderer,
+      this.shared.uSunDir.value,
+      eye,
+      over,
+      look,
+      groups,
+      (middle, reach) => trees.aimCaster(eye, middle, reach),
+    );
   }
 
   private updateTerrain(eye: Geo): void {
@@ -496,9 +573,12 @@ export class WorldView {
       aircraft.updateShadow(renderer);
     }
     this.terrain.craft.update(aircraft.group, over, sunHeight);
+    this.castShadows(eye, shot.eye.height);
     this.timers.part('grass');
     const [u, v] = [shot.eye.lon, latToV(shot.eye.lat)];
     const above = shot.eye.height - this.terrain.ground.at(u, v);
+    this.cars.update(eye, above, shared.uTime.value, this.frame !== this.carsIn);
+    this.carsIn = this.frame;
     this.grass.update(renderer, eye, u, v, above, this.frustum);
 
     // Unshifted, for looking up earlier frames.
@@ -590,6 +670,9 @@ export class WorldView {
     this.clouds.dispose();
     this.cockpit.dispose();
     this.airfields.dispose();
+    this.shadow.dispose();
+    this.cars.dispose();
+    this.boats.dispose();
     this.aircraft.dispose();
     this.final.dispose();
     this.target?.dispose();

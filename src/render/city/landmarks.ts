@@ -3,6 +3,7 @@ import { DEG, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
 import type { LandmarkIndex } from '../../world/tiles.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { castMaterial } from '../scene-shadow.ts';
 import { layOut, passing, type Square } from '../squares.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
 
@@ -41,7 +42,7 @@ void main() {
   float dist = length(vPos);
   vec3 dir = vPos / dist;
   vec2 land = landLight(vLand);
-  float sun = land.x * cloudShadow(vPos);
+  float sun = land.x * cloudShadow(vPos) * sceneShadow(vPos, n);
   vec3 c = pow(vColor.rgb / 255.0, vec3(2.2)) * 0.82;
   vec3 lit = uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y;
   lit += uSunColor * max(uSunDir.y, 0.0) * sun * 0.10 * (1.0 - n.y);
@@ -84,12 +85,20 @@ export function markMaterial(
   });
 }
 
+/** The same shapes for their shadows. */
+export const markCast = (): THREE.ShaderMaterial =>
+  castMaterial(
+    'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    {},
+  );
+
 /** Bridges and buildings that everybody knows, made by scripts/pipeline/landmarks.py. */
 export class Landmarks {
   readonly group = new THREE.Group();
   onDraw: () => void = () => {};
   private readonly marks: Landmark[] = [];
   private readonly material: THREE.ShaderMaterial;
+  private readonly cast: THREE.ShaderMaterial;
   private frame: LocalFrame | null = null;
 
   constructor(
@@ -98,6 +107,7 @@ export class Landmarks {
     file: { index: LandmarkIndex; data: ArrayBuffer } | null,
   ) {
     this.material = markMaterial(shared, ground);
+    this.cast = markCast();
     if (!file) return;
     for (const m of file.index.list) {
       const g = new THREE.BufferGeometry();
@@ -113,6 +123,7 @@ export class Landmarks {
       g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, middle, 0), radius);
       const mesh = new THREE.Mesh(g, this.material);
       mesh.renderOrder = 11;
+      mesh.userData['cast'] = this.cast;
       mesh.onBeforeRender = () => this.onDraw();
       this.group.add(mesh);
       this.marks.push({
@@ -145,6 +156,7 @@ export class Landmarks {
   dispose(): void {
     for (const m of this.marks) m.mesh.geometry.dispose();
     this.material.dispose();
+    this.cast.dispose();
   }
 }
 

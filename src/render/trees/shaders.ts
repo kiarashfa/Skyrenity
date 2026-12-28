@@ -94,7 +94,56 @@ void lightTree(Tree t) {
   vColor.r *= 0.92 + 0.2 * t.chance.x;
   vec2 land = landLight(uLandEye + t.foot.xz * uLandMeter);
   float back = max(dot(normalize(t.foot + vec3(0.0, t.size.y * 0.5, 0.0)), uSunDir), 0.0);
-  vLit = vec3(land.x * cloudShadow(t.foot), land.y, back * back * back);
+  // Most of the crown counts, a step toward the sun, so that a tree does not lie in its own shadow.
+  vec3 out_ = uSunDir * (t.size.x * 1.3 + 1.0) + vec3(0.0, t.size.y * 0.3, 0.0);
+  float shade = sceneShadow(t.foot + out_, vec3(0.0)) * 0.5 + sceneShadow(t.foot + out_ + vec3(0.0, t.size.y * 0.45, 0.0), vec3(0.0)) * 0.5;
+  vLit = vec3(land.x * cloudShadow(t.foot) * shade, land.y, back * back * back);
+}`;
+
+/** Trees as the sun sees them: flat pictures turned to it. */
+export const TREE_CAST_VERTEX = /* glsl */ `
+in vec4 aBunch;
+uniform float uFar;
+out vec2 vUv;
+flat out vec2 vFrame;
+${TREE}
+${OCTAHEDRON}
+void main() {
+  int corner = gl_VertexID & 3;
+  float nth = aBunch.y + float(gl_VertexID >> 2);
+  float grow = clamp((aBunch.z - nth) / (1.0 + 0.2 * aBunch.z), 0.0, 1.0);
+  gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+  int slot = int(aBunch.w);
+  if (grow <= 0.0 || float(gl_VertexID >> 2) > (aBunch.w - float(slot)) * 32.0 - 0.5) return;
+  Tree t = readTree(int(aBunch.x) + (gl_VertexID >> 2), slot);
+  grow *= 1.0 - smoothstep(uFar * 0.86, uFar, length(t.foot));
+  if (grow <= 0.0) return;
+  t.size.y *= grow;
+  vKind = float(t.kind);
+  vec3 size = vec3(t.size.x, t.size.y * 0.5, t.size.x);
+  vec2 cs = t.turn;
+  vec3 d = vec3(cs.x * uSunDir.x - cs.y * uSunDir.z, uSunDir.y, cs.y * uSunDir.x + cs.x * uSunDir.z) / size;
+  d = normalize(vec3(d.x + 1.0e-4, max(d.y, 0.0), d.z));
+  vec3 right = normalize(vec3(d.z, 0.0, -d.x));
+  vec3 up = cross(d, right);
+  float tall = min(1.4, up.y + length(up.xz) * 0.96);
+  vec2 q = vec2(corner == 0 || corner == 3 ? -1.0 : 1.0, corner < 2 ? -1.0 : 1.0);
+  vec3 box = right * q.x * 1.03 + up * q.y * tall;
+  vec3 a = d / (abs(d.x) + abs(d.y) + abs(d.z));
+  vFrame = floor((vec2(a.x + a.z, a.x - a.z) * 0.5 + 0.5) * (FRAMES - 1.0) + 0.5);
+  vUv = onFrame(vFrame, box, d);
+  vec3 p = t.foot + vec3(0.0, t.size.y * 0.5 - 0.25, 0.0) + turned(cs, box * size);
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`;
+
+export const TREE_CAST_FRAGMENT = /* glsl */ `
+precision highp sampler2DArray;
+in vec2 vUv;
+flat in vec2 vFrame;
+flat in float vKind;
+uniform sampler2DArray uTreePictures;
+void main() {
+  if (texture(uTreePictures, vec3((vFrame + clamp(vUv, 0.012, 0.988)) / 8.0, vKind)).a < 0.42) discard;
 }`;
 
 const LEAVES = /* glsl */ `

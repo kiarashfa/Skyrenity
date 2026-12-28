@@ -144,7 +144,7 @@ void main() {
   p.xz += side * position_.x * wide * (1.0 - 0.75 * up * up) + lean * tall * up * up;
   p.y += tall * up * (1.0 - 0.18 * dot(lean, lean));
   vec2 land = landLight(uLandEye + at * uLandMeter);
-  float sun = land.x * cloudShadow(foot);
+  float sun = land.x * cloudShadow(foot) * sceneShadow(foot, vec3(0.0));
   vec3 n = normalize(vec3(lean.x * 0.5, 1.0, lean.y * 0.5));
   // Blades of a low sun are lit from the side as well.
   float facing = 0.75 * max(uSunDir.y, 0.0) + 0.25 * length(uSunDir.xz) * (0.5 + 0.5 * r2.z);

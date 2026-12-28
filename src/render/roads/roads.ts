@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
+import { latToV, tileSpan } from '../../sim/math/mercator.ts';
+import type { CarWays } from '../../world/cars.ts';
 import type { RoadAnswer, RoadJob } from '../../world/road-worker.ts';
 import type { BridgeMesh, RoadIndex, RoadMesh } from '../../world/roads.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { castMaterial } from '../scene-shadow.ts';
 import { away, layOut, passing, type Square, square } from '../squares.ts';
 import { BRIDGE_FRAGMENT, BRIDGE_VERTEX, ROAD_MAP_FRAGMENT, ROAD_MAP_VERTEX } from './shaders.ts';
 
@@ -36,7 +39,11 @@ export class Roads {
   };
   readonly group = new THREE.Group();
   onDraw: () => void = () => {};
+  /** Told about the ways of each square that arrives, and about squares that go. */
+  onWays: (square: Square, ways: CarWays | null) => void = () => {};
   waiting = 0;
+  /** Counts up with every new bridge. */
+  version = 0;
   private readonly parts: Part[] = [];
   private readonly bridges = new Set<Part>();
   private readonly target = new THREE.WebGLArrayRenderTarget(PIXELS, PIXELS, SIZES.length, {
@@ -49,6 +56,7 @@ export class Roads {
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly mapMaterial: THREE.ShaderMaterial;
   private readonly bridgeMaterial: THREE.ShaderMaterial;
+  private readonly cast: THREE.ShaderMaterial;
   private readonly quad = new THREE.BufferAttribute(
     Float32Array.from([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]),
     3,
@@ -84,6 +92,7 @@ export class Roads {
       uniforms: { ...pick(shared, 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground },
       side: THREE.DoubleSide,
     });
+    this.cast = castMaterial(BRIDGE_VERTEX, this.bridgeMaterial.uniforms);
     this.uniforms.uRoads.value = this.target.texture;
     if (!index) return;
     this.uniforms.uRoadsSize.value.set(...SIZES);
@@ -181,13 +190,19 @@ export class Roads {
       if (this.busy >= 6) break;
       this.busy++;
       p.state = 'asked';
-      const { id, url, side, bridges } = p;
-      this.worker!.postMessage({ id, url, side, bridges } satisfies RoadJob);
+      const { id, url, side, bridges, middle } = p;
+      const tile = tileSpan(15);
+      const wide = bridges ? 8 : 1;
+      const west = (middle.lon + Math.PI) / tile - wide / 2;
+      const north = (Math.PI - latToV(middle.lat)) / tile - wide / 2;
+      const job: RoadJob = { id, url, side, bridges, west, north, wide };
+      this.worker!.postMessage(job);
     }
   }
 
   private show({ part, answer }: { part: Part; answer: RoadAnswer }): void {
     part.state = 'here';
+    if ('ways' in answer) this.onWays(part, answer.ways);
     if ('bridges' in answer) this.showBridges(part, answer.bridges);
     else if ('roads' in answer) this.showRoads(part, answer.roads);
   }
@@ -223,6 +238,8 @@ export class Roads {
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 40, 0), part.side * 0.85);
     const m = new THREE.Mesh(g, this.bridgeMaterial);
     m.renderOrder = 13;
+    m.userData['cast'] = this.cast;
+    this.version++;
     m.onBeforeRender = () => this.onDraw();
     part.mesh = m;
     this.group.add(m);
@@ -231,6 +248,7 @@ export class Roads {
 
   private drop(p: Part): void {
     this.bridges.delete(p);
+    if (p.state === 'here') this.onWays(p, null);
     p.mesh?.removeFromParent();
     p.mesh?.geometry.dispose();
     p.mesh = null;
@@ -243,5 +261,6 @@ export class Roads {
     this.target.dispose();
     this.mapMaterial.dispose();
     this.bridgeMaterial.dispose();
+    this.cast.dispose();
   }
 }

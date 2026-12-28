@@ -56,7 +56,7 @@ void main() {
   vec3 base = part == 0 ? vColor.rgb : livery(vPaint, part, vAt);
   float gloss = part == 0 && dot(vColor.rgb, vec3(1.0)) < 0.1 ? 0.09 : 0.045;
   vec2 land = landLight(vLand);
-  float sun = land.x * cloudShadow(vPos);
+  float sun = land.x * cloudShadow(vPos) * sceneShadow(vPos, n);
   vec3 c = base * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y);
   // Light from the pavement below.
   vec3 floor_ = vec3(0.22) * (uSunColor * max(uSunDir.y, 0.0) * sun + uAmbientUp * 0.5);

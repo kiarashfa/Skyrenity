@@ -8,7 +8,8 @@ import {
   readAirfield,
 } from '../../world/airfields.ts';
 import type { AirportEntry } from '../../world/airports.ts';
-import { markMaterial } from '../city/landmarks.ts';
+import { markCast, markMaterial } from '../city/landmarks.ts';
+import { castMaterial } from '../scene-shadow.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { layOut, passing, type Square } from '../squares.ts';
 import { liveriesOf, liveryUniforms } from './liveries.ts';
@@ -62,6 +63,10 @@ export class Airfields {
   private readonly places: Place[] = [];
   private readonly solid: THREE.ShaderMaterial;
   private readonly parked: THREE.ShaderMaterial[];
+  private readonly solidCast = markCast();
+  private readonly parkedCast: THREE.ShaderMaterial[];
+  /** Counts up with every airport that arrives. */
+  version = 0;
   private readonly lamps: THREE.ShaderMaterial;
   private readonly corners: Record<'position' | 'normal' | 'aColor', THREE.BufferAttribute>;
   private readonly faces: THREE.BufferAttribute;
@@ -95,6 +100,7 @@ export class Airfields {
         side: THREE.DoubleSide,
       });
     });
+    this.parkedCast = this.parked.map((m) => castMaterial(PARKED_VERTEX, m.uniforms));
     this.lamps = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: LAMP_VERTEX,
@@ -191,6 +197,8 @@ export class Airfields {
       p.group.add(o);
     };
     p.things = new THREE.Mesh(g, this.solid);
+    p.things.userData['cast'] = this.solidCast;
+    this.version++;
     p.header = header;
     add(p.things);
     const all = fillPlaces(header, this.kinds);
@@ -210,7 +218,9 @@ export class Airfields {
       const around = new THREE.Box3();
       for (const a of those) around.expandByPoint(new THREE.Vector3(...a.spot.slice(0, 3)));
       i.boundingSphere = around.expandByScalar(40).getBoundingSphere(new THREE.Sphere());
-      add(new THREE.Mesh(i, this.parked[k]!));
+      const mesh = new THREE.Mesh(i, this.parked[k]!);
+      mesh.userData['cast'] = this.parkedCast[k]!;
+      add(mesh);
     });
     if (header.lamps.length) {
       const l = new THREE.BufferGeometry();
@@ -232,6 +242,7 @@ export class Airfields {
 
   dispose(): void {
     for (const p of this.places) if (p.state === 'here') this.drop(p);
-    for (const m of [this.solid, this.lamps, ...this.parked]) m.dispose();
+    const all = [this.solid, this.lamps, this.solidCast, ...this.parked, ...this.parkedCast];
+    for (const m of all) m.dispose();
   }
 }

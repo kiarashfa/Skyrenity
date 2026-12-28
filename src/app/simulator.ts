@@ -25,6 +25,8 @@ import { Instruments } from '../sim/systems/instruments.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import type { CityIndex } from '../world/city.ts';
+import { loadBoats } from '../render/life/boats.ts';
+import type { HarborIndex } from '../world/harbors.ts';
 import { loadParked } from '../render/airports/airfields.ts';
 import { loadTreeShapes } from '../render/trees/trees.ts';
 import type { TreeIndex } from '../world/trees.ts';
@@ -225,23 +227,38 @@ export class Simulator {
     const index = (await reply.json()) as PackIndex;
     const s = this.switches;
     const models = `${packAddress('assets-core')}${AIRCRAFT.id}/`;
-    const [fields, exterior, cabin, scans, land, city, roads, marks, trees, leaves, parked] =
-      await Promise.all([
-        openAirports(address, index.airports).then(async (f) => {
-          await f.store.around(this.now.at);
-          return f;
-        }),
-        loadExterior(models),
-        loadCockpit(models),
-        loadGround(`${packAddress('assets-core')}ground/`, canPackGround(probe)),
-        loadLand(address, index.land),
-        loadList<CityIndex>(address, index.city),
-        loadList<RoadIndex>(address, index.roads),
-        loadLandmarks(address, index.landmarks),
-        loadList<TreeIndex>(address, index.trees),
-        loadTreeShapes(`${packAddress('assets-core')}trees/`, canPackGround(probe)),
-        loadParked(`${packAddress('assets-core')}parked/`),
-      ]);
+    const [
+      fields,
+      exterior,
+      cabin,
+      scans,
+      land,
+      city,
+      roads,
+      marks,
+      trees,
+      leaves,
+      parked,
+      harbors,
+      hulls,
+    ] = await Promise.all([
+      openAirports(address, index.airports).then(async (f) => {
+        await f.store.around(this.now.at);
+        return f;
+      }),
+      loadExterior(models),
+      loadCockpit(models),
+      loadGround(`${packAddress('assets-core')}ground/`, canPackGround(probe)),
+      loadLand(address, index.land),
+      loadList<CityIndex>(address, index.city),
+      loadList<RoadIndex>(address, index.roads),
+      loadLandmarks(address, index.landmarks),
+      loadList<TreeIndex>(address, index.trees),
+      loadTreeShapes(`${packAddress('assets-core')}trees/`, canPackGround(probe)),
+      loadParked(`${packAddress('assets-core')}parked/`),
+      loadList<HarborIndex>(address, index.harbors),
+      loadBoats(`${packAddress('assets-core')}boats/`),
+    ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
     if (this.disposed) return fields.dispose();
@@ -257,7 +274,7 @@ export class Simulator {
       { index, address },
       this.airports.near,
       craft,
-      { scans, land, city, roads, marks, trees, leaves, fields, parked },
+      { scans, land, city, roads, marks, trees, leaves, fields, parked, harbors, hulls },
       {
         order: s.order,
         aa: s.aa ?? 'msaa2',

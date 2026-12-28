@@ -1,3 +1,4 @@
+import { type CarWays, carWays } from './cars.ts';
 import { type BridgeMesh, buildBridges, buildRoads, readRoads, type RoadMesh } from './roads.ts';
 
 export interface RoadJob {
@@ -5,26 +6,32 @@ export interface RoadJob {
   url: string;
   side: number;
   bridges: boolean;
+  /** Northwestern corner and side on the whole map, in tiles of level 15. */
+  west: number;
+  north: number;
+  wide: number;
 }
 
 export type RoadAnswer =
-  | { id: string; roads: RoadMesh }
-  | { id: string; bridges: BridgeMesh }
+  | { id: string; roads: RoadMesh; ways: CarWays }
+  | { id: string; bridges: BridgeMesh; ways: CarWays }
   | { id: string; error: string };
 
-async function handle({ id, url, side, bridges }: RoadJob): Promise<void> {
+async function handle({ id, url, side, bridges, west, north, wide }: RoadJob): Promise<void> {
   const reply = await fetch(url);
   if (!reply.ok) throw new Error(`${reply.status} for ${url}`);
   const part = await readRoads(await reply.arrayBuffer());
+  const ways = carWays(part, side, west, north, wide);
+  const more = Object.values(ways).map((a) => (a as Float32Array<ArrayBuffer>).buffer);
   if (bridges) {
     const mesh = buildBridges(part, side);
-    self.postMessage({ id, bridges: mesh } satisfies RoadAnswer, {
-      transfer: [mesh.place.buffer, mesh.look.buffer, mesh.index.buffer],
+    self.postMessage({ id, bridges: mesh, ways } satisfies RoadAnswer, {
+      transfer: [mesh.place.buffer, mesh.look.buffer, mesh.index.buffer, ...more],
     });
   } else {
     const mesh = buildRoads(part, side);
-    self.postMessage({ id, roads: mesh } satisfies RoadAnswer, {
-      transfer: [mesh.ends.buffer, mesh.look.buffer],
+    self.postMessage({ id, roads: mesh, ways } satisfies RoadAnswer, {
+      transfer: [mesh.ends.buffer, mesh.look.buffer, ...more],
     });
   }
 }

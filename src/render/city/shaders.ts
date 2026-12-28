@@ -75,7 +75,7 @@ void main() {
   int style = kind & 7;
   float luck = chance(vLook.rgb + float(kind));
   vec2 land = landLight(vLand);
-  float sun = land.x * cloudShadow(vPos);
+  float sun = land.x * cloudShadow(vPos) * sceneShadow(vPos, n);
   vec3 c;
   float glass = 0.0;
   float open = land.y;

@@ -5,6 +5,7 @@ import type { GroundMap } from '../../sim/math/ground-map.ts';
 import type { Land, LandEntry } from '../../world/land.ts';
 import { forgetPixels } from '../forget.ts';
 import { Fullscreen } from '../fullscreen.ts';
+import { GLSL_SCENE_SHADOW } from '../scene-shadow.ts';
 
 /** Rows of the shadow map that are worked out for one picture. */
 const SLICE = 128;
@@ -189,11 +190,15 @@ export class LandShadow {
   }
 }
 
-/** Share of sunlight and of the open sky at a place of the land, outside of the map all of both. */
+/**
+ * Share of sunlight and of the open sky at a place of the land, outside of the map all of both; and the
+ * shadows of things that stand there.
+ */
 export const GLSL_LAND = /* glsl */ `
 uniform sampler2D uLand;
 vec2 landLight(vec2 at) {
   vec2 inside = smoothstep(vec2(0.0), vec2(0.01), min(at, 1.0 - at));
   return mix(vec2(1.0), texture(uLand, at).rg, inside.x * inside.y);
 }
+${GLSL_SCENE_SHADOW}
 `;

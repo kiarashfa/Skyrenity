@@ -5,6 +5,7 @@ import { type Below, FIELDS, type Planted, type TreeIndex } from '../../world/tr
 import { tileKey, type TileInfo, type TileTree } from '../../world/tiles.ts';
 import { forgetPixels } from '../forget.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { castMaterial } from '../scene-shadow.ts';
 import { away, layOut, type Square, square } from '../squares.ts';
 import {
   BUNCH,
@@ -12,6 +13,8 @@ import {
   MODEL_FRAGMENT,
   MODEL_VERTEX,
   SLOTS,
+  TREE_CAST_FRAGMENT,
+  TREE_CAST_VERTEX,
   TREE_FRAGMENT,
   TREE_VERTEX,
 } from './shaders.ts';
@@ -114,6 +117,8 @@ interface Part extends Square {
 
 const NONE = new Float32Array();
 const MOST = 6000;
+/** The same for shadows, which are drawn around the camera and not only before it. */
+const MOST_CAST = 9000;
 /** Way up to which all trees of a field are drawn, m. */
 const FULL = 1100;
 const BUCKETS = 48;
@@ -126,6 +131,10 @@ export class Trees {
   /** The nearest trees, one mesh for each kind. */
   readonly models: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>[] = [];
   readonly stats = { trees: 0, models: 0, squares: 0, waiting: 0 };
+  /** The trees as the sun sees them. */
+  readonly caster: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  /** Counts up whenever squares come. */
+  version = 0;
   private readonly parts: Part[] = [];
   private readonly shown = new Set<Part>();
   private readonly free = Array.from({ length: SLOTS }, (_, k) => k);
@@ -189,6 +198,19 @@ export class Trees {
     this.mesh = new THREE.Mesh(g, material);
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
+    const castBunches = new THREE.InstancedBufferAttribute(new Float32Array(MOST_CAST * 4), 4);
+    castBunches.setUsage(THREE.DynamicDrawUsage);
+    const c = new THREE.InstancedBufferGeometry();
+    c.setAttribute('position', g.getAttribute('position'));
+    c.setIndex(g.getIndex());
+    c.setAttribute('aBunch', castBunches);
+    c.instanceCount = 0;
+    this.caster = new THREE.Mesh(
+      c,
+      castMaterial(TREE_CAST_VERTEX, material.uniforms, TREE_CAST_FRAGMENT),
+    );
+    this.caster.userData['cast'] = this.caster.material;
+    this.caster.frustumCulled = false;
     this.makeModels(shapes, { ...common, uTufts: { value: shapes.tufts } });
     if (!index) return;
     index.tiles.forEach(([x, y, tag], id) => {
@@ -323,19 +345,9 @@ export class Trees {
     for (const bucket of this.near) {
       for (const k of bucket) {
         const { p, f, d } = fields[k]!;
-        const all = p.count[f]!;
-        // The extra makes sure that all of a near field are full-grown.
-        const limit = d < FULL ? all * 1.3 + 2 : all * 1.3 * (FULL / d) ** 1.15 + 2;
-        const last = Math.min(all, Math.ceil(limit));
-        for (let from = 0; from < last && n < MOST; from += BUNCH) {
-          this.bunches[4 * n] = p.first[f]! + from;
-          this.bunches[4 * n + 1] = from;
-          // Trees after the last one of a field belong to the next.
-          this.bunches[4 * n + 2] = Math.min(limit, 60_000);
-          this.bunches[4 * n + 3] = p.slot + (last - from < BUNCH ? (last - from) / 32 : 0.75);
-          n++;
-        }
-        this.stats.trees += last;
+        const before = n;
+        n = this.fill(this.bunches, n, MOST, p, f, d);
+        this.stats.trees += (n - before) * BUNCH;
       }
     }
     const g = this.mesh.geometry;
@@ -354,6 +366,48 @@ export class Trees {
       trees.needsUpdate = true;
       this.stats.models += count;
     }
+  }
+
+  /** Lists the trees around a place of the local frame for a map of their shadows. */
+  aimCaster(at: Vec3, middle: Vec3, reach: number): void {
+    const g = this.caster.geometry;
+    const a = g.getAttribute('aBunch') as THREE.InstancedBufferAttribute;
+    const far = this.mesh.material.uniforms['uFar']!.value as number;
+    let n = 0;
+    for (const p of this.shown) {
+      if (away(p, middle) > reach) continue;
+      for (let f = 0; f < p.count.length && n < MOST_CAST; f++) {
+        const all = p.count[f]!;
+        if (!all) continue;
+        const x = p.place.x + (((f % FIELDS) + 0.5) / FIELDS - 0.5) * p.side;
+        const z = p.place.z + ((Math.floor(f / FIELDS) + 0.5) / FIELDS - 0.5) * p.side;
+        const wide = (p.side / FIELDS) * 0.7072;
+        if (Math.hypot(x - middle.x, z - middle.z) > reach + wide) continue;
+        const d = Math.max(0, Math.hypot(x - at.x, z - at.z, middle.y - at.y) - wide);
+        if (d > far) continue;
+        n = this.fill(a.array as Float32Array, n, MOST_CAST, p, f, d);
+      }
+    }
+    g.instanceCount = n;
+    a.clearUpdateRanges();
+    a.addUpdateRange(0, 4 * n);
+    a.needsUpdate = true;
+  }
+
+  /** Adds the bunches of one field to a list and returns its new length. */
+  private fill(out: Float32Array, n: number, most: number, p: Part, f: number, d: number): number {
+    const all = p.count[f]!;
+    // The extra makes sure that all of a near field are full-grown.
+    const limit = d < FULL ? all * 1.3 + 2 : all * 1.3 * (FULL / d) ** 1.15 + 2;
+    const last = Math.min(all, Math.ceil(limit));
+    for (let from = 0; from < last && n < most; from += BUNCH, n++) {
+      out[4 * n] = p.first[f]! + from;
+      out[4 * n + 1] = from;
+      out[4 * n + 2] = Math.min(limit, 60_000);
+      // Trees after the last one of a field belong to the next.
+      out[4 * n + 3] = p.slot + (last - from < BUNCH ? (last - from) / 32 : 0.75);
+    }
+    return n;
   }
 
   /** Lists the trees of a field that stand near enough for a model. */
@@ -449,6 +503,7 @@ export class Trees {
     gl.texSubImage3D(a, 0, 0, 0, slot, w, rows, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, full);
     Object.assign(part, { state: 'here', slot, first, count, low, high, data });
     this.shown.add(part);
+    this.version++;
   }
 
   private drop(p: Part): void {
@@ -462,7 +517,7 @@ export class Trees {
     if (this.texture) this.gl.deleteTexture(this.texture.sourceTexture as WebGLTexture);
     (this.mesh.material.uniforms['uTreePictures']!.value as THREE.Texture).dispose();
     (this.models[0]!.material.uniforms['uTufts']!.value as THREE.Texture).dispose();
-    for (const m of [this.mesh, ...this.models]) {
+    for (const m of [this.mesh, this.caster, ...this.models]) {
       m.geometry.dispose();
       m.material.dispose();
     }

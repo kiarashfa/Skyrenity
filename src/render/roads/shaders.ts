@@ -171,7 +171,7 @@ void main() {
   float dist = length(vPos);
   if (dot(n, vPos) > 0.0) n = -n;
   vec2 land = landLight(vLand);
-  float sun = land.x * cloudShadow(vPos);
+  float sun = land.x * cloudShadow(vPos) * sceneShadow(vPos, n);
   float grain = texture(uNoise, vRoad * vec2(0.05, 0.02)).x;
   vec3 c = vec3(0.30, 0.29, 0.27) * (0.8 + 0.4 * grain);
   if (vKind > -0.5 && n.y > 0.5) {

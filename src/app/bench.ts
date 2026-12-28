@@ -58,6 +58,8 @@ export const SCENES: Record<string, BenchScene> = {
     inside: false,
     at: line(37.61714, -122.37844, 38, 276, 28, 0, 0, -4),
   },
+  // Three hundred feet above the piers of San Francisco, toward the Bay Bridge.
+  'harbor-low': { timeUtc: NOON, inside: false, at: line(37.8125, -122.418, 90, 118, 50, 0) },
   // Four hundred feet above the redwoods west of Woodside.
   'woods-low': { timeUtc: NOON, inside: false, at: line(37.43, -122.33, 700, 130, 50, 0) },
   'cockpit-final': {

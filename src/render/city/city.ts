@@ -3,6 +3,7 @@ import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
 import type { CityAnswer, CityJob } from '../../world/city-worker.ts';
 import type { CityIndex, CityMesh } from '../../world/city.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
+import { castMaterial } from '../scene-shadow.ts';
 import { away, layOut, passing, type Square, square } from '../squares.ts';
 import { facadeSizes, facadeTexture } from './facades.ts';
 import { CITY_FRAGMENT, CITY_VERTEX } from './shaders.ts';
@@ -64,6 +65,9 @@ export class City {
   /** Those with a mesh: a few of many thousands. */
   private readonly shown = new Set<Part>();
   private readonly material: THREE.ShaderMaterial;
+  private readonly cast: THREE.ShaderMaterial;
+  /** Counts up whenever squares come or go. */
+  version = 0;
   private readonly workers: { worker: Worker; busy: number }[] = [];
   private readonly ready: { part: Part; mesh: CityMesh }[] = [];
   private frame: LocalFrame | null = null;
@@ -91,6 +95,7 @@ export class City {
         uReach: { value: new THREE.Vector4() },
       },
     });
+    this.cast = castMaterial(CITY_VERTEX, this.material.uniforms);
     if (!index) return;
     const add = (z: number, kind: Kind, list: CityIndex['tiles'], name: string) => {
       for (const [x, y, tag] of list) {
@@ -200,13 +205,14 @@ export class City {
     const radius = Math.hypot(part.side * 0.75, (mesh.high - mesh.low) / 2);
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, middle, 0), radius);
     const m = new THREE.Mesh(g, this.material);
-    m.matrixAutoUpdate = true;
+    m.userData['cast'] = this.cast;
+    this.version++;
     m.renderOrder = 12;
     const range = REACH[part.kind];
     m.onBeforeRender = () => {
       const u = this.material.uniforms['uReach']!.value as THREE.Vector4;
       u.fromArray(range).multiplyScalar(this.reach);
-      this.material.uniformsNeedUpdate = true;
+      this.material.uniformsNeedUpdate = this.cast.uniformsNeedUpdate = true;
       this.onDraw();
     };
     Object.assign(part, { mesh: m, state: 'here', heights: mesh.heights, ends: mesh.ends });
@@ -228,5 +234,6 @@ export class City {
     for (const p of this.parts) this.drop(p);
     (this.material.uniforms['uFacades']!.value as THREE.Texture | null)?.dispose();
     this.material.dispose();
+    this.cast.dispose();
   }
 }

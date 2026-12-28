@@ -14,7 +14,6 @@ import { AircraftShadow } from './aircraft-shadow.ts';
 import { AirportPaint } from './airport-paint.ts';
 import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX, WATER_FRAGMENT } from './shaders.ts';
 import type { Land } from '../../world/land.ts';
-import { gritTexture } from './grit.ts';
 import { LandShadow } from './land-shadow.ts';
 import { Water } from './water.ts';
 import { GROUND_REPEAT, type GroundScans, groundUniforms } from './ground.ts';
@@ -125,7 +124,6 @@ export class Terrain {
         uNoiseOrigin: { value: new THREE.Vector2() },
         uGroundOrigin: { value: new THREE.Vector2() },
         ...groundUniforms(scans, this.pool.kinds),
-        uGrit: { value: gritTexture(4) },
         ...this.airports.uniforms,
         ...this.land.uniforms,
         ...this.craft.uniforms,
@@ -397,7 +395,6 @@ export class Terrain {
     this.airports.dispose();
     this.land.dispose();
     this.water.dispose();
-    (this.mesh.material.uniforms['uGrit']!.value as THREE.Texture).dispose();
     for (const m of [this.mesh, this.waterMesh]) {
       m.geometry.dispose();
       m.material.dispose();

@@ -7,6 +7,8 @@ import { pictureLevels } from '../../src/world/bc1.ts';
 import { packChannel } from '../../src/world/bc4.ts';
 import { buildCity, readCity, triangulate } from '../../src/world/city.ts';
 import { buildBridges, buildRoads, readRoads } from '../../src/world/roads.ts';
+import { boatAt, type HarborIndex, movers } from '../../src/world/harbors.ts';
+import { carWays, FLOWS, laneFlow } from '../../src/world/cars.ts';
 import { type AirfieldHeader, fillPlaces, readAirfield } from '../../src/world/airfields.ts';
 import { plantTrees, readTrees } from '../../src/world/trees.ts';
 import { readLand, readSea } from '../../src/world/land.ts';
@@ -295,6 +297,95 @@ describe('buildings', () => {
       expect(m.low).toBe(20);
     });
   }
+});
+
+describe('cars', () => {
+  const road = (points: number[]) => ({
+    count: Uint8Array.of(points.length / 2),
+    kind: Uint8Array.of(0),
+    points: Float32Array.from(points),
+    deck: null,
+    ground: null,
+  });
+
+  it('give a place the same number in both squares that share it', () => {
+    const [west, east] = [
+      carWays(road([500, 400, 970, 420]), 970, 5230, 12660, 1),
+      carWays(road([0, 420, 300, 500]), 970, 5231, 12660, 1),
+    ];
+    expect(west.end[0]).toBe(east.start[0]);
+    expect(west.start[0]).not.toBe(east.end[0]);
+    // Points lie close enough together to follow the ground.
+    expect(Math.max(...west.along.slice(1).map((v, k) => v - west.along[k]!))).toBeLessThan(24.1);
+    expect(west.along.at(-1)).toBeCloseTo(Math.hypot(470, 20), 2);
+  });
+
+  it('leave a way just when they enter the next one', () => {
+    const flow = FLOWS[0]!;
+    const [a, b, c] = [0.13, 0.71, 0.42];
+    const first = laneFlow(flow, 640, a, b, 0)!;
+    // The moment at which a car reaches the end of the first piece.
+    const speed = (flow.speed * first.gap) / flow.gap;
+    let last = first.first;
+    while (last + first.gap < 640) last += first.gap;
+    const time = (640 - last) / speed;
+    const next = laneFlow(flow, 510, b, c, time)!;
+    expect(Math.min(next.first, next.gap - next.first)).toBeLessThan(0.02);
+    expect(Math.abs(first.gap - flow.gap)).toBeLessThan(flow.gap * 0.1);
+    expect(laneFlow(flow, 8, a, b, 0)).toBeNull();
+  });
+});
+
+describe('ships', () => {
+  const index: HarborIndex = {
+    zoom: 13,
+    tiles: [],
+    ways: [
+      {
+        class: 'ferry',
+        speed: 10,
+        ships: 2,
+        points: [37.8, -122.4, 37.81, -122.4, 37.81, -122.41],
+      },
+      { class: 'cargo', speed: 0, ships: 1, points: [37.75, -122.35, 37.76, -122.35] },
+    ],
+    circles: [[37.83, -122.42, 300]],
+  };
+  const deg = (g: { lat: number; lon: number }) => [g.lat / DEG, g.lon / DEG] as const;
+  // Two legs of about 1112 and 878 m, and 90 s of rest at the end.
+  const trip = 1990 / 10 + 90;
+
+  it('go there, rest and come back without jumps', () => {
+    const ship = movers(index)[0]!;
+    expect(deg(ship.at(0).place)[0]).toBeCloseTo(37.8, 5);
+    expect(deg(ship.at(trip - 45).place)[1]).toBeCloseTo(-122.41, 4);
+    expect(ship.at(trip - 45).speed).toBe(0);
+    let before = ship.at(0).place;
+    for (let t = 1; t < 2.2 * trip; t++) {
+      const { place } = ship.at(t);
+      const step = Math.hypot(place.lat - before.lat, (place.lon - before.lon) * 0.79) * 6.371e6;
+      expect(step).toBeLessThan(13);
+      before = place;
+    }
+  });
+
+  it('lie still at anchor and sail around in circles', () => {
+    const all = movers(index);
+    expect(all.map((m) => m.kind)).toEqual(['ferry', 'ferry', 'cargo', 'sailing']);
+    expect(all[2]!.at(0).place).toEqual(all[2]!.at(1000).place);
+    for (const t of [0, 100, 777]) {
+      const [lat, lon] = deg(all[3]!.at(t).place);
+      const way = Math.hypot((lat - 37.83) * 111_195, (lon + 122.42) * 111_195 * 0.79);
+      expect(way).toBeGreaterThan(140);
+      expect(way).toBeLessThan(330);
+    }
+  });
+
+  it('fit their berths', () => {
+    expect(boatAt(6, 10)).toBe('skiff');
+    expect(boatAt(12, 10)).toBe('sail');
+    expect(boatAt(12, 250)).toBe('motor');
+  });
 });
 
 describe('airfields', () => {

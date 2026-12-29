@@ -1,0 +1,13 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Game from '../ui/Game.svelte';
+---
+
+<BaseLayout
+  title="Your data · Skyrenity"
+  description="Your flights, licenses and settings: save them to a file, or to your own Google Drive or Dropbox."
+  bare
+  noindex
+>
+  <Game begin="user" client:load />
+</BaseLayout>

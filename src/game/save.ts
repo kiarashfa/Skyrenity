@@ -63,6 +63,27 @@ export function joinSaves(a: Save, b: Save): Save {
   return { ...a, made: Math.max(a.made, b.made), flights, settings };
 }
 
+/** A save for the cloud: without the ways of challenges, which only serve to fly against them here. */
+export function smallSave(s: Save): Save {
+  const flights = s.flights.map((e) => {
+    if (isRemoved(e) || !e.challenge?.run) return e;
+    const { run: _, ...challenge } = e.challenge;
+    return { ...e, challenge };
+  });
+  return { ...s, flights };
+}
+
+/** The same text for the same content, however its keys are ordered. */
+const plain = (v: unknown): string =>
+  JSON.stringify(v, (_, x: unknown) =>
+    isObject(x)
+      ? Object.fromEntries(Object.entries(x).toSorted(([a], [b]) => (a < b ? -1 : 1)))
+      : x,
+  );
+/** Whether two saves hold the same. When they were written does not matter. */
+export const sameSave = (a: Save, b: Save): boolean =>
+  plain([join(a.flights), a.settings]) === plain([join(b.flights), b.settings]);
+
 /** What a save would add to another one, for telling the player. */
 export function newIn(save: Save, own: Save): { flights: number; known: number } {
   const known = new Set(own.flights.map((f) => f.id));

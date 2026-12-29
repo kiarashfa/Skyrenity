@@ -10,6 +10,8 @@
     school: string;
     challenges: string;
     logbook: string;
+    /** Said instead of what the settings are for, when something there needs a click. */
+    settings: string | null;
     /** A flight that waits to go on, in words. */
     kept: string | null;
     onkept: () => void;
@@ -27,6 +29,7 @@
     school,
     challenges,
     logbook,
+    settings,
     kept,
     onkept,
     onlogbook,
@@ -44,7 +47,7 @@
     school,
     challenges,
     logbook,
-    settings: 'Picture, sound, controls and help from the co-pilot',
+    settings: settings ?? 'Picture, sound, controls and help from the co-pilot',
     handbook: 'Your first flight, all controls, and how things work',
     about: 'Where the maps come from, and what is stored',
   });

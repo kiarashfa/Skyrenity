@@ -17,7 +17,7 @@ import { between, LICENSES } from '../../src/data/licenses.ts';
 import { bookOf, earnedAt, holds, progressOf } from '../../src/game/career.ts';
 import type { Landing } from '../../src/game/landing.ts';
 import { type Entry, type Flight, join, readEntry } from '../../src/game/logbook.ts';
-import { joinSaves, newIn, readSave, type Save } from '../../src/game/save.ts';
+import { joinSaves, newIn, readSave, sameSave, type Save, smallSave } from '../../src/game/save.ts';
 import { HELP } from '../../src/sim/flight/help.ts';
 import { readChoice } from '../../src/world/own-weather.ts';
 
@@ -177,6 +177,24 @@ it('the way of a challenge survives a copy that has left it out', () => {
   const small = { ...full, challenge: { id: 'spot', level: 'real', points: 80 } };
   expect(join([full], [small])).toEqual([full]);
   expect(join([small], [full])).toEqual([full]);
+});
+
+it('the copy for the cloud is small, and equal copies are seen as equal', () => {
+  const full = flight('KSFO', [], {
+    challenge: { id: 'spot', level: 'real', points: 80, run: 'abc' },
+  });
+  const own = save([full, flight('KHAF', [])], { view: { at: 1, value: { a: 1, b: 2 } } });
+  const small = smallSave(own);
+  expect(JSON.stringify(small)).not.toContain('abc');
+  // The save here still has the way.
+  expect(full.challenge!.run).toBe('abc');
+  const turned = { ...small, made: 99, flights: small.flights.toReversed() };
+  turned.settings = { view: { value: { b: 2, a: 1 }, at: 1 } };
+  expect(sameSave(small, turned)).toBe(true);
+  expect(sameSave(small, own)).toBe(false);
+  // Taking the small copy in changes nothing here, so nothing is written back.
+  expect(sameSave(smallSave(joinSaves(own, small)), small)).toBe(true);
+  expect(sameSave(small, { ...small, settings: {} })).toBe(false);
 });
 
 it('reads a save again, leaves out what is damaged, and refuses what is none', () => {

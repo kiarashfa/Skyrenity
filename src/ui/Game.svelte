@@ -111,7 +111,9 @@
   import { loadPrefs, type Prefs, readPrefs, savePrefs, STEPS, TEXT_SIZE } from './prefs.ts';
   import Result from './Result.svelte';
   import Ring from './Ring.svelte';
-  import Settings from './Settings.svelte';
+  import Settings, { type SettingsPart } from './Settings.svelte';
+  import { cloudDot, cloudState, onCloudChange, unsaved } from '../lib/cloud/state.ts';
+  import { holdChanges } from '../platform/changes.ts';
   import Setup, { type SetupPart } from './Setup.svelte';
   import School from './School.svelte';
   import Share, { type Sharing } from './Share.svelte';
@@ -140,12 +142,14 @@
 
   /** Pages with something to choose on the map. */
   type Mapped = 'setup' | 'school' | 'challenges' | 'logbook';
-  let { begin }: { begin: 'home' | Mapped } = $props();
+  /** `user` is the home with the saved data open; Dropbox sends the player back to it. */
+  let { begin }: { begin: 'home' | 'user' | Mapped } = $props();
+  const homely = $derived(begin === 'home' || begin === 'user');
 
   const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
   const NOTHING: Progress = { loaded: 0, network: 0, total: 50, stage: 'files' };
 
-  let screen = $state<Screen>(untrack(() => begin));
+  let screen = $state<Screen>(untrack(() => (begin === 'user' ? 'settings' : begin)));
   /** The page can be seen before it can answer. */
   let live = $state(false);
   /** The camera is on its way from one page to another. */
@@ -641,8 +645,14 @@
     prefs = loadPrefs(prefersCalm());
     view = loadView();
     sound = loadSettings();
-    loadPlan();
+    // A lesson, a challenge or a flight from a link has a plan of its own.
+    const own = !shared && !['school', 'challenges'].includes(screen);
+    if (own) loadPlan();
     await Promise.all([readPassed(), lookForKept()]);
+    if (own && mapped && stage?.ready) {
+      shine();
+      void chart(1.2);
+    }
   }
 
   let settingsFrom: 'home' | 'flight' = 'home';
@@ -652,8 +662,34 @@
     void show('settings');
   }
   function leaveSettings() {
+    settingsPart = 'picture';
+    if (settingsFrom === 'home') address('home', true);
     void show(settingsFrom);
   }
+
+  // ---- Cloud save ----------------------------------------------------------------------------------
+
+  let settingsPart = $state<SettingsPart>(untrack(() => (begin === 'user' ? 'saved' : 'picture')));
+  /** Something waits that Google saves only after a click. */
+  let cloudWaits = $state(false);
+  function seeCloud() {
+    const s = cloudState();
+    const old = s?.provider === 'google' && !(s.token && s.token.expires > Date.now());
+    cloudWaits = cloudDot(s) === 'auth' || (old && unsaved(s));
+  }
+  /** Flights or settings came in from another computer. In flight they wait until it is over. */
+  let cameIn = false;
+  function broughtIn() {
+    if (simulator) cameIn = true;
+    else void changed();
+  }
+  $effect(() => {
+    // The network is left alone while somebody flies.
+    holdChanges(screen === 'loading' || !!hud);
+    if (hud || !cameIn) return;
+    cameIn = false;
+    untrack(() => void changed());
+  });
 
   // ---- Back in time, replay, photo -----------------------------------------------------------------
 
@@ -1754,6 +1790,10 @@
             : location.pathname.endsWith('/logbook/')
               ? 'logbook'
               : 'home';
+      if (location.pathname.endsWith('/user/')) {
+        settingsPart = 'saved';
+        return openSettings();
+      }
       if (screen === 'loading' || screen === 'flight') return location.reload();
       if (to === 'home') void toHome(false);
       else void toSetup(false, to);
@@ -1764,6 +1804,14 @@
       if (['flight', 'debrief', 'settings'].includes(screen)) keepFlight(false);
     };
     window.addEventListener('pagehide', close);
+    seeCloud();
+    const stopCloud = onCloudChange(seeCloud);
+    window.addEventListener('skyrenity:brought-in', broughtIn);
+    // Only somebody who has connected a cloud loads the code for it. A measured flight never does.
+    const quiet = new URLSearchParams(location.search);
+    if (cloudState() && !quiet.has('bench') && !quiet.has('state')) {
+      void import('../lib/cloud/index.ts').then((c) => c.startAutoSave());
+    }
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && screen === 'home') playFilm();
     });
@@ -1774,11 +1822,11 @@
       if (s.hour === null) hour = 19.7;
       void fly(s);
     } else {
-      openMap(begin !== 'home');
+      openMap(!homely);
       const kept = (history.state as { flight?: unknown } | null)?.flight;
       const text = location.hash.slice(1) || kept;
       if (begin === 'setup' && typeof text === 'string') void openFlight(text);
-      if (begin === 'home') playFilm();
+      if (homely) playFilm();
       const look = setInterval(() => {
         if (screen === 'loading') return;
         share = stage?.share ?? 0;
@@ -1790,6 +1838,8 @@
       window.removeEventListener('keydown', keys);
       window.removeEventListener('popstate', walk);
       window.removeEventListener('pagehide', close);
+      window.removeEventListener('skyrenity:brought-in', broughtIn);
+      stopCloud();
       window.removeEventListener('hashchange', linked);
       leave();
       stage?.close();
@@ -1839,13 +1889,13 @@
       onwheel={zoom}
     ></canvas>
   {/key}
-  {#if screen === 'home' || (screen === 'settings' && !hud) || moving || begin === 'home'}
+  {#if screen === 'home' || (screen === 'settings' && !hud) || moving || homely}
     <video
       bind:this={film}
       class={['film', screen !== 'home' && !(screen === 'settings' && !hud) && !moving && 'away']}
       src={`${base}home/bay.mp4`}
       poster={`${base}home/bay.avif`}
-      preload={begin === 'home' ? 'auto' : 'none'}
+      preload={homely ? 'auto' : 'none'}
       muted
       loop
       playsinline
@@ -1918,6 +1968,7 @@
         school={schoolText}
         challenges={challengeText}
         logbook={bookText}
+        settings={cloudWaits ? 'Your cloud save waits for a click, under Saved data' : null}
         kept={keptText}
         onkept={() => void goOnFlying()}
         onlogbook={() => void toSetup(true, 'logbook')}
@@ -2046,6 +2097,7 @@
           sound = s;
           simulator?.setSound(s);
         }}
+        first={settingsPart}
         onchanged={() => void changed()}
         ondone={leaveSettings}
       />

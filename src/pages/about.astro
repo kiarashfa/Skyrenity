@@ -75,11 +75,30 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     how much it is and remove it. Your settings, the last flight you planned, a flight you have not
     finished, a line for each flight with its landings, and the set-up of joysticks or similar
     devices are kept in this browser until you change them or clear its site data; they are not sent
-    anywhere. A file you save them to is made by the browser and stays with you. Only when you
-    choose live weather does the browser ask Open-Meteo for it, at the start and then every 15
-    minutes. That service then receives the place of the flight in the simulator, not yours, and
-    your network address, as described in its
+    anywhere, unless you connect a cloud of your own. A file you save them to is made by the browser
+    and stays with you. Only when you choose live weather does the browser ask Open-Meteo for it, at
+    the start and then every 15 minutes. That service then receives the place of the flight in the
+    simulator, not yours, and your network address, as described in its
     <a href="https://open-meteo.com/en/terms">terms and privacy notes</a>.
+  </p>
+
+  <h3 class="mt-6 font-semibold" id="cloud-save">
+    Cloud save
+  </h3>
+  <p class="mt-2">
+    Cloud save is optional. If you connect Google Drive or Dropbox, Skyrenity keeps one file in a
+    private app folder of your own account, straight from your browser and never through a server of
+    ours. It sees nothing else there, and you can disconnect at any time. Use of information
+    received from Google APIs follows the{' '}
+    <a href="https://developers.google.com/terms/api-services-user-data-policy">
+      Google API Services User Data Policy
+    </a>
+    , including the Limited Use requirements.
+  </p>
+  <p class="mt-2">
+    The file holds your flights with their landings, your settings, and a flight you have not
+    finished. Your browser also keeps the name and address of the connected account and the key to
+    that folder, until you disconnect. The file itself stays in your account until you delete it.
   </p>
 
   <h2 class="mt-8 text-xl font-semibold">Contact</h2>

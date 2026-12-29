@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { type SoundSettings, saveSettings } from '../audio/settings.ts';
   import { saveView, type ViewSettings } from '../camera/settings.ts';
   import Devices from './Devices.svelte';
@@ -13,6 +14,7 @@
   import Slide from './parts/Slide.svelte';
   import Picture from './Picture.svelte';
   import { type Prefs, STEPS } from './prefs.ts';
+  import Cloud from './Cloud.svelte';
   import Stored from './Stored.svelte';
 
   interface Props {
@@ -24,11 +26,24 @@
     onprefs: (change: Partial<Prefs>) => void;
     onview: (view: ViewSettings) => void;
     onsound: (sound: SoundSettings) => void;
+    /** The part that is open at first. */
+    first?: SettingsPart;
     /** Flights or settings have come from a file, or were removed. */
     onchanged: () => void;
     ondone: () => void;
   }
-  let { prefs, view, sound, flying, onprefs, onview, onsound, onchanged, ondone }: Props = $props();
+  let {
+    prefs,
+    view,
+    sound,
+    flying,
+    onprefs,
+    onview,
+    onsound,
+    first = 'picture',
+    onchanged,
+    ondone,
+  }: Props = $props();
 
   const PARTS = [
     { id: 'picture', name: 'Picture', icon: 'eye' },
@@ -38,7 +53,7 @@
     { id: 'display', name: 'Display', icon: 'dial' },
     { id: 'saved', name: 'Saved data', icon: 'keep' },
   ] as const;
-  let part = $state<SettingsPart>('picture');
+  let part = $state<SettingsPart>(untrack(() => first));
   const title = $derived(PARTS.find((p) => p.id === part)!.name);
   const steps = STEPS.map((name, id) => ({ id, name }));
   const yesNo = [
@@ -172,6 +187,7 @@
       onslide={(head) => see({ ...view, head })}
     />
   {:else}
+    <Cloud {flying} />
     <Stored {flying} {onchanged} />
     <p class="note">
       Settings are kept in this browser. Pages and maps that were opened work without a connection.

@@ -125,7 +125,7 @@ function approach(field: string, runway: string, sky: keyof typeof SKIES, level:
 }
 
 describe('a coupled approach ends on the runway', () => {
-  it.concurrent.each([
+  it.each([
     ['KSFO', '28R', 'clear', 'assisted'],
     ['KSFO', '28R', 'fair', 'relaxed'],
     ['KSFO', '28R', 'crosswind', 'assisted'],

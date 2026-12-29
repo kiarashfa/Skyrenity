@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { spotOf, wayBetween } from '../app/flight-plan.ts';
+  import { wayBetween } from '../app/flight-plan.ts';
   import type { Gauge, HudState } from '../app/simulator.ts';
   import { type Prefs, STEPS } from './prefs.ts';
   import SmallMap from './SmallMap.svelte';
@@ -7,17 +7,19 @@
   interface Props {
     hud: HudState;
     step: number;
-    /** Where the flight goes, or null. */
-    to: string | null;
+    /** Where the flight goes, or null; degrees. */
+    to: { name: string; lat: number; lon: number } | null;
     units: Prefs['units'];
     /** The map and the levers have keys of their own; null follows the step. */
     map: boolean | null;
     levers: boolean | null;
+    /** Shown in any case: a lesson speaks of it. */
+    always?: readonly string[];
     /** The step has just been changed. */
     told: boolean;
     base: string;
   }
-  let { hud, step, to, units, map, levers, told, base }: Props = $props();
+  let { hud, step, to, units, map, levers, always = [], told, base }: Props = $props();
 
   // The ring lies around the aircraft; the compass closes it above.
   const [X, Y, R] = [720, 560, 476];
@@ -102,10 +104,10 @@
     }
     was = next;
   });
-  const soon = (k: keyof typeof since) => step > 1 && now - since[k] < 2.6;
+  const soon = (k: keyof typeof since) => always.includes(k) || (step > 1 && now - since[k] < 2.6);
 
   const goal = $derived.by(() => {
-    const s = spotOf(to);
+    const s = to;
     if (!s) return null;
     const { nm, course } = wayBetween({ lat: hud.latDeg, lon: hud.lonDeg }, s);
     const off = ((((course - hud.northDeg - hud.headingDeg) % 360) + 540) % 360) - 180;
@@ -125,7 +127,9 @@
   /** Speeds of an approach with flaps, kt. */
   const best = $derived(hud.flapsDeg > 4 ? [65, 75].map((v) => speedAt(v * kmh)) : null);
   const scales = $derived(step > 2 && !hud.inside);
-  const withMap = $derived(step > 0 && (map ?? (step > 3 && !hud.inside)));
+  const withMap = $derived(
+    always.includes('map') || (step > 0 && (map ?? (step > 3 && !hud.inside))),
+  );
   const withLevers = $derived(step > 0 && (levers ?? (step > 3 && !hud.inside)));
 </script>
 
@@ -214,7 +218,7 @@
 
 <div class="ui corners">
   <div class="top">
-    {#if step > 1 && goal}<p class="goal">{goal.name}</p>
+    {#if step > 1 && goal && !hud.lesson}<p class="goal">{goal.name}</p>
       <p>{goal.way}</p>{/if}
     {#if step > 0 && hud.pilot}<p>Autopilot: <b>{hud.pilot}</b></p>{/if}
     {#if hud.airFpm !== null}

@@ -40,7 +40,7 @@
         <small
           >{sure
             ? 'They cannot be brought back.'
-            : 'With every landing, in this browser only'}</small
+            : 'With every landing and passed lesson, in this browser only'}</small
         >
       </span>
       <button type="button" onclick={removeAll}>{sure ? 'Remove for good' : 'Remove'}</button>

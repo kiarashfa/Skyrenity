@@ -36,7 +36,8 @@ export class FlightLog {
   /** Writes how things stand. Storage that refuses must not disturb the flight. */
   write(end: Flight['end']): void {
     const { line, watch } = this;
-    if (!line || (watch.sums.aloft < LEAST && !watch.landings.length)) return;
+    const little = watch.sums.aloft < LEAST && !watch.landings.length;
+    if (!line || (little && !line.lesson)) return;
     const { sums } = watch;
     Object.assign(line, {
       ...this.more(),
@@ -51,6 +52,13 @@ export class FlightLog {
     });
     this.kept = true;
     void keepFlight(structuredClone(line)).catch(() => {});
+  }
+
+  /** A lesson was passed: that is kept at once, also when nobody left the ground. */
+  passed(lesson: string): void {
+    if (!this.line) return;
+    this.line.lesson = lesson;
+    this.write('open');
   }
 
   /** The flight is over, whatever the reason; later calls change nothing. */

@@ -21,6 +21,7 @@ import { Airfields, type ParkedShapes } from './airports/airfields.ts';
 import { type LandmarkIndex, type PackIndex, TileTree } from '../world/tiles.ts';
 import { Exterior } from './aircraft/exterior.ts';
 import { GhostCraft } from './aircraft/ghost.ts';
+import { type Ring, Rings } from './rings.ts';
 import type { ExteriorModel } from './aircraft/load.ts';
 import type { SheetLines } from './aircraft/paint.ts';
 import { Clouds } from './clouds/clouds.ts';
@@ -171,6 +172,7 @@ export class WorldView {
   readonly cockpit: Cockpit;
   readonly aircraft: Exterior;
   private readonly ghost: GhostCraft;
+  private readonly rings: Rings;
   private readonly final: FinalPicture;
   private target: THREE.WebGLRenderTarget | null = null;
   private settings!: QualitySettings;
@@ -268,6 +270,7 @@ export class WorldView {
     const center = turned(craft.center);
     this.aircraft = new Exterior(this.shared, craft.model, craft.lines, center, this.reversed);
     this.ghost = new GhostCraft(this.shared, this.aircraft);
+    this.rings = new Rings(this.shared);
     this.cockpit = new Cockpit(
       this.shared,
       craft.cabin,
@@ -453,6 +456,8 @@ export class WorldView {
     add('aircraft', 41, [this.aircraft.disc], world);
     add('aircraft', 43, [this.ghost.depth, this.ghost.light], world);
     this.scene.add(this.ghost.group);
+    add('aircraft', 44, this.rings.meshes, world);
+    this.scene.add(this.rings.group);
     this.aircraft.glow.renderOrder = 42;
     this.aircraft.glow.onBeforeRender = this.aircraft.disc.onBeforeRender;
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
@@ -624,6 +629,10 @@ export class WorldView {
     if (p.z > -0.05) return null;
     const half = Math.tan((this.camera.fov * Math.PI) / 360) * -p.z;
     return { x: 0.5 + p.x / half / this.camera.aspect / 2, y: 0.5 - p.y / half / 2 };
+  }
+
+  showRings(list: readonly Ring[]): void {
+    this.rings.show(list);
   }
 
   private showGhost({ ghost: g }: Shot, eye: THREE.Vector3): void {
@@ -886,6 +895,10 @@ export class WorldView {
     aircraft.update(shot.inside);
     aircraft.over.value = shot.aircraft.over;
     this.showGhost(shot, eye);
+    this.rings.update((g) => {
+      const at = this.frame.toLocal(g);
+      return new THREE.Vector3(at.x - eye.x, at.y - eye.y, at.z - eye.z);
+    });
     const { cockpit } = this;
     cockpit.group.visible = shot.inside;
     if (shot.inside) {
@@ -1160,6 +1173,7 @@ export class WorldView {
     this.lamps.dispose();
     this.aircraft.dispose();
     this.ghost.dispose();
+    this.rings.dispose();
     this.final.dispose();
     this.target?.dispose();
     this.renderer.dispose();

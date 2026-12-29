@@ -18,7 +18,10 @@
     onback: (seconds: number) => void;
     onwatch: () => void;
     onphoto: () => void;
-    onshare: () => void;
+    /** Null in a lesson: its beginning is no place on the map. */
+    onshare: (() => void) | null;
+    /** In a lesson: this step once more. */
+    onstep: (() => void) | null;
     onsettings: () => void;
     onend: () => void;
     /** Shows the last landing, or null when there was none. */
@@ -53,6 +56,9 @@
   <h2>Paused</h2>
   <button type="button" class="item" data-first onclick={p.onresume}>Fly on<kbd>P</kbd></button>
   <button type="button" class="item" onclick={p.onagain}>Start again<kbd>R</kbd></button>
+  {#if p.onstep}
+    <button type="button" class="item" onclick={p.onstep}>This step again</button>
+  {/if}
   {#if p.past > 5}
     <div class="back" role="group" aria-label="Go back in time">
       <span>Go back</span>
@@ -71,10 +77,14 @@
   {#if p.ondebrief}
     <button type="button" class="item" onclick={p.ondebrief}>The last landing</button>
   {/if}
-  <button type="button" class="item" onclick={p.onshare}>Share this flight</button>
+  {#if p.onshare}
+    <button type="button" class="item" onclick={p.onshare}>Share this flight</button>
+  {/if}
   <button type="button" class="item" onclick={p.onsettings}>Settings</button>
   <a class="item" href={`${p.base}handbook/`} target="_blank">Handbook</a>
-  <button type="button" class="item" onclick={p.onend}>End the flight</button>
+  <button type="button" class="item" onclick={p.onend}
+    >{p.onshare ? 'End the flight' : 'Back to the school'}</button
+  >
 </div>
 <div class="day panel">
   <Sun hour={p.hour} onpick={p.onhour} />

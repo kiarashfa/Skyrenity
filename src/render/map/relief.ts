@@ -374,11 +374,20 @@ export class Relief {
     u.uFog.value += (goal.fog - u.uFog.value) * k;
   }
 
+  private readonly soon = new Map<string, Promise<ImageBitmap>>();
+  /** Asks for the picture of a place while the map itself is still on its way. */
+  early(name: string): void {
+    const p = this.picture(`${name}.avif`);
+    p.catch(() => {});
+    this.soon.set(name, p);
+  }
+
   /** Brings a sharper picture of a place; two places at a time have one. */
   async near(slot: 0 | 1, name: string, at: MapPoint): Promise<void> {
     if (this.close[slot] === name || !this.ready) return;
     this.close[slot] = name;
-    const p = await this.picture(`${name}.avif`).catch(() => null);
+    const p = await (this.soon.get(name) ?? this.picture(`${name}.avif`)).catch(() => null);
+    this.soon.delete(name);
     if (!p || this.disposed || this.close[slot] !== name) return p?.close();
     const map = this.uniforms[`uNear${slot}`];
     const old = map.value;

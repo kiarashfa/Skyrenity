@@ -95,6 +95,9 @@ import { Ears, WARN } from './ears.ts';
 import { LiveWorld } from './live-world.ts';
 import { Ghost, type GhostPoint } from '../game/ghost.ts';
 import { pathOf } from './ghost-path.ts';
+import { LessonRun, type LessonView } from '../game/lesson.ts';
+import { LessonWatch } from './lesson-watch.ts';
+import type { Ready } from './school.ts';
 import { windAt, windFrom } from '../world/air-flow.ts';
 import { askLive } from '../world/live-weather.ts';
 import { KNOT, SKIES, type Weather } from '../world/weather.ts';
@@ -153,6 +156,8 @@ export interface HudState {
   over: string | null;
   /** The replay that runs, or null. */
   replay: ReplayState | null;
+  /** The lesson that goes on, and the place its sign stands over, degrees. */
+  lesson: (LessonView & { sign: { name: string; lat: number; lon: number } | null }) | null;
   /** The camera of the photo mode, and how far the aircraft is, or null. */
   photo: (PhotoState & { meters: number }) | null;
   /** Something that just happened, shown for a moment. */
@@ -394,6 +399,10 @@ export class Simulator {
     null;
   /** Seconds that the flight waits after going back, until the hands are ready. */
   private ready = 0;
+  /** The lesson of this flight. It goes back in time like everything else. */
+  private readonly school = { run: null as LessonRun | null, watch: new LessonWatch() };
+  /** The step whose view and failures have been set up. */
+  private prepared = -1;
   private rewinds = 0;
   private governor: Governor;
   private inside: boolean;
@@ -443,6 +452,7 @@ export class Simulator {
       cold: boolean;
       /** Somebody's run from the same start, to fly against. */
       ghost: Ghost | null;
+      lesson: Ready | null;
     },
     private readonly on: {
       hud: (h: HudState) => void;
@@ -458,6 +468,10 @@ export class Simulator {
       gauge: (g: Gauge) => void;
       /** Place of the ghost in the picture and how far it is, for every picture; null when it is not seen. */
       ghost: (at: { x: number; y: number; meters: number } | null) => void;
+      /** The same for the sign of a lesson, or its next ring. */
+      sign: (at: { x: number; y: number; meters: number } | null) => void;
+      /** A lesson was passed for the first time on this flight. */
+      passed: (id: string) => void;
       ready: () => void;
       /** A landing is over: the aircraft taxis, or it has taken off again. */
       landed: (l: Landed) => void;
@@ -671,7 +685,7 @@ export class Simulator {
     const { model, assist, wish, yoke, aim, systems, avionics, instruments } = this;
     this.history = new History([
       ...[model, assist, wish, yoke, aim, systems, avionics, instruments],
-      ...[this.trouble, this.checklists, this.startUp, this.watch],
+      ...[this.trouble, this.checklists, this.startUp, this.watch, this.school],
     ]);
     await this.load();
     this.sound = await this.sounding;
@@ -938,6 +952,7 @@ export class Simulator {
     this.begin.start = approachTo(strip, final);
     this.begin.plan = { from: strip.airport, runway: strip.name, to: null, final };
     this.begin.cold = false;
+    this.begin.lesson = null;
     this.again();
   }
 
@@ -983,6 +998,80 @@ export class Simulator {
     const to = Math.min(recorder.now, touch + 20);
     const path = pathOf(recorder, { zero: from, from, to }, AIRCRAFT.controls.flapsMax);
     return { final, path };
+  }
+
+  /** Follows the lesson: what it sees, and what a new step brings with it. */
+  private teach(dt: number): void {
+    const { run, watch } = this.school;
+    if (!run) return;
+    const { model, systems, avionics, instruments, wish, pointer } = this;
+    const target = run.target ?? run.places.targets[run.n];
+    const at = target && this.view.locate(target.at);
+    const pad = this.pads.state?.look.x ?? 0;
+    const seen = !!at && Math.abs(at.x - 0.5) < 0.2 && Math.abs(at.y - 0.5) < 0.32;
+    const now = watch.measure({
+      ...{ model, systems, avionics, instruments, gauge: this.gauge(), seen },
+      ...{ landings: this.watch.landings, power: wish.throttle, brake: wish.brake },
+      ...{ propeller: this.assist.controls.propeller, cowl: this.assist.controls.cowlFlaps },
+      ...{ strip: this.begin.lesson!.strip, inside: this.inside, leaning: this.leaning },
+      look: pointer.look.x + pad,
+    });
+    run.update(now, model.position, this.recorder.now, dt);
+    if (run.phase === 'passed') {
+      if (this.prepared !== Infinity) {
+        this.prepared = Infinity;
+        this.log.passed(run.data.id);
+        this.on.passed(run.data.id);
+        this.publish();
+      }
+      return;
+    }
+    if (run.n === this.prepared) return;
+    this.prepared = run.n;
+    const { view, fail } = run.step;
+    if (view && this.inside !== (view === 'inside')) this.act('view');
+    if (fail) systems.failures.set(fail as FailureName, true);
+    this.publish();
+  }
+
+  /** The player has read a message of the lesson. */
+  goOn(): void {
+    this.school.run?.goOn();
+    this.publish();
+  }
+  /** This step of the lesson once more, or from where it has to begin. */
+  stepAgain(): void {
+    const { run } = this.school;
+    if (run) this.back(0, run.backTo);
+    this.prepared = -1;
+  }
+  /** The flight goes on without a lesson. */
+  leaveLesson(): void {
+    this.school.run = null;
+    this.publish();
+  }
+
+  /** Rings and the sign of the lesson in the picture. */
+  private showSign(): void {
+    const run = this.replay || this.over ? null : this.school.run;
+    const rings = run?.rings ?? [];
+    this.view.showRings(rings);
+    const at = run?.target?.at ?? rings[0]?.at;
+    const place = at ? this.view.locate(at) : null;
+    if (!at || !place) return this.on.sign(null);
+    const p = this.now.at;
+    const north = (at.lat - p.lat) * EARTH_A;
+    const east = (at.lon - p.lon) * EARTH_A * Math.cos(p.lat);
+    this.on.sign({ ...place, meters: Math.hypot(north, east) });
+  }
+  private get lessonView(): HudState['lesson'] {
+    const { run } = this.school;
+    if (!run) return null;
+    const t = run.target;
+    const ring = run.rings[0];
+    const at = t?.at ?? ring?.at;
+    const sign = at && { name: t?.name ?? 'Ring', lat: at.lat / DEG, lon: at.lon / DEG };
+    return { ...run.view, sign: sign ?? null };
   }
 
   /** Where the ghost is now, and how clearly it is seen, 0 to 1. */
@@ -1042,6 +1131,7 @@ export class Simulator {
     this.owed = 0;
     this.rewinds++;
     this.ready = 1.6;
+    this.prepared = -1;
     this.afterJump();
     this.aimAhead();
     this.tell(`Back ${Math.max(1, Math.round(was - found.t))} seconds`);
@@ -1545,6 +1635,10 @@ export class Simulator {
     this.aimAhead();
     this.cabin.reset(model);
     this.watch.reset();
+    const { lesson } = this.begin;
+    this.school.run = lesson && new LessonRun(lesson.lesson, lesson.places);
+    this.school.watch = new LessonWatch();
+    this.prepared = -1;
     this.night = 0;
     this.fuelAtStart = this.fuelNow;
     this.beganUtc = this.timeUtc;
@@ -2003,13 +2097,16 @@ export class Simulator {
           this.showMoment(r.at);
         }
       } else if (this.ready > 0) this.ready -= dt;
-      else if (!this.paused && !this.fixed && !this.over && !high) this.fly(dt);
+      else if (!this.paused && !this.fixed && !this.over && !high && !this.photo) {
+        this.teach(dt);
+        if (!this.school.run?.waits) this.fly(dt);
+      }
       blend = r ? 1 : this.owed / STEP;
     }
     const { replay } = this;
     const still = replay
       ? !replay.playing
-      : this.paused || this.over !== null || high || this.ready > 0;
+      : this.paused || this.over !== null || high || this.ready > 0 || !!this.school.run?.waits;
     if (!this.bench && !replay) this.runClock(dt, still);
     if (replay) this.updateSun();
     // Slow motion slows everything: propeller, water, clouds.
@@ -2035,6 +2132,7 @@ export class Simulator {
     const { ghost } = shot;
     const place = ghost && ghost.show > 0.1 ? this.view.locate(ghost.at) : null;
     this.on.ghost(place && { ...place, meters: ghost!.meters });
+    this.showSign();
     const main = performance.now() - begin;
     this.mainMs += (main - this.mainMs) * 0.1;
     this.frames.push(real);
@@ -2360,6 +2458,8 @@ export class Simulator {
     if (this.pointed && now > this.pointed.until) this.pointed = null;
     if (this.pointed) glow.set(this.pointed.part, 0.55 + 0.45 * beat);
     if (this.startUp.part) glow.set(this.startUp.part, 0.9);
+    const point = this.school.run?.view.phase === 'passed' ? null : this.school.run?.step.point;
+    if (point) glow.set(point as ControlPart, 0.45 + 0.45 * beat);
     const { under } = this;
     const part = this.held ?? (under?.kind === 'control' ? under.part : null);
     const real = part !== null && cockpit.has(part);
@@ -2600,6 +2700,7 @@ export class Simulator {
         ...{ playing: this.replay.playing, speed: this.replay.speed },
         ...{ camera: this.replay.camera, marks: this.replay.marks },
       },
+      lesson: this.lessonView,
       photo: this.photo && {
         ...this.photo.camera.state,
         meters: this.photo.camera.way(at),

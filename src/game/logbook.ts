@@ -36,6 +36,8 @@ export interface Flight {
   /** How often the pilot went back in time; missing in the first flights that were kept. */
   rewinds?: number;
   end: 'open' | 'landed' | 'left' | 'crashed';
+  /** The lesson that was passed on this flight. */
+  lesson?: string;
 }
 
 /** What stays of a flight that was removed, so that another copy does not bring it back. */
@@ -83,6 +85,10 @@ export function join(...copies: (readonly Entry[])[]): Entry[] {
 
 const later = (a: Flight, b: Flight): boolean =>
   a.written !== b.written ? a.written > b.written : a.seconds > b.seconds;
+
+/** Names of all lessons that were passed on some flight. */
+export const lessonsOf = (flights: readonly Flight[]): Set<string> =>
+  new Set(flights.flatMap((f) => f.lesson ?? []));
 
 /** The flights that are there, the latest first. */
 export const flightsOf = (entries: readonly Entry[]): Flight[] =>

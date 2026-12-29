@@ -5,7 +5,10 @@
  */
 
 /** Never change in flight, or belong to somebody else: data of the aircraft, the world, lists of stations. */
-const ELSEWHERE = new Set(['data', 'world', 'stations', 'list', 'tuned', 'strips', 'rules']);
+const ELSEWHERE = new Set([
+  ...['data', 'world', 'stations', 'list', 'tuned', 'strips', 'rules'],
+  ...['rule', 'places'],
+]);
 /** What the player has set stays as it is now. */
 const CHOSEN = new Set(['help']);
 /** Lists whose entries never change once they are in. */

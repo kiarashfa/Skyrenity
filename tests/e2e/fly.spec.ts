@@ -76,6 +76,31 @@ test('a shared link opens the same flight, and leaves the own plan alone', async
   await expect(button(other, 'Noon')).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('the school shows its lessons and keeps the own plan', async ({ page }) => {
+  await page.goto('./');
+  const school = page.getByRole('link', { name: 'Flight School' });
+  await school.hover();
+  await expect(page.locator('.text')).toHaveText('Lesson 1 of 20: look around');
+  await page.goto('./school/');
+  await expect(page.locator('.ui').first()).not.toHaveAttribute('inert');
+  await expect(page.locator('.sum')).toContainText('Lesson 1: Look around');
+  await expect(page.locator('.sum')).toContainText('0 of 20 passed');
+  const names = new Set<string>();
+  for (const part of await page.locator('.rail button').all()) {
+    await part.click();
+    for (const l of await page.locator('.drawer .item b').allInnerTexts()) names.add(l);
+  }
+  expect(names.size).toBe(20);
+  await button(page, 'Airfield').click();
+  await page.getByRole('button', { name: /First landing/ }).click();
+  await expect(page.locator('.about')).toContainText('Half Moon Bay');
+  await expect(page.locator('.about')).toContainText('Touch down on the runway');
+  const found = await new AxeBuilder({ page }).analyze();
+  expect(found.violations.map((v) => v.id)).toEqual([]);
+  await ready(page);
+  await expect(page.locator('.sum')).toContainText('Golden Gate');
+});
+
 test('the engine can be off on the ground only', async ({ page }) => {
   await ready(page);
   const engine = page.getByRole('combobox', { name: 'Engine' });
@@ -93,6 +118,8 @@ test('home leads to the map and back, by address and by keys', async ({ page }) 
   await expect(page.getByRole('button', { name: 'Settings' })).toBeEnabled();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Free flight' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Flight School' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Picture' })).toBeVisible();

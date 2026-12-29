@@ -58,13 +58,14 @@ export class MapStage {
     private readonly calm: () => boolean,
   ) {}
 
-  /** Loads the map. Without it the lists work all the same. */
-  async open(): Promise<void> {
+  /** Loads the map, and the sharper picture of the place that is seen first. */
+  async open(first?: string): Promise<void> {
     if (this.relief) return;
     try {
       const r = new Relief(this.canvas, REGION, this.base + REGION_FILES);
       this.relief = r;
       this.resize();
+      if (first) r.early(first);
       await r.load();
     } catch {
       this.failed = true;

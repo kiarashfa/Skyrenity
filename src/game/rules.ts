@@ -10,11 +10,30 @@ export interface Check {
 }
 
 /**
- * Rules are data. `all` and `any` look at the same moment, `inOrder` passes one after the other and
- * remembers what has been passed.
+ * Rules are data. `all` and `any` look at the same moment. `each` remembers what has been fulfilled
+ * once, in any order; `inOrder` passes one after the other.
  */
 export type Rule =
-  Check | { all: readonly Rule[] } | { any: readonly Rule[] } | { inOrder: readonly Rule[] };
+  | Check
+  | { all: readonly Rule[] }
+  | { any: readonly Rule[] }
+  | { each: readonly Rule[] }
+  | { inOrder: readonly Rule[] };
+
+/** The rules that a rule is made of. */
+export const partsOf = (rule: Rule): readonly Rule[] =>
+  'all' in rule
+    ? rule.all
+    : 'any' in rule
+      ? rule.any
+      : 'each' in rule
+        ? rule.each
+        : 'inOrder' in rule
+          ? rule.inOrder
+          : [];
+/** All comparisons in it. */
+export const checksOf = (rule: Rule): Check[] =>
+  'measure' in rule ? [rule] : partsOf(rule).flatMap(checksOf);
 
 export function meets(c: Check, m: Measures): boolean {
   const v = m[c.measure];
@@ -29,12 +48,12 @@ export class RuleRun {
   private held = 0;
   private met = false;
   private passed = 0;
+  /** For `each`: this part was fulfilled once. */
+  private done = false;
   private readonly parts: RuleRun[];
 
   constructor(private readonly rule: Rule) {
-    const inner =
-      'all' in rule ? rule.all : 'any' in rule ? rule.any : 'inOrder' in rule ? rule.inOrder : [];
-    this.parts = inner.map((r) => new RuleRun(r));
+    this.parts = partsOf(rule).map((r) => new RuleRun(r));
   }
 
   /** Looks at a moment that lasts `dt` seconds. Reports whether the rule is fulfilled now. */
@@ -45,6 +64,10 @@ export class RuleRun {
       return parts.map((p) => p.step(m, dt)).every(Boolean);
     }
     if ('any' in rule) return parts.map((p) => p.step(m, dt)).some(Boolean);
+    if ('each' in rule) {
+      for (const p of parts) if (!p.done) p.done = p.step(m, dt);
+      return parts.every((p) => p.done);
+    }
     if ('inOrder' in rule) {
       const next = parts[this.passed];
       if (next?.step(m, dt)) this.passed++;
@@ -63,7 +86,7 @@ export class RuleRun {
       return Math.min(1, (this.passed + now) / Math.max(1, parts.length));
     }
     if (parts.length) {
-      const all = parts.map((p) => p.share);
+      const all = parts.map((p) => (p.done ? 1 : p.share));
       return 'any' in rule ? Math.max(...all) : all.reduce((a, b) => a + b, 0) / all.length;
     }
     const long = 'holdSeconds' in rule ? (rule.holdSeconds ?? 0) : 0;

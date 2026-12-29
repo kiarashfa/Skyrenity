@@ -7,12 +7,14 @@
     ago: number;
     /** Seconds one can go back at all. */
     past: number;
+    /** In a lesson the way out leads back to the school. */
+    school: boolean;
     onback: (seconds: number) => void;
     onwatch: () => void;
     onagain: () => void;
     onend: () => void;
   }
-  let { cause, ago, past, onback, onwatch, onagain, onend }: Props = $props();
+  let { cause, ago, past, school, onback, onwatch, onagain, onend }: Props = $props();
 
   const steps = $derived([10, 30, 60].filter((s, k) => !k || past > s * 0.6));
   /** The shortest way back that reaches a moment before it went wrong. */
@@ -37,7 +39,9 @@
   <div class="more">
     <button type="button" class="plain" onclick={onwatch}>See how it began</button>
     <button type="button" class="plain" onclick={onagain}>Start again</button>
-    <button type="button" class="plain" onclick={onend}>Back to the map</button>
+    <button type="button" class="plain" onclick={onend}
+      >Back to the {school ? 'school' : 'map'}</button
+    >
   </div>
 </div>
 

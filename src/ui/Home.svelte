@@ -6,29 +6,34 @@
     share: number;
     /** Somebody wants to fly, but the map is still on its way. */
     waiting: boolean;
+    /** What the school says about itself. */
+    school: string;
     onfly: () => void;
+    onschool: () => void;
     onsettings: () => void;
   }
-  let { base, live, share, waiting, onfly, onsettings }: Props = $props();
+  let { base, live, share, waiting, school, onfly, onschool, onsettings }: Props = $props();
 
-  const TEXTS = {
+  type Name = 'fly' | 'school' | 'settings' | 'handbook' | 'about';
+  const TEXTS: Record<Name, string> = $derived({
     fly: 'Anywhere around San Francisco Bay, any hour, any weather',
+    school,
     settings: 'Picture, sound, controls and help from the co-pilot',
     handbook: 'Your first flight, all controls, and how things work',
     about: 'Where the maps come from, and what is stored',
-  };
-  let over = $state<keyof typeof TEXTS>('fly');
-  const pick = (k: keyof typeof TEXTS) => ({
+  });
+  let over = $state<Name>('fly');
+  const pick = (k: Name) => ({
     onpointerenter: () => (over = k),
     onfocus: () => (over = k),
   });
 
-  function fly(e: MouseEvent) {
+  const go = (then: () => void) => (e: MouseEvent) => {
     // A new tab or window opens the page of its own.
     if (e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
-    onfly();
-  }
+    then();
+  };
 </script>
 
 <div class="home">
@@ -38,8 +43,14 @@
       class={['first', over === 'fly' && 'on']}
       href={`${base}fly/`}
       data-first
-      onclick={fly}
+      onclick={go(onfly)}
       {...pick('fly')}>Free flight</a
+    >
+    <a
+      class={[over === 'school' && 'on']}
+      href={`${base}school/`}
+      onclick={go(onschool)}
+      {...pick('school')}>Flight School</a
     >
     <button
       type="button"

@@ -1,4 +1,5 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_FRAMES } from './frames.ts';
 import { GLSL_PANEL_LIGHT } from './panel-light.ts';
 import { GLSL_TRIM } from './trim.ts';
 
@@ -149,7 +150,8 @@ void main() {
     vec4 pick = vFeel.z < 0.5 ? vec4(1, 0, 0, 0) : vFeel.z < 1.5 ? vec4(0, 1.0 - woven, woven, 0) : vec4(0, 0, 1, 0);
     float height = dot(g, pick);
     float bump = vFeel.y * (1.0 - smoothstep(0.7, 2.2, dist));
-    if (bump > 0.01) {
+    // Without a sun nothing shows it.
+    if (bump > 0.01 && max(uSunColor.r, uSunColor.b) > 0.02) {
       const float e = 1.5 / 512.0;
       float du = dot(texture(uGrain, at * vFeel.x + vec2(e, 0.0)), pick) - height;
       float dv = dot(texture(uGrain, at * vFeel.x + vec2(0.0, e)), pick) - height;
@@ -245,28 +247,27 @@ void main() {
   vec3 t = max(-uSunInside, 0.0);
   soft += uSunColor * vCloud * 1.5 * (dot(c, s * s) + dot(d, t * t));
 
+  soft *= INSIDE;
+  float nv = max(dot(n, -dir), 0.02);
+  vec3 first = mix(vec3(0.04), base, metal);
+  vec3 light = base * (1.0 - metal) * soft;
   float nl = max(dot(n, uSunDir), 0.0);
-  float shadow = 0.0;
-  // What faces away from the light needs no look at its shadow.
+  // What faces away from the sun needs no look at its shadow, and gets no shine.
   if (nl * max(uSunColor.r, uSunColor.b) > 1e-5) {
+    float shadow = 0.0;
     for (int k = 0; k < 4; k++) {
       vec2 o = vec2(float(k & 1) - 0.5, float(k >> 1) - 0.5) * 0.0011;
       shadow += textureLod(uShadow, vec3(vSun.xy + o, vSun.z), 0.0);
     }
-    shadow *= 0.25 * vCloud * 0.86;
+    vec3 sun = uSunColor * nl * shadow * 0.25 * vCloud * 0.86 * SUN_INSIDE;
+    vec3 h = normalize(uSunDir - dir);
+    float nh = max(dot(n, h), 0.0);
+    float r2 = rough * rough;
+    float dd = nh * nh * (r2 * r2 - 1.0) + 1.0;
+    float shine = r2 * r2 / (3.14159 * dd * dd) / (4.0 * mix(r2, 1.0, nl) * mix(r2, 1.0, nv) + 1e-3);
+    float edge = pow(1.0 - max(dot(h, -dir), 0.0), 5.0);
+    light += sun * (base * (1.0 - metal) + min(shine, 14.0) * mix(first, vec3(1.0), edge) * 0.8);
   }
-  float nv = max(dot(n, -dir), 0.02);
-  vec3 h = normalize(uSunDir - dir);
-  float nh = max(dot(n, h), 0.0);
-  float r2 = rough * rough;
-  float dd = nh * nh * (r2 * r2 - 1.0) + 1.0;
-  float shine = r2 * r2 / (3.14159 * dd * dd) / (4.0 * mix(r2, 1.0, nl) * mix(r2, 1.0, nv) + 1e-3);
-  float edge = pow(1.0 - max(dot(h, -dir), 0.0), 5.0);
-  vec3 first = mix(vec3(0.04), base, metal);
-  soft *= INSIDE;
-  vec3 sun = uSunColor * nl * shadow * SUN_INSIDE;
-  vec3 light = base * (1.0 - metal) * (soft + sun);
-  light += sun * min(shine, 14.0) * mix(first, vec3(1.0), edge) * 0.8;
 
   // Mirrors show the windows: open ways in the direction of the reflection carry the sky.
   vec3 r = reflect(dir, n);
@@ -362,7 +363,7 @@ void main() {
   color = vec4(c, clamp(f * 0.35 + mark * 0.02 + 0.015, 0.0, 1.0));
 }`;
 
-/** Rain on the windows alone. It is laid over the world after haze and clouds. */
+/** Rain and frost on the windows alone. They are laid over the world after haze and clouds. */
 export const PANE_RAIN_FRAGMENT = /* glsl */ `
 in vec3 vRest;
 in vec3 vWorld;
@@ -371,8 +372,13 @@ out vec4 color;
 uniform float uTime;
 /** How wet the windows are, and how far the air has driven the drops, m. */
 uniform vec2 uPane;
+/** Frost on the windows, 0 to 1. */
+uniform float uFrost;
+uniform sampler2D uNoise;
+uniform vec3 uSunDir;
 ${GLSL_SKY}
 ${GLSL_LIGHT}
+${GLSL_FRAMES}
 vec4 any4(vec2 p) {
   vec4 q = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
   q += dot(q, q.wzxy + 33.33);
@@ -409,13 +415,33 @@ vec3 runners(vec2 g, float cell, float wet, float way) {
   float trail = along < 0.0 && behind < 1.0 ? (1.0 - smoothstep(thin * 0.6, thin + 1e-4, abs(x))) * 0.55 * (1.0 - behind) : 0.0;
   return head > trail ? vec3(o, head) : vec3(clamp(x / max(thin, 1e-4), -1.0, 1.0), 0.0, trail);
 }
+/** A dark line where a pattern passes its middle: the veins of ferns made of ice. */
+float vein(float v, float wide) { return 1.0 - smoothstep(0.0, wide, abs(v - 0.5)); }
+/** Ice grows in from the frame of each window. A patch before the eyes stays clear longest. */
+vec4 frost(vec3 dir) {
+  vec3 w = inWindow(vRest);
+  vec2 at = w.xy * 0.62;
+  vec4 broad = texture(uNoise, at * 2.3);
+  vec4 fern = texture(uNoise, at * 6.0 + broad.xy * 0.22);
+  vec4 fine = texture(uNoise, at * 19.0 + fern.zw * 0.10);
+  // The rim runs ahead along its veins.
+  float veins = max(vein(fern.x, 0.10), 0.8 * vein(fine.y, 0.13));
+  float rim = uFrost * 0.52 * (0.55 + 0.9 * broad.z) + veins * 0.035 * min(1.0, uFrost * 4.0);
+  float inside = rim - w.z;
+  float ice = smoothstep(-0.004, 0.05, inside) * (0.50 + 0.26 * veins + 0.24 * smoothstep(0.02, 0.12, inside));
+  float sun = pow(max(dot(dir, uSunDir), 0.0), 10.0);
+  float glint = smoothstep(0.72, 0.92, texture(uNoise, at * 47.0).w) * 0.6;
+  vec3 white = (uAmbientUp * 0.72 + uSunColor * (0.05 + 0.30 * sun)) * (0.72 + 0.45 * veins + 0.30 * fine.z + glint);
+  ice = min(ice, 0.95);
+  return vec4(white * ice, ice);
+}
 void main() {
   if (vKind == 1) discard;
   vec3 dir = normalize(vWorld);
   vec4 rain = vec4(0.0);
-  {
-    vec3 flat_ = normalize(cross(dFdx(vRest), dFdy(vRest)));
-    bool aside = abs(flat_.x) > 0.6;
+  vec3 flat_ = normalize(cross(dFdx(vRest), dFdy(vRest)));
+  bool aside = abs(flat_.x) > 0.6;
+  if (uPane.x > 0.003) {
     // Across the way of the air, and along it: up the windshield, backward on the side windows.
     vec2 g = aside ? vec2(vRest.y, vRest.z) : vec2(vRest.x, (vRest.y + vRest.z) * 0.72);
     vec3 a = beads(g, 0.0115, uPane.x);
@@ -437,6 +463,10 @@ void main() {
       seen += above * 0.9 * smoothstep(0.30, 0.0, length(drop.xy - vec2(-0.35, 0.45)));
       rain = vec4(seen, 0.82) * drop.z;
     }
+  }
+  if (uFrost > 0.002) {
+    vec4 ice = frost(dir);
+    rain = rain * (1.0 - ice.a) + ice;
   }
   if (rain.a <= 0.0) discard;
   color = rain;

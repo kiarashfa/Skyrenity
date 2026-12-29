@@ -475,6 +475,10 @@ def source_cabin(cabin, groups, source, maps, pivots):
             if arm:
                 look = ((0.016, 0.016, 0.017), 0.5, PLASTIC)
                 c = np.broadcast_to(np.array(look[0]), c.shape)
+            if abs(x) > 0.5 and -0.26 < y < -0.05 and 2.15 < z < 2.45 and look[2] == PLASTIC and min(mean) > 0.2:
+                # Handles of the doors: chrome.
+                look = ((0.40, 0.40, 0.41), 0.24, METAL)
+                c = np.broadcast_to(np.array(look[0]), c.shape)
             # The rear seats are hardly ever seen.
             me = smoothed(p, t, c, levels, keep=0.4 if z > 3 and own.sum() > 200 else 1)
             cabin.add_mesh(me, Matrix(), look, part, 1.6 if near or look is SHIELD else 0.45, me.color_attributes["c"], wear=0.5 if look[2] in (PLASTIC, METAL) else 0)
@@ -875,7 +879,7 @@ def bake(o, mat, out, size, samples):
     return total
 
 
-def borrow(place, light, normals, kinds, total, wide=0.005, reach=0.03):
+def borrow(place, light, normals, kinds, total, wide=0.007, reach=0.05):
     """
     Narrow triangles often miss every spot of the light picture, or lie inside a joint, and would
     show as black lines. Those take the light of the nearest wide triangle that faces the same way.

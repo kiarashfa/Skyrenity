@@ -10,6 +10,7 @@ import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
+import { CARDINAL_SYSTEMS } from '../data/aircraft/cessna-177b-systems.ts';
 import { CARDINAL_TRIM, CARDINAL_WEAR } from '../data/aircraft/cessna-177b-trim.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
 import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
@@ -27,6 +28,7 @@ import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/h
 import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
+import { Systems } from '../sim/systems/systems.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 import { tileSpan, tileU, tileV } from '../sim/math/mercator.ts';
@@ -55,7 +57,7 @@ import { windAt, windFrom } from '../world/air-flow.ts';
 import { askLive } from '../world/live-weather.ts';
 import { KNOT, SKIES, type Weather } from '../world/weather.ts';
 import { saveFlight } from './save-flight.ts';
-import { AIRCRAFT, LOAD, type StartPlace, STARTS } from './starts.ts';
+import { AIRCRAFT, FUEL, LOAD, type StartPlace, STARTS } from './starts.ts';
 
 export type { StartPlace } from './starts.ts';
 
@@ -181,6 +183,7 @@ export class Simulator {
   private readonly zoom = { inside: 1, outside: 1 };
   private readonly keeper = new PoseKeeper();
   private readonly instruments = new Instruments();
+  private readonly systems = new Systems(CARDINAL_SYSTEMS, FUEL);
   private readonly assist = new Assist();
   private readonly ears = new Ears();
   private readonly hearing = loadSettings();
@@ -340,6 +343,7 @@ export class Simulator {
       cabin,
       faces: CARDINAL_PANEL,
       center: weigh(AIRCRAFT, LOAD).cg,
+      eye: AIRCRAFT.eye,
     };
     this.view = new WorldView(
       this.canvas,
@@ -718,7 +722,8 @@ export class Simulator {
     this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
     this.instruments.settingPa = w.pressureHpa * 100;
     this.pointer.look.x = this.pointer.look.y = 0;
-    this.instruments.update(model, 0);
+    this.systems.reset(model);
+    this.instruments.update(model, this.systems, 0);
     this.ears.reset(model);
     this.head.reset();
     this.handLevers();
@@ -775,10 +780,20 @@ export class Simulator {
         this.over = 'You came down in the water.';
       } else if (model.struck) this.over = `The ${model.struck} hit the ground.`;
     }
+    this.runSystems(dt);
     if (this.over) {
       this.owed = 0;
       this.recorder.note('end', this.over);
     }
+  }
+
+  private runSystems(dt: number): void {
+    const { systems, view } = this;
+    const { panel } = systems;
+    panel.landingLight = this.landingLight ?? view.isDark;
+    systems.step(this.model, dt);
+    const [news] = systems.news.splice(0);
+    if (news) this.tell(news);
   }
 
   /** The seat pushes the pilot with everything but weight. */
@@ -856,7 +871,8 @@ export class Simulator {
     const { cg } = this.model.mass;
     const { eye } = AIRCRAFT;
     const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
-    this.view.aircraft.pose.lamps.landing = (this.landingLight ?? this.view.isDark) ? 1 : 0;
+    const { power } = this.systems.electrical;
+    this.view.aircraft.pose.lamps.landing = (this.landingLight ?? this.view.isDark) ? power : 0;
     const { cut } = this;
     const pose = this.inside
       ? cockpitCamera(at, attitude, seat, look, this.head)
@@ -961,8 +977,11 @@ export class Simulator {
   /** Hands the readings and the controls to the cockpit. */
   private showInstruments(dt: number, still: boolean): void {
     this.instruments.settingPa = this.view.weather.pressureHpa * 100;
-    if (!still) this.instruments.update(this.model, dt);
+    if (!still) this.instruments.update(this.model, this.systems, dt);
     const { controls } = this.model;
+    const { panel, electrical, ice } = this.systems;
+    this.view.cockpit.frost.value = ice.frost;
+    this.view.cockpit.dim(panel.panelLights, panel.radioLights, electrical.power);
     const pose = this.view.cockpit.pose;
     Object.assign(pose, this.instruments.readings);
     pose.yoke.roll = limit(controls.roll, 1);

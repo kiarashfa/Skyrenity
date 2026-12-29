@@ -123,6 +123,8 @@ export class FlightModel {
   /** Tailplane or elevator angle, trailing edge down positive. */
   elevator = 0;
   struck: string | null = null;
+  /** What the systems on board leave of engine, wing and flap motor. All of it without systems. */
+  readonly service = { fire: true, breath: 1, work: 1, flapPower: 1, ice: 0 };
   /** What the hands did in the last step. */
   controls: Controls = neutralControls();
 
@@ -151,6 +153,8 @@ export class FlightModel {
   private readonly speedAt: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly ahead: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly windAt: Vec3 = { x: 0, y: 0, z: 0 };
+  private loaded: LoadItem[] = [];
+  private center: Vec3 = { x: 0, y: 0, z: 0 };
   private touchdown = 0;
   private bump = 0;
   /** Push of the ground, smoothed: a bump is what differs from it. */
@@ -180,7 +184,19 @@ export class FlightModel {
   }
 
   load(items: LoadItem[]): void {
+    this.loaded = items;
     this.mass = weigh(this.data, items);
+    this.center = { ...this.mass.cg };
+  }
+
+  /**
+   * Changes of the load in flight: fuel that is gone, ice. The balance keeps its place along the
+   * aircraft, because everything that is drawn is fixed to it; only a heavier wing is felt.
+   */
+  carry(changes: LoadItem[]): void {
+    this.mass = weigh(this.data, [...this.loaded, ...changes]);
+    this.mass.cg.x = this.center.x;
+    this.mass.cg.z = this.center.z;
   }
 
   /** Puts the aircraft somewhere, moving straight ahead through still air. */
@@ -292,7 +308,7 @@ export class FlightModel {
     const pull = clamp(c.pitch, -1, 1);
     this.elevator = pull > 0 ? neutral + pull * (-up - neutral) : neutral - pull * (down - neutral);
     const goal = clamp(c.flaps, 0, 1) * d.flapsMax;
-    const step = d.flapRate * dt;
+    const step = d.flapRate * dt * this.service.flapPower;
     this.flaps += clamp(goal - this.flaps, -step, step);
   }
 
@@ -351,6 +367,7 @@ export class FlightModel {
     this.beta = this.airspeed > 1 ? Math.asin(clamp(this.vb / this.airspeed, -1, 1)) : 0;
     this.heightOverGround = pos.height - this.world.groundHeight(pos);
 
+    this.wing.ice = this.tailplane.ice = this.service.ice;
     this.power(c, dt);
     this.body(c, rho);
     this.surfaces(rho, dt);
@@ -377,7 +394,9 @@ export class FlightModel {
       const onrush = 0.5 * this.rho * Math.max(0, v.x) ** 2;
       const { speed } = propeller;
       const throttle = clamp(c.throttle, 0, 1);
-      engine.step(throttle, c.ignition, speed, pressurePa, temperatureK, onrush);
+      const { fire, breath, work } = this.service;
+      const burning = c.ignition && fire;
+      engine.step(throttle, burning, speed, pressurePa, temperatureK, onrush, breath, work);
       shaft = engine.torque;
       sums.moment(-shaft, 0, 0);
     }

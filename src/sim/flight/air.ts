@@ -15,6 +15,12 @@ export interface AirSample {
   pressurePa: number;
 }
 
+/** Water in the air: drops of cloud and rain, g/m3, and how far the air is from its dew point, K. */
+export interface Moisture {
+  liquid: number;
+  spreadK: number;
+}
+
 export type Surface =
   'asphalt' | 'concrete' | 'grass' | 'gravel' | 'sand' | 'snow' | 'ice' | 'water';
 
@@ -29,6 +35,7 @@ export interface FlightWorld {
   air(p: Geo, out: AirSample): void;
   /** Movement of the air over the ground in m/s, local axes. Differs from place to place. */
   wind(p: Geo, time: number, out: Vec3): void;
+  moisture(p: Geo, time: number, out: Moisture): void;
 }
 
 /**
@@ -76,6 +83,10 @@ export function flatWorld(change: Partial<FlightWorld> & { height?: number } = {
       out.x = 0;
       out.y = 0;
       out.z = 0;
+    },
+    moisture: (_, _t, out) => {
+      out.liquid = 0;
+      out.spreadK = 15;
     },
     ...rest,
   };

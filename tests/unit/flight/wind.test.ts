@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AIRCRAFT, LOAD, STARTS } from '../../../src/app/starts.ts';
+import { AIRCRAFT, FUEL, LOAD, STARTS } from '../../../src/app/starts.ts';
 import {
   dayAir,
   density,
@@ -12,6 +12,8 @@ import { HELP, type HelpLevel } from '../../../src/sim/flight/help.ts';
 import { FlightModel } from '../../../src/sim/flight/model.ts';
 import { DEG, geoDeg } from '../../../src/sim/math/geo.ts';
 import { Instruments } from '../../../src/sim/systems/instruments.ts';
+import { Systems } from '../../../src/sim/systems/systems.ts';
+import { CARDINAL_SYSTEMS } from '../../../src/data/aircraft/cessna-177b-systems.ts';
 import { AirFlow } from '../../../src/world/air-flow.ts';
 import { SKIES, type SkyKind } from '../../../src/world/weather.ts';
 import { landingKeys } from './key-pilot.ts';
@@ -136,10 +138,12 @@ describe('the air of a day', () => {
     model.place(geoDeg(37, -122, 2000 * FT), { heading: 0, pitch: 0, bank: 0 }, 50);
     model.settle(new Assist().controls, 0.05);
     const dials = new Instruments();
-    dials.update(model, 0);
+    const systems = new Systems(CARDINAL_SYSTEMS, FUEL);
+    systems.reset(model);
+    dials.update(model, systems, 0);
     expect(dials.readings.altitudeFt).toBeGreaterThan(2500);
     dials.settingPa = 99_000;
-    dials.update(model, 0);
+    dials.update(model, systems, 0);
     expect(Math.abs(dials.readings.altitudeFt - 2000)).toBeLessThan(25);
   });
 });

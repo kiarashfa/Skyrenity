@@ -5,10 +5,13 @@ export { type Start, type StartPlace, STARTS } from './start-places.ts';
 
 export const AIRCRAFT: AircraftData = cessna177b;
 
-/** Two people in front and both tanks three quarters full. */
+/** Both tanks three quarters full, kg. */
+export const FUEL = { leftKg: 50, rightKg: 50 };
+
+/** Two people in front and the fuel. */
 export const LOAD: LoadItem[] = [
   ['pilot', 80],
   ['copilot', 70],
-  ['fuelLeft', 50],
-  ['fuelRight', 50],
+  ['fuelLeft', FUEL.leftKg],
+  ['fuelRight', FUEL.rightKg],
 ].map(([place, kg]) => ({ kg: kg as number, at: AIRCRAFT.mass.places[place as string]!.at }));

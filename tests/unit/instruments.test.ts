@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { AIRCRAFT, LOAD } from '../../src/app/starts.ts';
+import { AIRCRAFT, FUEL, LOAD } from '../../src/app/starts.ts';
+import { CARDINAL_SYSTEMS } from '../../src/data/aircraft/cessna-177b-systems.ts';
 import { CARDINAL_PANEL } from '../../src/data/aircraft/cessna-177b-panel.ts';
 import { placeParts, restingCockpit } from '../../src/render/cockpit/cockpit.ts';
 import { type Dial, pointerAngle } from '../../src/render/cockpit/dials.ts';
@@ -9,6 +10,7 @@ import { neutralControls } from '../../src/sim/flight/aircraft.ts';
 import { FlightModel } from '../../src/sim/flight/model.ts';
 import { DEG, geoDeg } from '../../src/sim/math/geo.ts';
 import { Instruments, pressureAltitudeFt } from '../../src/sim/systems/instruments.ts';
+import { Systems } from '../../src/sim/systems/systems.ts';
 
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -18,7 +20,9 @@ describe('what the instruments read', () => {
     model.place(geoDeg(37.5, -122.3, 914.4), { heading: 1, pitch: 0.05, bank: 0.2 }, 55, 0, 2400);
     const controls = { ...neutralControls(), throttle: 0.6 };
     for (let k = 0; k < 24; k++) model.step(controls, 1 / 240);
-    return { model, controls };
+    const systems = new Systems(CARDINAL_SYSTEMS, FUEL);
+    systems.reset(model);
+    return { model, controls, systems };
   };
 
   it('height follows from the pressure of the standard atmosphere', () => {
@@ -28,9 +32,9 @@ describe('what the instruments read', () => {
   });
 
   it('agrees with the flight', () => {
-    const { model } = flying();
+    const { model, systems } = flying();
     const instruments = new Instruments();
-    instruments.update(model, 0);
+    instruments.update(model, systems, 0);
     const r = instruments.readings;
     expect(r.altitudeFt).toBeCloseTo(3000, -1.5);
     expect(r.airspeedKt).toBeGreaterThan(95);
@@ -40,9 +44,9 @@ describe('what the instruments read', () => {
   });
 
   it('the engine gauges stand in the green in cruise', () => {
-    const { model } = flying();
+    const { model, systems } = flying();
     const instruments = new Instruments();
-    instruments.update(model, 0);
+    instruments.update(model, systems, 0);
     const r = instruments.readings;
     expect(r.suctionInHg).toBeGreaterThan(4.6);
     expect(r.suctionInHg).toBeLessThan(5.4);
@@ -53,30 +57,31 @@ describe('what the instruments read', () => {
   });
 
   it('the climb pointer lags behind and then settles', () => {
-    const { model, controls } = flying();
+    const { model, controls, systems } = flying();
     const instruments = new Instruments();
-    instruments.update(model, 0);
+    instruments.update(model, systems, 0);
     const start = instruments.readings.climbFpm;
     model.velocity.y += 5;
-    instruments.update(model, 1 / 60);
+    instruments.update(model, systems, 1 / 60);
     // Five meters a second more are 984 feet a minute; hardly any of it shows at first.
     expect(Math.abs(instruments.readings.climbFpm - start)).toBeLessThan(120);
     for (let k = 0; k < 600; k++) {
       for (let n = 0; n < 4; n++) model.step(controls, 1 / 240);
       model.velocity.y = 5;
-      instruments.update(model, 1 / 60);
+      systems.step(model, 1 / 60);
+      instruments.update(model, systems, 1 / 60);
     }
     expect(instruments.readings.climbFpm).toBeGreaterThan(850);
     expect(instruments.readings.climbFpm).toBeLessThan(1100);
   });
 
   it('the ball falls to the side of the lower wing without rudder force', () => {
-    const { model } = flying();
+    const { model, systems } = flying();
     const instruments = new Instruments();
     // The air pushes the aircraft to the left: the ball stays behind, on the right.
     model.sums.clear();
     model.sums.force(0, 0, 0, 0, -1000, -10_000);
-    instruments.update(model, 0);
+    instruments.update(model, systems, 0);
     expect(instruments.readings.slip).toBeCloseTo(0.1, 2);
   });
 });

@@ -10,7 +10,9 @@ import {
   printSetting,
   type Scale,
 } from './dials.ts';
+import { drawFrames } from './frames.ts';
 import { grainTexture } from './grain.ts';
+import { Blocks } from './blocks.ts';
 import type { CockpitModel } from './load.ts';
 import { drawPanelLight, type PanelLamps } from './panel-light.ts';
 import {
@@ -32,6 +34,7 @@ export interface CockpitPose {
   altitudeFt: number;
   climbFpm: number;
   heading: number;
+  compass: number;
   bank: number;
   pitch: number;
   turn: number;
@@ -67,6 +70,7 @@ export const restingCockpit = (): CockpitPose => ({
   altitudeFt: 0,
   climbFpm: 0,
   heading: 0,
+  compass: 0,
   bank: 0,
   pitch: 0,
   turn: 0,
@@ -204,7 +208,7 @@ export function placeParts(
   set('flapNeedle', 0, -p.flaps * TRAVEL.flaps);
   set('trimWheel', (p.trim * TRIM_TURN) / 2);
   // The card stays where it is while the aircraft turns around it.
-  set('compass', p.heading);
+  set('compass', p.compass);
   set('clockHour', (-p.hour / 12) * 2 * Math.PI);
   set('clockMinute', -(p.hour % 1) * 2 * Math.PI);
   set('headingCard', p.heading);
@@ -229,14 +233,19 @@ export class Cockpit {
   readonly pose = restingCockpit();
   readonly shadow: SunShadow;
   private readonly trim = new TrimUniforms();
+  private readonly blocks: Blocks;
   private readonly parts = Array.from({ length: PARTS }, () => new THREE.Matrix4());
   private readonly near = { value: new THREE.Matrix4() };
   private readonly around = { value: DIRECTIONS.map(() => new THREE.Vector3()) };
   private readonly sunInside = { value: new THREE.Vector3() };
   /** Lamps of the panel. They only shine when it is dark. */
-  readonly lamps: PanelLamps = { flood: 0.6, posts: 0.6, inside: 0.8 };
+  readonly lamps: PanelLamps = { flood: 0.5, posts: 0.6, inside: 0.8 };
   private readonly lit = { value: new THREE.Vector3() };
+  /** Shares left of the panel lamps, the lamps inside and the displays. */
+  private readonly dimmed = { panel: 1, inside: 1, displays: 1 };
   private readonly pane = { value: new THREE.Vector2() };
+  /** Frost on the windows, 0 to 1. */
+  readonly frost = { value: 0 };
   private readonly lamp = { value: 1 };
   private readonly shadowScene = new THREE.Scene();
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
@@ -248,8 +257,9 @@ export class Cockpit {
     private readonly shared: Shared,
     private readonly model: CockpitModel,
     private readonly faces: PanelFaces,
-    /** Center of mass, in the axes of the shape. */
+    /** Center of mass, and the eye of the pilot, in the axes of the shape. */
     center: THREE.Vector3,
+    eye: THREE.Vector3,
     /** Throws shadows into the cabin as well: roof, wings and doors from outside. */
     skin: THREE.Object3D,
     reversed: boolean,
@@ -260,7 +270,8 @@ export class Cockpit {
     this.print = print;
     const grain = grainTexture(4);
     const panel = drawPanelLight(model.places);
-    this.textures = [...model.light, print, grain, panel];
+    const frames = drawFrames(model.glass);
+    this.textures = [...model.light, print, grain, panel, frames];
     const part = { value: this.parts };
     const uniforms = {
       ...pick(shared, 'uSky', 'uGray', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
@@ -282,6 +293,8 @@ export class Cockpit {
       uLamp: this.lamp,
       uTime: shared.uTime,
       uPane: this.pane,
+      uFrost: this.frost,
+      uFrames: { value: frames },
       uTrim: this.trim.uTrim,
       uUse: this.trim.uUse,
     };
@@ -298,7 +311,11 @@ export class Cockpit {
         side: THREE.DoubleSide,
         ...more,
       });
-    this.solid = new THREE.Mesh(model.cabin, material(CABIN_VERTEX, CABIN_FRAGMENT));
+    const info = model.cabin.getAttribute('aInfo');
+    // The first number of a point is its part; part 0 stands still.
+    this.blocks = new Blocks(model.cabin, eye, (k) => info.getX(k) > 0);
+    // Only a list of materials makes the blocks of a shape count.
+    this.solid = new THREE.Mesh(model.cabin, [material(CABIN_VERTEX, CABIN_FRAGMENT)]);
     this.glass = new THREE.Mesh(
       model.glass,
       material(PANE_VERTEX, PANE_FRAGMENT, {
@@ -343,13 +360,18 @@ export class Cockpit {
     if (p.x < 0.002) p.x = 0;
     // Standing still the drops run down; from about 15 m/s the air pushes them up and back.
     p.y = (p.y + dt * Math.min(0.55, -0.03 + 0.00016 * speed ** 2 + 0.002 * speed)) % 500;
-    this.drops.visible = this.group.visible && p.x > 0.003;
+    this.drops.visible = this.group.visible && (p.x > 0.003 || this.frost.value > 0.002);
     if (this.drops.visible) this.drops.matrixWorld.copy(this.glass.matrixWorld);
   }
 
   /** Changes the covering of the cabin. `wear` is how much it has been used, 0 to 1. */
   retrim(trim: CabinTrim, wear: number): void {
     this.trim.set(trim, wear);
+  }
+
+  /** Knobs for the lamps of the panel and of the radios, and the current that is left, 0 to 1. */
+  dim(panel: number, inside: number, power: number): void {
+    Object.assign(this.dimmed, { panel: panel * power, inside: inside * power, displays: power });
   }
 
   /** Pressure in the window of the altimeter, inches of mercury. */
@@ -384,9 +406,18 @@ export class Cockpit {
     this.sunInside.value.copy(sun).applyQuaternion(q.clone().invert());
     const dark = Math.max(0, Math.min(1, (0.12 - this.shared.uTrueSun.value.y) / 0.16));
     const { flood, posts, inside } = this.lamps;
-    this.lit.value.set(flood, posts, inside).multiplyScalar(0.3 * dark);
+    const { dimmed } = this;
+    this.lit.value
+      .set(flood * dimmed.panel, posts * dimmed.panel, inside * dimmed.inside)
+      .multiplyScalar(0.3 * dark);
     // Displays are dimmed at night.
-    this.lamp.value = 2.6 + (0.3 - 2.6) * dark;
+    this.lamp.value = (2.6 + (0.3 - 2.6) * dark) * dimmed.displays;
+  }
+
+  /** Leaves out the parts of the cabin that the camera does not see. */
+  leaveOut(camera: THREE.Camera): void {
+    const m = new THREE.Matrix4().multiplyMatrices(this.near.value, camera.matrixWorldInverse);
+    this.blocks.choose(m.multiply(this.solid.matrixWorld));
   }
 
   /** Redraws the shadow when the sun has moved inside the cabin, or the yoke has. */

@@ -195,6 +195,8 @@ export class WorldView {
       cabin: CockpitModel;
       faces: PanelFaces;
       center: Vec3;
+      /** Where the pilot looks from. */
+      eye: Vec3;
     },
     /** Not kept: most of it lives on the graphics chip afterwards. */
     ground: {
@@ -253,14 +255,16 @@ export class WorldView {
     this.volume = new CloudVolume(this.shared);
     if (options.weather) this.volume.setWeather(options.weather, true);
     this.fog = new Fog(ground.land);
-    const { x, y, z } = craft.center;
-    const center = new THREE.Vector3(y, -z, -x);
+    // From the axes of flight to those of the shapes.
+    const turned = ({ x, y, z }: Vec3) => new THREE.Vector3(y, -z, -x);
+    const center = turned(craft.center);
     this.aircraft = new Exterior(this.shared, craft.model, craft.lines, center, this.reversed);
     this.cockpit = new Cockpit(
       this.shared,
       craft.cabin,
       craft.faces,
       center,
+      turned(craft.eye),
       this.aircraft.caster(),
       this.reversed,
     );
@@ -874,6 +878,7 @@ export class WorldView {
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
     }
     this.setCabinProjection();
+    if (shot.inside) this.cockpit.leaveOut(camera);
     const gl = renderer.getContext();
     this.timers.part('clear');
     renderer.setRenderTarget(target);

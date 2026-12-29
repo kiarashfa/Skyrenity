@@ -1,9 +1,16 @@
-import { type AirSample, dayAir, type FlightWorld, type Surface } from '../sim/flight/air.ts';
+import {
+  type AirSample,
+  dayAir,
+  type FlightWorld,
+  type Moisture,
+  type Surface,
+} from '../sim/flight/air.ts';
 import { bumps } from '../sim/flight/bumps.ts';
 import { EARTH_A, type Geo, type Vec3 } from '../sim/math/geo.ts';
 import { latToV } from '../sim/math/mercator.ts';
 import { AirFlow, type Overhead } from '../world/air-flow.ts';
 import type { Airport } from '../world/airports.ts';
+import { moistureAt } from '../world/moisture.ts';
 import type { GroundHeights } from '../world/tiles.ts';
 import type { Weather } from '../world/weather.ts';
 
@@ -73,6 +80,11 @@ export class LiveWorld implements FlightWorld {
 
   wind(p: Geo, time: number, out: Vec3): void {
     this.flow.at(p, time, out);
+  }
+
+  moisture(p: Geo, _time: number, out: Moisture): void {
+    const over = this.sky.overhead(p);
+    moistureAt(this.sky.weather, p.height, over?.heap ?? null, over?.rain ?? 0, out);
   }
 
   /** Call before and after new map tiles arrive, with the place of the aircraft. */

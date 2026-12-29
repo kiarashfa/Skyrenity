@@ -72,6 +72,8 @@ export class LiftingSurface {
   private readonly top: Float64Array;
   private readonly bottom: Float64Array;
   private readonly soft: Float64Array;
+  /** How much ice has spoiled the shape, 0 to 1. */
+  ice = 0;
   private readonly cd0: Float64Array;
   private readonly cdLift: Float64Array;
   private readonly cm0: Float64Array;
@@ -207,6 +209,9 @@ export class LiftingSurface {
       wash[j] = sum;
     }
     this.stallMargin = 1;
+    // Ice roughens the front: the flow lets go sooner, and drag grows.
+    const early = this.ice * 0.075;
+    const rough = this.ice * 0.022;
     const share = this.data.flowShare;
     const root = Math.sqrt(share);
     for (let i = 0; i < n; i++) {
@@ -234,7 +239,7 @@ export class LiftingSurface {
 
       let shift = 0;
       let more = 0;
-      let cd = this.cd0[i]!;
+      let cd = this.cd0[i]! + rough;
       let cm = this.cm0[i]!;
       for (let k = 0; k < this.cover.length; k++) {
         const part = this.cover[k]![i]!;
@@ -248,7 +253,7 @@ export class LiftingSurface {
       }
       const slope = this.slope[i]!;
       const zero = this.zero[i]! - shift;
-      const top = this.top[i]! - shift + more / slope;
+      const top = this.top[i]! - shift + more / slope - early;
       const bottom = this.bottom[i]! - shift + more / slope;
 
       if (top - alpha < this.stallMargin) this.stallMargin = top - alpha;

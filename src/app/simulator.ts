@@ -51,7 +51,7 @@ import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder, type Row } from '../sim/flight/recorder.ts';
 import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
 import { FlightWatch, type Landed } from '../game/flight-watch.ts';
-import { fromStrip, pathAbove, type Strip } from '../game/runways.ts';
+import { fromStrip, onStrip, pathAbove, type Strip } from '../game/runways.ts';
 import { type Cause, causeOf } from '../game/cause.ts';
 import {
   directed,
@@ -63,7 +63,7 @@ import {
 } from '../camera/replay-shots.ts';
 import { History, Memory } from '../sim/memory.ts';
 import { FlightLog } from './flight-log.ts';
-import { approachTo, STRIPS } from './flight-plan.ts';
+import { approachTo, type FlightPlan, STRIPS } from './flight-plan.ts';
 import { Avionics } from '../sim/nav/avionics.ts';
 import type { Ils, Vor } from '../sim/nav/stations.ts';
 import { geoOf, NM, wayTo } from '../sim/nav/waves.ts';
@@ -71,7 +71,7 @@ import { STATIONS } from '../data/stations/index.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
 import { Systems } from '../sim/systems/systems.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
-import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
+import { DEG, EARTH_A, type Geo, geoDeg } from '../sim/math/geo.ts';
 import type { CityIndex } from '../world/city.ts';
 import { loadBoats } from '../render/life/boats.ts';
 import { loadCars } from '../render/life/cars.ts';
@@ -93,6 +93,8 @@ import { PhotoCamera, type PhotoState, picture } from './photo.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
 import { Ears, WARN } from './ears.ts';
 import { LiveWorld } from './live-world.ts';
+import { Ghost, type GhostPoint } from '../game/ghost.ts';
+import { pathOf } from './ghost-path.ts';
 import { windAt, windFrom } from '../world/air-flow.ts';
 import { askLive } from '../world/live-weather.ts';
 import { KNOT, SKIES, type Weather } from '../world/weather.ts';
@@ -225,6 +227,8 @@ const GENTLE = 0.45;
 /** Hectopascals in an inch of mercury. */
 const HPA_INHG = 33.8639;
 const FLAPS = [0, 0.5, 1];
+/** The first row of a flight is written by then, s; the one before it is of another place. */
+const SETTLED = 0.05;
 /** Power for one click of the mouse wheel. */
 const NOTCH = 0.05;
 /** How far the aim may lie from the nose. */
@@ -424,7 +428,7 @@ export class Simulator {
     private readonly begin: {
       start: Start;
       /** Where it begins and where it goes, for the logbook. */
-      plan: { from: string; runway: string | null; to: string | null };
+      plan: FlightPlan;
       /** The camera comes down from the map: nothing is drawn until `fall` is called. */
       fall: boolean;
       timeUtc: number;
@@ -437,6 +441,8 @@ export class Simulator {
       sky: string;
       /** Engine off and everything dark, when the flight begins on the ground. */
       cold: boolean;
+      /** Somebody's run from the same start, to fly against. */
+      ghost: Ghost | null;
     },
     private readonly on: {
       hud: (h: HudState) => void;
@@ -450,6 +456,8 @@ export class Simulator {
       progress: (p: Progress) => void;
       /** What the display outside the cockpit shows, for every picture. */
       gauge: (g: Gauge) => void;
+      /** Place of the ghost in the picture and how far it is, for every picture; null when it is not seen. */
+      ghost: (at: { x: number; y: number; meters: number } | null) => void;
       ready: () => void;
       /** A landing is over: the aircraft taxis, or it has taken off again. */
       landed: (l: Landed) => void;
@@ -904,9 +912,8 @@ export class Simulator {
     return this.watch.landings;
   }
 
-  /** Flies the approach to a runway once more, at once: the ground around it is still here. */
-  approach(strip: Strip): void {
-    // Where hills stand before the runway, the way is shorter.
+  /** How far before a runway an approach can begin, m: where hills stand there, the way is shorter. */
+  private wayTo(strip: Strip): number {
     const free = (way: number) => {
       for (let past = -way; past < -500; past += 150) {
         const above = pathAbove(past, strip.length);
@@ -916,11 +923,90 @@ export class Simulator {
       }
       return true;
     };
-    const way = [3400, 2600, 1900, 1300].find(free) ?? 1300;
-    this.begin.start = approachTo(strip, way);
-    this.begin.plan = { from: strip.airport, runway: strip.name, to: null };
+    return [3400, 2600, 1900, 1300].find(free) ?? 1300;
+  }
+
+  /**
+   * Flies the approach to a runway once more, at once: the ground around it is still here. The ghost
+   * of the same approach comes along, or another one.
+   */
+  approach(strip: Strip, ghost?: Ghost | null): void {
+    const { plan } = this.begin;
+    const same = plan.from === strip.airport && plan.runway === strip.name && plan.final !== null;
+    const final = same ? plan.final! : this.wayTo(strip);
+    this.begin.ghost = ghost ?? (same ? this.begin.ghost : null);
+    this.begin.start = approachTo(strip, final);
+    this.begin.plan = { from: strip.airport, runway: strip.name, to: null, final };
     this.begin.cold = false;
     this.again();
+  }
+
+  /** What this flight began with, for a link to it. */
+  get beganWith(): { plan: FlightPlan; utc: number; cold: boolean } {
+    const { plan, cold } = this.begin;
+    return { plan, cold, utc: this.beganUtc };
+  }
+  private beganUtc = 0;
+  get weather(): Readonly<Weather> {
+    return this.view.weather;
+  }
+
+  /** Second of the recorder at which this flight began, also when that is no longer remembered. */
+  private get zero(): number {
+    return this.recorder.happened.findLast((e) => e.kind === 'start')?.timeS ?? 0;
+  }
+
+  /** This flight as the run of a ghost, from its start until now. */
+  get path(): GhostPoint[] {
+    const { zero, recorder } = this;
+    const from = zero + SETTLED;
+    return pathOf(recorder, { zero, from, to: recorder.now }, AIRCRAFT.controls.flapsMax);
+  }
+
+  /** The last part of a landing as the run of a ghost, and how far before the runway it begins. */
+  landingPath(l: Landed): { final: number; path: GhostPoint[] } | null {
+    const { strip, landing } = l;
+    if (!strip) return null;
+    const { zero, recorder } = this;
+    const { plan } = this.begin;
+    const same = plan.from === strip.airport && plan.runway === strip.name && plan.final !== null;
+    const final = same ? plan.final! : this.wayTo(strip);
+    const touch = zero + landing.t;
+    const oldest = Math.max(zero + SETTLED, recorder.oldest);
+    let from = touch;
+    while (from > oldest) {
+      const row = recorder.at(from);
+      if (!row || onStrip(strip, recorder.place(row)).past <= -final) break;
+      from = Math.max(oldest, from - 0.25);
+    }
+    // Until the aircraft has slowed down, but not a second takeoff.
+    const to = Math.min(recorder.now, touch + 20);
+    const path = pathOf(recorder, { zero: from, from, to }, AIRCRAFT.controls.flapsMax);
+    return { final, path };
+  }
+
+  /** Where the ghost is now, and how clearly it is seen, 0 to 1. */
+  private ghostNow(blend: number) {
+    const { ghost } = this.begin;
+    if (!ghost || this.fixed || this.asleep) return null;
+    const r = this.replay;
+    // Between two steps, like the aircraft itself.
+    const t = (r ? r.at : this.recorder.now - (1 - blend) * STEP) - this.zero;
+    const g = ghost.at(Math.max(0, t));
+    if (!g) return null;
+    const { at } = this.now;
+    const north = (g.at.lat - at.lat) * EARTH_A;
+    const east = (g.at.lon - at.lon) * EARTH_A * Math.cos(at.lat);
+    const meters = Math.hypot(north, east, g.at.height - at.height);
+    // Both begin at the same place: until they part, only the own aircraft is there.
+    const apart = share((meters - 14) / 26);
+    const left = share(1 - (t - ghost.end) / 4);
+    const { heading, pitch, bank, flaps } = g;
+    return {
+      ...{ at: g.at, meters, show: apart * left },
+      attitude: attitudeToQuat({ heading, pitch, bank }),
+      flaps: flaps * AIRCRAFT.controls.flapsMax,
+    };
   }
 
   /** Why the flight is over, in full. */
@@ -1461,8 +1547,10 @@ export class Simulator {
     this.watch.reset();
     this.night = 0;
     this.fuelAtStart = this.fuelNow;
+    this.beganUtc = this.timeUtc;
+    const { from, runway, to } = this.begin.plan;
     this.log.begin({
-      ...{ aircraft: AIRCRAFT.id, ...this.begin.plan, air: flying !== null },
+      ...{ aircraft: AIRCRAFT.id, from, runway, to, air: flying !== null },
       ...{ hour: this.timeUtc, sky: this.begin.sky, help: helpName(assist.help) },
     });
     this.recorder.note('start', `${this.begin.plan.from}, ${helpName(assist.help)}`);
@@ -1859,6 +1947,7 @@ export class Simulator {
       angle: this.angle,
       dt,
       cut,
+      ghost: this.ghostNow(blend),
     };
     if (other) return { ...shot, ...other, cut: shot.cut || this.cut };
     if (falling === null) return shot;
@@ -1943,6 +2032,9 @@ export class Simulator {
     this.world.afterTiles(this.now.at, dt);
     this.showAim();
     this.on.gauge(this.gauge());
+    const { ghost } = shot;
+    const place = ghost && ghost.show > 0.1 ? this.view.locate(ghost.at) : null;
+    this.on.ghost(place && { ...place, meters: ghost!.meters });
     const main = performance.now() - begin;
     this.mainMs += (main - this.mainMs) * 0.1;
     this.frames.push(real);

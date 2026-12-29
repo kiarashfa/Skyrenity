@@ -57,7 +57,7 @@ export const RANGES: Record<keyof OwnWeather, readonly [number, number, number]>
   inHg: [28.5, 30.8, 0.01],
 };
 
-const KEYS = Object.keys(RANGES) as (keyof OwnWeather)[];
+export const KEYS = Object.keys(RANGES) as (keyof OwnWeather)[];
 
 /** Puts a number on the scale of its slider. */
 function fit(key: keyof OwnWeather, v: number): number {

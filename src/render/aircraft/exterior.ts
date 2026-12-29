@@ -77,6 +77,41 @@ const TIP = 0.9652;
 /** How far the cowl flaps open, rad. */
 const COWL = 0.27;
 
+/** Moves the parts of a shape to where a pose has them. */
+export function placeParts(model: ExteriorModel, p: AircraftPose, parts: THREE.Matrix4[]): void {
+  const turn = (name: string, angle: number, before?: THREE.Matrix4): THREE.Matrix4 => {
+    const k = model.parts.indexOf(name);
+    const { at, axis } = model.hinges[name]!;
+    const m = parts[k]!.makeRotationAxis(axis, angle);
+    // Turning about a point: there and back again.
+    const v = at.clone().applyMatrix4(m);
+    m.setPosition(at.x - v.x, at.y - v.y, at.z - v.z);
+    return before ? m.premultiply(before) : m;
+  };
+  turn('flapLeft', p.flaps);
+  turn('flapRight', p.flaps);
+  turn('aileronLeft', p.aileronLeft);
+  turn('aileronRight', p.aileronRight);
+  turn('tab', p.tailplane * TAB_SHARE, turn('tailplane', p.tailplane));
+  turn('rudder', p.rudder);
+  if ('cowlFlapLeft' in model.hinges) {
+    turn('cowlFlapLeft', p.cowlFlaps * COWL);
+    turn('cowlFlapRight', p.cowlFlaps * COWL);
+  }
+  turn('spinner', p.propeller.angle);
+  turn('blades', p.propeller.angle);
+  const [nose, left, right] = p.wheels as [
+    AircraftPose['wheels'][0],
+    AircraftPose['wheels'][0],
+    AircraftPose['wheels'][0],
+  ];
+  const strut = turn('noseStrut', -p.steer);
+  strut.elements[13]! += nose.up;
+  turn('noseWheel', -nose.rolled, strut);
+  turn('wheelLeft', -left.rolled, turn('gearLeft', -left.up / LEG));
+  turn('wheelRight', -right.rolled, turn('gearRight', right.up / LEG));
+}
+
 /** The aircraft as seen from outside. It is drawn with three calls: skin, glass and propeller. */
 export class Exterior {
   readonly group = new THREE.Group();
@@ -113,17 +148,17 @@ export class Exterior {
     uThird: { value: new THREE.Color() },
     uPaint: { value: null as THREE.Texture | null },
   };
-  /** The same points as the skin, all of them, for its shadow. */
-  private readonly shape = new THREE.BufferGeometry();
+  /** The same points as the skin, all of them, for its shadow and its ghost. */
+  readonly shape = new THREE.BufferGeometry();
   private readonly shadowScene = new THREE.Scene();
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
 
   constructor(
     private readonly shared: Shared,
-    private readonly model: ExteriorModel,
+    readonly model: ExteriorModel,
     private readonly lines: SheetLines,
     /** Center of mass, in the axes of the shape. */
-    center: THREE.Vector3,
+    readonly center: THREE.Vector3,
     reversed: boolean,
   ) {
     this.shadow = new SunShadow(1024, 6.2, new THREE.Vector3(0, 0.1, 4.2), reversed);
@@ -262,44 +297,13 @@ export class Exterior {
   /** Moves the parts to their places. */
   update(inside: boolean): void {
     const { pose: p, parts, model } = this;
-    const turn = (name: string, angle: number, before?: THREE.Matrix4): THREE.Matrix4 => {
-      const k = model.parts.indexOf(name);
-      const { at, axis } = model.hinges[name]!;
-      const m = parts[k]!.makeRotationAxis(axis, angle);
-      // Turning about a point: there and back again.
-      const v = at.clone().applyMatrix4(m);
-      m.setPosition(at.x - v.x, at.y - v.y, at.z - v.z);
-      return before ? m.premultiply(before) : m;
-    };
-    turn('flapLeft', p.flaps);
-    turn('flapRight', p.flaps);
-    turn('aileronLeft', p.aileronLeft);
-    turn('aileronRight', p.aileronRight);
-    turn('tab', p.tailplane * TAB_SHARE, turn('tailplane', p.tailplane));
-    turn('rudder', p.rudder);
-    if ('cowlFlapLeft' in model.hinges) {
-      turn('cowlFlapLeft', p.cowlFlaps * COWL);
-      turn('cowlFlapRight', p.cowlFlaps * COWL);
-    }
-    turn('spinner', p.propeller.angle);
+    placeParts(model, p, parts);
     const swept = p.propeller.speed * SHUTTER;
-    turn('blades', p.propeller.angle);
     const blurred = swept > BLUR_FROM;
     if (blurred) parts[model.parts.indexOf('blades')]!.makeScale(0, 0, 0);
     this.disc.visible = blurred;
     // The blades of the shape lie level, a quarter turn from the top.
     this.spin.value.set(p.propeller.angle + Math.PI / 2, Math.max(swept, 1e-3), TIP);
-
-    const [nose, left, right] = p.wheels as [
-      AircraftPose['wheels'][0],
-      AircraftPose['wheels'][0],
-      AircraftPose['wheels'][0],
-    ];
-    const strut = turn('noseStrut', -p.steer);
-    strut.elements[13]! += nose.up;
-    turn('noseWheel', -nose.rolled, strut);
-    turn('wheelLeft', -left.rolled, turn('gearLeft', -left.up / LEG));
-    turn('wheelRight', -right.rolled, turn('gearRight', right.up / LEG));
     // In the sun a lamp of an aircraft hardly shows.
     this.seen.value = 0.25 + 0.75 * this.shared.uNight.value;
     this.lamps.value.set(p.lamps.position, p.lamps.beacon);

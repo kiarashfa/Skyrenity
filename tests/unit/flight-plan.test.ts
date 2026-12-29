@@ -51,7 +51,7 @@ describe('a start', () => {
       ['KSQL', '30', 'sanCarlos'],
       ['KHAF', '30', 'halfMoonBay'],
     ] as const) {
-      const s = startOf({ from, runway, to: null }, WEST);
+      const s = startOf({ from, runway, to: null, final: null }, WEST);
       expect(meters(s.at, STARTS[known].at)).toBeLessThan(40);
       expect(Math.abs(s.heading - STARTS[known].heading)).toBeLessThan(0.3 * DEG);
       expect(s.flying).toBeNull();
@@ -59,7 +59,7 @@ describe('a start', () => {
   });
 
   it('takes the longest runway into the wind, unless one is chosen', () => {
-    const plan = { from: 'KSQL', runway: null, to: null };
+    const plan = { from: 'KSQL', runway: null, to: null, final: null };
     expect(runwayOf(plan, WEST)!.name).toBe('30');
     expect(runwayOf(plan, { from: 130, kt: 12 })!.name).toBe('12');
     expect(runwayOf({ ...plan, runway: '12' }, WEST)!.name).toBe('12');
@@ -69,10 +69,12 @@ describe('a start', () => {
   });
 
   it('in the air keeps its speed', () => {
-    const s = startOf({ from: 'final', runway: null, to: null }, WEST);
+    const s = startOf({ from: 'final', runway: null, to: null, final: null }, WEST);
     expect(s).toBe(STARTS.final);
     for (const p of SPOTS.filter((x) => !x.airport)) {
-      expect(startOf({ from: p.id, runway: null, to: null }, WEST).flying).not.toBeNull();
+      expect(
+        startOf({ from: p.id, runway: null, to: null, final: null }, WEST).flying,
+      ).not.toBeNull();
     }
   });
 });
@@ -101,13 +103,18 @@ describe('a flight plan', () => {
   });
 
   it('is read from storage with care', () => {
-    expect(readPlan(null)).toEqual({ from: 'gate', runway: null, to: null });
+    expect(readPlan(null)).toEqual({ from: 'gate', runway: null, to: null, final: null });
     expect(readPlan({ from: 'KSFO', runway: '28R', to: 'KOAK' })).toEqual({
-      ...{ from: 'KSFO', runway: '28R', to: 'KOAK' },
+      ...{ from: 'KSFO', runway: '28R', to: 'KOAK', final: null },
     });
     expect(readPlan({ from: 'KSFO', runway: '7', to: 'KSFO' })).toEqual({
-      ...{ from: 'KSFO', runway: null, to: null },
+      ...{ from: 'KSFO', runway: null, to: null, final: null },
     });
-    expect(readPlan({ from: 5, to: 'gate' })).toEqual({ from: 'gate', runway: null, to: null });
+    expect(readPlan({ from: 5, to: 'gate' })).toEqual({
+      from: 'gate',
+      runway: null,
+      to: null,
+      final: null,
+    });
   });
 });

@@ -18,6 +18,7 @@
     onback: (seconds: number) => void;
     onwatch: () => void;
     onphoto: () => void;
+    onshare: () => void;
     onsettings: () => void;
     onend: () => void;
     /** Shows the last landing, or null when there was none. */
@@ -70,6 +71,7 @@
   {#if p.ondebrief}
     <button type="button" class="item" onclick={p.ondebrief}>The last landing</button>
   {/if}
+  <button type="button" class="item" onclick={p.onshare}>Share this flight</button>
   <button type="button" class="item" onclick={p.onsettings}>Settings</button>
   <a class="item" href={`${p.base}handbook/`} target="_blank">Handbook</a>
   <button type="button" class="item" onclick={p.onend}>End the flight</button>

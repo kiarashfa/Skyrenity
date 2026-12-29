@@ -20,6 +20,7 @@ import type { Airport, AirportEntry } from '../world/airports.ts';
 import { Airfields, type ParkedShapes } from './airports/airfields.ts';
 import { type LandmarkIndex, type PackIndex, TileTree } from '../world/tiles.ts';
 import { Exterior } from './aircraft/exterior.ts';
+import { GhostCraft } from './aircraft/ghost.ts';
 import type { ExteriorModel } from './aircraft/load.ts';
 import type { SheetLines } from './aircraft/paint.ts';
 import { Clouds } from './clouds/clouds.ts';
@@ -73,6 +74,8 @@ export interface Shot {
   look: Quat;
   /** `over` is the height over the ground, m. */
   aircraft: { at: Geo; attitude: Quat; over: number };
+  /** Another aircraft that is only light: how clearly it is seen, 0 to 1, and its flaps, rad. */
+  ghost?: { at: Geo; attitude: Quat; flaps: number; show: number } | null;
   inside: boolean;
   /** Height of the picture as an angle, rad. */
   angle: number;
@@ -167,6 +170,7 @@ export class WorldView {
   private hour = 12;
   readonly cockpit: Cockpit;
   readonly aircraft: Exterior;
+  private readonly ghost: GhostCraft;
   private readonly final: FinalPicture;
   private target: THREE.WebGLRenderTarget | null = null;
   private settings!: QualitySettings;
@@ -263,6 +267,7 @@ export class WorldView {
     const turned = ({ x, y, z }: Vec3) => new THREE.Vector3(y, -z, -x);
     const center = turned(craft.center);
     this.aircraft = new Exterior(this.shared, craft.model, craft.lines, center, this.reversed);
+    this.ghost = new GhostCraft(this.shared, this.aircraft);
     this.cockpit = new Cockpit(
       this.shared,
       craft.cabin,
@@ -446,6 +451,8 @@ export class WorldView {
     // See-through parts come last: the world behind them is there by then.
     add('aircraft', 40, [this.aircraft.glass], world);
     add('aircraft', 41, [this.aircraft.disc], world);
+    add('aircraft', 43, [this.ghost.depth, this.ghost.light], world);
+    this.scene.add(this.ghost.group);
     this.aircraft.glow.renderOrder = 42;
     this.aircraft.glow.onBeforeRender = this.aircraft.disc.onBeforeRender;
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
@@ -617,6 +624,22 @@ export class WorldView {
     if (p.z > -0.05) return null;
     const half = Math.tan((this.camera.fov * Math.PI) / 360) * -p.z;
     return { x: 0.5 + p.x / half / this.camera.aspect / 2, y: 0.5 - p.y / half / 2 };
+  }
+
+  private showGhost({ ghost: g }: Shot, eye: THREE.Vector3): void {
+    const { ghost } = this;
+    ghost.show(g?.show ?? 0, g?.flaps ?? 0);
+    if (!g) return;
+    const at = this.frame.toLocal(g.at);
+    ghost.group.position.set(at.x - eye.x, at.y - eye.y, at.z - eye.z);
+    ghost.group.quaternion.copy(this.lean(at, g.attitude));
+  }
+
+  /** Where a place lies in the last picture: 0 to 1 from the top left, or null. */
+  locate(g: Geo): { x: number; y: number } | null {
+    const at = this.frame.toLocal(g);
+    const { x, y, z } = this.lastEye;
+    return this.project({ x: at.x - x, y: at.y - y, z: at.z - z });
   }
 
   /** What lies in the cockpit at a place of the picture, 0 to 1 from the top left. */
@@ -862,6 +885,7 @@ export class WorldView {
     aircraft.group.updateMatrixWorld();
     aircraft.update(shot.inside);
     aircraft.over.value = shot.aircraft.over;
+    this.showGhost(shot, eye);
     const { cockpit } = this;
     cockpit.group.visible = shot.inside;
     if (shot.inside) {
@@ -1135,6 +1159,7 @@ export class WorldView {
     this.boats.dispose();
     this.lamps.dispose();
     this.aircraft.dispose();
+    this.ghost.dispose();
     this.final.dispose();
     this.target?.dispose();
     this.renderer.dispose();

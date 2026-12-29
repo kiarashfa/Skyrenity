@@ -12,6 +12,9 @@ const IN = 12;
 /** Speed for the time a flight takes, kt, and minutes to climb and to join the pattern. */
 const CRUISE = 120;
 const AROUND = 3;
+/** An approach begins between these ways before the threshold, m. */
+const NEAREST = 900;
+const FARTHEST = 20_000;
 
 /** A place where a flight can begin. Airports are also places where it can end. */
 export interface Spot {
@@ -63,6 +66,8 @@ export interface FlightPlan {
   /** Name of a runway, or null for the one into the wind. */
   runway: string | null;
   to: string | null;
+  /** The flight begins on the way down to that runway, so many meters before its threshold. */
+  final: number | null;
 }
 
 /** Wind along a direction and across it, kt; along is positive from ahead. */
@@ -95,6 +100,10 @@ export function runwayOf(plan: FlightPlan, wind: Wind): RunwayChoice | null {
 /** Where and how the aircraft begins. */
 export function startOf(plan: FlightPlan, wind: Wind): Start {
   const r = runwayOf(plan, wind);
+  if (r && plan.final) {
+    const strip = STRIPS.find((s) => s.airport === plan.from && s.name === r.name);
+    if (strip) return approachTo(strip, plan.final);
+  }
   if (!r) return STARTS[plan.from as (typeof AIR)[number][0]] ?? STARTS.gate;
   const course = r.course * DEG;
   const at = geoDeg(r.lat, r.lon, r.elevationFt * FT);
@@ -145,10 +154,13 @@ export function readPlan(stored: unknown): FlightPlan {
   const from = spotOf(p.from ?? null)?.id ?? 'gate';
   const ends = spotOf(from)?.airport?.runways.flatMap((r) => r.ends.map((e) => e.name)) ?? [];
   const to = spotOf(p.to ?? null);
+  const runway = ends.find((n) => n === p.runway) ?? null;
+  const far = runway && typeof p.final === 'number' && Number.isFinite(p.final) ? p.final : null;
   return {
     from,
-    runway: ends.find((n) => n === p.runway) ?? null,
+    runway,
     to: to?.airport && to.id !== from ? to.id : null,
+    final: far && Math.max(NEAREST, Math.min(FARTHEST, far)),
   };
 }
 

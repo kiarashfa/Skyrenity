@@ -37,6 +37,8 @@
     /** Engine off at the start. */
     cold: boolean;
     paint: string;
+    /** This flight came with a link or a file. */
+    shared: { text: string } | null;
     onpart: (part: SetupPart) => void;
     onplan: (change: Partial<FlightPlan>) => void;
     onhour: (hour: number) => void;
@@ -47,6 +49,10 @@
     /** The list points at a place. */
     onover: (id: string | null) => void;
     onfly: () => void;
+    onshare: () => void;
+    onfile: (file: File | undefined) => void;
+    /** Leaves the shared flight for the own plan. */
+    ondrop: () => void;
   }
   let p: Props = $props();
 
@@ -96,9 +102,14 @@
   const summary = $derived(
     to
       ? `${wayBetween(from, to).nm.toFixed(0)} nautical miles, about ${minutesOf(from, to, p.wind)} minutes`
-      : runway
-        ? `Runway ${runway.name}, ${nice(runway.lengthFt)} ft`
-        : from.text,
+      : runway && p.plan.final
+        ? `Runway ${runway.name}, ${(p.plan.final / 1852).toFixed(1)} miles before it`
+        : runway
+          ? `Runway ${runway.name}, ${nice(runway.lengthFt)} ft`
+          : from.text,
+  );
+  const title = $derived(
+    p.plan.final ? `Approach to ${from.name}` : `${from.name}${to ? ` to ${to.name}` : ''}`,
   );
 </script>
 
@@ -162,7 +173,7 @@
           <button
             type="button"
             class="item"
-            aria-pressed={r.name === runway?.name}
+            aria-pressed={r.name === runway?.name && !p.plan.final}
             onclick={() => p.onplan({ runway: r.name })}
           >
             <b>{r.name}</b><small>{breeze(r.course)}</small>
@@ -212,8 +223,30 @@
 </section>
 <div class="sum">
   <button type="button" class="go" data-first onclick={p.onfly}>Fly</button>
-  <p class="panel"><b>{from.name}{to ? ` to ${to.name}` : ''}</b>{summary}</p>
+  <div class="panel what">
+    <p><b>{title}</b>{summary}</p>
+    <div class="give">
+      <button type="button" class="plain" onclick={p.onshare}>Share</button>
+      <label class="plain">
+        Open a file
+        <input
+          type="file"
+          accept=".json,application/json"
+          onchange={(e) => {
+            p.onfile(e.currentTarget.files?.[0]);
+            e.currentTarget.value = '';
+          }}
+        />
+      </label>
+    </div>
+  </div>
 </div>
+{#if p.shared}
+  <div class="shared panel" role="status">
+    <p><b>Shared with you</b>{p.shared.text}</p>
+    <button type="button" class="plain" onclick={p.ondrop}>Your own plan</button>
+  </div>
+{/if}
 <div class="sundial panel"><Sun hour={p.hour} onpick={p.onhour} /></div>
 
 <style>
@@ -306,15 +339,62 @@
     align-items: stretch;
   }
   .go {
+    flex: none;
     width: 150px;
     height: 66px;
     font-size: 26px;
   }
-  .sum p {
-    padding: 9px 18px 10px;
+  .what {
+    display: flex;
+    gap: 22px;
+    align-items: center;
+    padding: 9px 12px 10px 18px;
     border-radius: var(--r-button);
+  }
+  .sum p,
+  .shared p {
     font-size: 16px;
     line-height: 1.35;
+  }
+  .give {
+    display: flex;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .give label {
+    cursor: pointer;
+  }
+  .give label:hover {
+    background: var(--field);
+  }
+  .give label:focus-within {
+    outline: 2px solid var(--amber);
+    outline-offset: 2px;
+  }
+  .give input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+  .shared {
+    position: absolute;
+    top: 40px;
+    left: 50%;
+    z-index: 3;
+    display: flex;
+    gap: 22px;
+    align-items: center;
+    padding: 9px 12px 10px 18px;
+    border-radius: var(--r-button);
+    translate: -50% 0;
+  }
+  .shared b {
+    display: block;
+    font-weight: 600;
+  }
+  .shared .plain {
+    white-space: nowrap;
   }
   .sum b {
     display: block;
@@ -339,9 +419,36 @@
       bottom: 14px;
       left: 14px;
     }
+    .go {
+      width: 92px;
+      height: auto;
+      min-height: 66px;
+    }
+    .what {
+      flex: 1;
+      gap: 10px;
+      justify-content: space-between;
+      min-width: 0;
+      padding-left: 13px;
+    }
+    .what b {
+      font-size: 18px;
+    }
+    /* Files are for computers; a phone opens the link. */
+    .give label {
+      display: none;
+    }
+    .shared {
+      top: auto;
+      right: 14px;
+      bottom: 232px;
+      left: 14px;
+      justify-content: space-between;
+      translate: none;
+    }
     .sundial {
       right: 14px;
-      bottom: 104px;
+      bottom: 132px;
       left: 14px;
     }
     .spots {

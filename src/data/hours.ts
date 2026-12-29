@@ -12,5 +12,8 @@ export const HOURS = [
   { id: NOW, name: 'Now', up: 0 },
 ] as const;
 
+const DAY = Date.UTC(2026, 5, 21);
 export const timeOf = (hour: number): number =>
-  hour === NOW ? Date.now() : Date.UTC(2026, 5, 21) + hour * 3_600_000;
+  hour === NOW ? Date.now() : DAY + hour * 3_600_000;
+/** The other way round. A day that is over keeps its light, also in years. */
+export const hourOf = (utc: number): number => Math.round((utc - DAY) / 36_000) / 100;

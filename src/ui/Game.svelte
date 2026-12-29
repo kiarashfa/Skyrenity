@@ -25,13 +25,17 @@
     type ViewSettings,
   } from '../camera/settings.ts';
   import { CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
-  import { HOURS, timeOf } from '../data/hours.ts';
+  import { type FlightSetup, readFlight, readFlightFile } from '../app/flight-link.ts';
+  import { saveFile } from '../app/save-file.ts';
+  import { hourOf, HOURS, NOW, timeOf } from '../data/hours.ts';
   import { SKY_LIST } from '../data/skies.ts';
   import { load, save } from '../platform/store.ts';
   import { readSwitches, type Switches } from '../platform/switches.ts';
   import { DEG } from '../sim/math/geo.ts';
   import { askLive } from '../world/live-weather.ts';
-  import { fromOwn, readChoice, type WeatherChoice } from '../world/own-weather.ts';
+  import { fromOwn, readChoice, toOwn, type WeatherChoice } from '../world/own-weather.ts';
+  import { Ghost } from '../game/ghost.ts';
+  import type { Help } from '../sim/flight/help.ts';
   import { SKIES, type Weather } from '../world/weather.ts';
   import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
   import type { Landed } from '../game/flight-watch.ts';
@@ -55,6 +59,7 @@
   import Ring from './Ring.svelte';
   import Settings from './Settings.svelte';
   import Setup, { type SetupPart } from './Setup.svelte';
+  import Share, { type Sharing } from './Share.svelte';
   import StationPanel from './Stations.svelte';
   import WeatherPicker from './Weather.svelte';
 
@@ -93,6 +98,16 @@
   let sound = $state<SoundSettings>({ on: true, volume: 0.7 });
   let part = $state<SetupPart>('from');
   let over = $state<string | null>(null);
+  /** A flight that came with a link or a file, until something else is planned. */
+  let shared = $state.raw<{ ghost: Ghost | null; points: number | null; text: string } | null>(
+    null,
+  );
+  /** Its help for the pilot, for this flight only. */
+  let givenHelp = $state<Help | null>(null);
+  /** The own flight, on its way into a link. */
+  let sharing = $state.raw<Sharing | null>(null);
+  let rival = $state<HTMLElement>();
+  let rivalFar = $state<HTMLElement>();
 
   let root = $state<HTMLElement>();
   let mapCanvas = $state<HTMLCanvasElement>();
@@ -291,6 +306,7 @@
   }
 
   function back() {
+    if (sharing) return closeShare();
     if (falling) return skip?.();
     if (moving) return stage?.stop();
     if (screen === 'setup') void toHome();
@@ -376,16 +392,7 @@
     const file = await simulator.takePicture(3840, words).catch(() => null);
     busy = false;
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    const link = document.createElement('a');
-    const two = (v: number) => String(v).padStart(2, '0');
-    const d = new Date();
-    const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
-    const time = `${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
-    link.href = url;
-    link.download = `skyrenity-${day}-${time}.jpg`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 20_000);
+    saveFile(file, 'skyrenity', 'jpg');
   }
   /** Where the aircraft is, in words. */
   const caption = $derived.by(() => {
@@ -449,13 +456,17 @@
     stage?.close();
     watch(simulator.began + landed.landing.t - 25);
   }
-  function flyAgain() {
+  function flyAgain(ghost?: Ghost | null) {
     const strip = landed?.strip;
     if (!strip || !simulator) return;
     landed = null;
     plan = { ...plan, to: null };
-    simulator.approach(strip);
+    simulator.approach(strip, ghost);
     intoFlight();
+  }
+  function flyAgainst() {
+    const own = landed && simulator?.landingPath(landed);
+    flyAgain(own ? Ghost.of(own.path) : null);
   }
 
   function showLanding() {
@@ -477,10 +488,124 @@
     debrief?.tell();
   }
 
+  // ---- Shared flights ------------------------------------------------------------------------------
+
+  /** Opens a flight from a link or a file. What it brings is kept only when somebody changes it. */
+  async function openFlight(text: string) {
+    const f = await readFlight(text);
+    if (!f) return false;
+    if (f === 'newer') {
+      const words = 'This flight needs a newer version. Reload the page, then open it again.';
+      shared = { ghost: null, points: null, text: words };
+      return true;
+    }
+    const { setup, ghost, points, damaged } = f;
+    ({ plan, hour, weather, cold, paint } = setup);
+    givenHelp = setup.help;
+    const words = damaged
+      ? 'The ghost in it is damaged. The flight itself works.'
+      : !ghost
+        ? 'It is ready to fly.'
+        : points === null
+          ? `With a ghost to fly against, ${clock(ghost.end)} long.`
+          : `With a ghost to fly against: ${points} points.`;
+    shared = { ghost, points, text: words };
+    // Out of the address, but still there after the page is loaded again.
+    history.replaceState({ flight: text }, '', location.pathname + location.search);
+    if (stage && screen === 'setup') {
+      shine();
+      void chart(1.6);
+    }
+    return true;
+  }
+  const clock = (t: number) =>
+    `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+  function forgetShared() {
+    if (!shared) return;
+    shared = givenHelp = null;
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  /** Back to what the player had planned. */
+  function dropShared() {
+    forgetShared();
+    loadPlan();
+    shine();
+    void chart(1.6);
+  }
+  function loadPlan() {
+    weather = readChoice(load('weather'));
+    const kept = (load('flight') ?? {}) as Record<string, unknown>;
+    plan = readPlan(kept);
+    hour = HOURS.find((h) => h.id === kept['hour'])?.id ?? 26.2;
+    cold = kept['cold'] === true;
+    paint = CARDINAL_PAINT.find((p) => p.id === kept['paint'])?.id ?? CARDINAL_PAINT[0]!.id;
+  }
+  async function openFile(file: File | undefined) {
+    if (!file || screen !== 'setup' || moving) return;
+    // No flight is that large; reading it would only take long.
+    const text = file.size < 2e6 ? readFlightFile(await file.text()) : null;
+    if (!text || !(await openFlight(text))) {
+      shared = { ghost: null, points: null, text: 'This file holds no shared flight.' };
+    }
+  }
+
+  /** The flight in words: way, hour and sky. */
+  function wordsOf({ plan: p, hour: h, weather: w }: FlightSetup) {
+    const [from, to] = [spotOf(p.from)!.name, spotOf(p.to)?.name];
+    const start = p.final ? `Approach to ${from}` : to ? `${from} to ${to}` : from;
+    const when = HOURS.find((x) => x.id === h)?.name;
+    const sky = { own: 'own weather', live: 'live weather', preset: nameOf(w) }[w.source];
+    return [p.runway ? `${start}, runway ${p.runway}` : start, when, sky]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  function offer(title: string, setup: FlightSetup, ghost: Ghost | null, points: number | null) {
+    sharing = { title, text: wordsOf(setup), setup: $state.snapshot(setup), ghost, points };
+  }
+  const planned = (): FlightSetup => ({
+    ...{ plan, hour, weather, cold, paint },
+    help: givenHelp ?? prefs.help,
+  });
+  /** The present flight as it began, with the weather it really has. */
+  function flown(): FlightSetup {
+    const s = simulator!;
+    const { plan: p, utc, cold: dark } = s.beganWith;
+    return {
+      ...planned(),
+      ...{ plan: p, cold: dark, help: { ...s.help } },
+      hour: hour === NOW ? hourOf(utc) : hour,
+      weather:
+        weather.source === 'live' ? { ...weather, source: 'own', own: toOwn(s.weather) } : weather,
+    };
+  }
+  const sharePlan = () => offer('Share this flight', planned(), null, null);
+  function shareFlight() {
+    if (simulator) offer('Share this flight', flown(), Ghost.of(simulator.path), null);
+  }
+  function shareLanding() {
+    const way = landed && simulator?.landingPath(landed);
+    if (!way) return shareFlight();
+    const { strip } = landed!;
+    const setup = flown();
+    setup.plan = { from: strip!.airport, runway: strip!.name, to: null, final: way.final };
+    setup.cold = false;
+    offer('Share this landing', setup, Ghost.of(way.path), points?.total ?? null);
+  }
+  function closeShare() {
+    sharing = null;
+    void tick().then(() => root?.querySelector<HTMLElement>('[data-first]')?.focus());
+  }
+
   // ---- Choices ------------------------------------------------------------------------------------
 
   const keepPlan = () => save('flight', { ...$state.snapshot(plan), hour, cold, paint });
   function setPlan(change: Partial<FlightPlan>) {
+    // Another start is another flight, and the ghost does not belong to it.
+    if (change.from || change.runway) {
+      change.final = null;
+      forgetShared();
+    }
     plan = { ...plan, ...change };
     keepPlan();
     if (stage) stage.swing = true;
@@ -488,6 +613,8 @@
   }
   function setPrefs(change: Partial<Prefs>) {
     prefs = { ...prefs, ...change };
+    // What one picks oneself counts from then on.
+    if (change.help) givenHelp = null;
     savePrefs($state.snapshot(prefs));
     if (!simulator) return;
     if (change.help) simulator.setHelp($state.snapshot(prefs.help));
@@ -592,11 +719,13 @@
               from: from.id,
               runway: runwayOf(plan, windOf(sky))?.name ?? null,
               to: plan.to,
+              final: plan.final,
             },
+            ghost: shared?.ghost ?? null,
             sky: weather.source === 'preset' ? weather.id : weather.source,
             timeUtc: timeOf(hour),
             mouse: prefs.mouse,
-            help: { ...$state.snapshot(prefs.help) },
+            help: { ...$state.snapshot(givenHelp ?? prefs.help) },
             ...{ weather: sky, live: weather.source === 'live' },
             cold: cold && start.flying === null,
           },
@@ -604,6 +733,7 @@
             hud: (h) => (hud = h),
             // These two are moved directly: this happens for every picture.
             gauge: (g: Gauge) => ring?.move(g),
+            ghost: showRival,
             aim: (at, yoke) => {
               if (!aim || !middle) return;
               middle.style.opacity = at && yoke ? '1' : '0';
@@ -683,6 +813,24 @@
     skip = null;
     s.fall(null);
     falling = false;
+  }
+
+  /** The ghost has a tag, because far away it is only a dot. */
+  function showRival(at: { x: number; y: number; meters: number } | null) {
+    if (!rival) return;
+    const near = !at || at.meters < 120 || (step === 0 && !hud?.inside && screen === 'flight');
+    rival.style.opacity = near ? '0' : '1';
+    if (!at || near) return;
+    rival.style.translate = `${at.x * 100}cqw ${at.y * 100}cqh`;
+    const far = wayText(at.meters);
+    if (rivalFar!.textContent !== far) rivalFar!.textContent = far;
+  }
+  function wayText(m: number) {
+    if (prefs.units === 'metric') {
+      return m < 950 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`;
+    }
+    const nm = m / 1852;
+    return nm < 0.45 ? `${Math.round(m / 0.3048 / 50) * 50} ft` : `${nm.toFixed(1)} nm`;
   }
 
   function aloft(s: Simulator, dark: boolean) {
@@ -826,12 +974,19 @@
     }
   }
 
+  $effect(() => {
+    // Whoever flies on has done with it.
+    if (screen === 'flight' && !paused) sharing = null;
+  });
+
   // The menu opens with what the keys have changed in flight.
   $effect(() => {
     if (!paused) return;
     untrack(() => {
       const s = simulator;
-      if (s) prefs = { ...prefs, help: { ...s.help }, mouse: s.mouse };
+      if (s && givenHelp) givenHelp = { ...s.help };
+      else if (s) prefs = { ...prefs, help: { ...s.help } };
+      if (s) prefs = { ...prefs, mouse: s.mouse };
       document.exitPointerLock?.();
       void tick().then(() => root?.querySelector<HTMLElement>('[data-first]')?.focus());
     });
@@ -844,12 +999,7 @@
     prefs = loadPrefs(prefersCalm());
     view = loadView();
     sound = loadSettings();
-    weather = readChoice(load('weather'));
-    const kept = (load('flight') ?? {}) as Record<string, unknown>;
-    plan = readPlan(kept);
-    hour = HOURS.find((h) => h.id === kept['hour'])?.id ?? 26.2;
-    cold = kept['cold'] === true;
-    paint = CARDINAL_PAINT.find((p) => p.id === kept['paint'])?.id ?? paint;
+    loadPlan();
 
     const measure = () => {
       size = { w: root!.clientWidth, h: root!.clientHeight };
@@ -866,7 +1016,13 @@
         (screen === 'flight' ? paused || ended : screen !== 'loading'),
       back,
     });
+    const linked = () => {
+      if (location.hash && screen === 'setup') void openFlight(location.hash.slice(1));
+    };
+    window.addEventListener('hashchange', linked);
     const walk = () => {
+      // A link that was pasted into the address is no way back.
+      if (location.hash && screen === 'setup') return;
       const to = location.pathname.endsWith('/fly/') ? 'setup' : 'home';
       if (screen === 'loading' || screen === 'flight') return location.reload();
       if (to === 'setup') void toSetup(false);
@@ -884,6 +1040,9 @@
       void fly(s);
     } else {
       openMap(begin === 'setup');
+      const kept = (history.state as { flight?: unknown } | null)?.flight;
+      const text = location.hash.slice(1) || kept;
+      if (begin === 'setup' && typeof text === 'string') void openFlight(text);
       if (begin === 'home') playFilm();
       const look = setInterval(() => {
         if (screen === 'loading') return;
@@ -895,6 +1054,7 @@
       window.removeEventListener('resize', measure);
       window.removeEventListener('keydown', keys);
       window.removeEventListener('popstate', walk);
+      window.removeEventListener('hashchange', linked);
       leave();
       stage?.close();
       simulator?.dispose();
@@ -906,6 +1066,14 @@
   class="game"
   data-screen={screen}
   bind:this={root}
+  ondragover={(e) => {
+    if (screen === 'setup') e.preventDefault();
+  }}
+  ondrop={(e) => {
+    if (screen !== 'setup') return;
+    e.preventDefault();
+    void openFile(e.dataTransfer?.files[0]);
+  }}
   style:--scale={scale}
   style:--ring={Math.min(size.h / 900, size.w / 1200)}
 >
@@ -996,7 +1164,8 @@
         {weather}
         {cold}
         {paint}
-        help={prefs.help}
+        {shared}
+        help={givenHelp ?? prefs.help}
         onpart={(id) => (part = id)}
         onplan={setPlan}
         onhour={setHour}
@@ -1011,6 +1180,9 @@
           keepPlan();
         }}
         onover={(id) => (over = id)}
+        onshare={sharePlan}
+        onfile={(f) => void openFile(f)}
+        ondrop={dropShared}
         onfly={start}
       />
     {:else if screen === 'settings'}
@@ -1053,7 +1225,9 @@
       units={prefs.units}
       open={!!hud && !hud.over}
       onmoment={(m) => landed?.strip && stage?.standOn(landed.strip, m)}
-      onagain={flyAgain}
+      onagain={() => flyAgain()}
+      onghost={flyAgainst}
+      onshare={shareLanding}
       onwatch={watchLanding}
       onflyon={intoFlight}
       ondone={end}
@@ -1103,6 +1277,13 @@
     <div class="bars" aria-hidden="true"></div>
   {/if}
   <div class="glass" aria-hidden="true">
+    <div
+      class="rival"
+      bind:this={rival}
+      hidden={!(screen === 'replay' || (screen === 'flight' && !paused && !ended))}
+    >
+      <i></i><span>Ghost</span> <b bind:this={rivalFar}></b>
+    </div>
     <div class="aim" bind:this={aim} hidden={screen !== 'flight'}></div>
     <div class="middle" bind:this={middle} hidden={screen !== 'flight'}></div>
   </div>
@@ -1204,8 +1385,9 @@
           {base}
           {hour}
           {weather}
-          help={prefs.help}
+          help={givenHelp ?? prefs.help}
           {news}
+          onshare={shareFlight}
           onresume={() => simulator?.pause(false)}
           onagain={() => simulator?.again()}
           past={simulator?.past ?? 0}
@@ -1257,6 +1439,11 @@
 
   {#if screen === 'report' && report}
     <pre class="stats" id="report">{JSON.stringify(report, null, 1)}</pre>
+  {/if}
+  {#if sharing && (screen !== 'flight' || paused)}
+    <div class="ui">
+      <Share {sharing} address={`${location.origin}${ADDRESS.setup}`} ondone={closeShare} />
+    </div>
   {/if}
 </main>
 
@@ -1329,6 +1516,30 @@
       0 0 0 1px #0008,
       inset 0 0 0 1px #0008;
     opacity: 0;
+  }
+  .rival {
+    position: absolute;
+    top: -46px;
+    left: 0;
+    padding: 1px 9px 3px;
+    border-radius: var(--r-item);
+    background: #0f181c8c;
+    color: #b9f7e3;
+    font-size: calc(14px * var(--scale));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateX(-50%);
+  }
+  .rival i {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    height: 10px;
+    border-left: 1px solid #b9f7e399;
+  }
+  .rival b {
+    font-weight: 600;
   }
   .middle {
     position: absolute;

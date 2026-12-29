@@ -52,6 +52,30 @@ test('a flight is planned by typing, and kept for the next visit', async ({ page
   await expect(button(page, 'Sunset')).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('a shared link opens the same flight, and leaves the own plan alone', async ({ page }) => {
+  await ready(page);
+  await page.getByRole('button', { name: /^San Carlos/ }).click();
+  await button(page, 'Night').click();
+  await button(page, 'Share').click();
+  const link = await page.getByRole('textbox', { name: 'Link' }).inputValue();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Golden Gate/ }).click();
+  await button(page, 'Noon').click();
+  const other = await page.context().newPage();
+  await other.goto(link);
+  await expect(other.locator('.shared')).toContainText('Shared with you');
+  await expect(other.locator('.sum')).toContainText('San Carlos');
+  await expect(button(other, 'Night')).toHaveAttribute('aria-pressed', 'true');
+  expect(new URL(other.url()).hash).toBe('');
+  const found = await new AxeBuilder({ page: other }).analyze();
+  expect(found.violations.map((v) => v.id)).toEqual([]);
+  await button(other, 'Your own plan').click();
+  await expect(other.locator('.shared')).toHaveCount(0);
+  await expect(other.locator('.sum')).toContainText('Golden Gate');
+  await expect(button(other, 'Noon')).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('the engine can be off on the ground only', async ({ page }) => {
   await ready(page);
   const engine = page.getByRole('combobox', { name: 'Engine' });

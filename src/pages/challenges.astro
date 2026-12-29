@@ -1,0 +1,12 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Game from '../ui/Game.svelte';
+---
+
+<BaseLayout
+  title="Challenges · Skyrenity"
+  description="Twelve challenges over San Francisco Bay with medals to win, and a new one every day and every week."
+  bare
+>
+  <Game begin="challenges" client:load />
+</BaseLayout>

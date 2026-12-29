@@ -14,7 +14,11 @@
     type Wind,
     windOf,
   } from '../app/flight-plan.ts';
-  import type { Gauge, Hint, HudState, Progress, Simulator } from '../app/simulator.ts';
+  import type { Finished, Gauge, Hint, HudState, Progress, Simulator } from '../app/simulator.ts';
+  import { prepareTask, setupOfTask } from '../app/task.ts';
+  import { CHALLENGES } from '../data/challenges.ts';
+  import { dayOf, weekOf } from '../game/daily.ts';
+  import { levelFor } from '../sim/flight/help.ts';
   import { loadSettings, type SoundSettings } from '../audio/settings.ts';
   import { type Effects, effectsOf } from '../camera/effects.ts';
   import {
@@ -25,7 +29,13 @@
     type ViewSettings,
   } from '../camera/settings.ts';
   import { CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
-  import { type FlightSetup, readFlight, readFlightFile } from '../app/flight-link.ts';
+  import {
+    type FlightSetup,
+    ghostText,
+    readFlight,
+    readFlightFile,
+    readGhost,
+  } from '../app/flight-link.ts';
   import { saveFile } from '../app/save-file.ts';
   import { hourOf, HOURS, NOW, timeOf } from '../data/hours.ts';
   import { SKY_LIST } from '../data/skies.ts';
@@ -41,13 +51,22 @@
   import type { Landed } from '../game/flight-watch.ts';
   import { scoreLanding } from '../game/landing.ts';
   import { type Fault, faultOf } from '../game/fault.ts';
-  import { flightsOf, join, lessonsOf, readEntry, triesOf } from '../game/logbook.ts';
+  import {
+    bestOf,
+    type Flight,
+    flightsOf,
+    join,
+    lessonsOf,
+    readEntry,
+    triesOf,
+  } from '../game/logbook.ts';
   import { planOf, prepare, setupOf } from '../app/school.ts';
   import { LESSONS } from '../data/lessons.ts';
   import type { Lesson } from '../game/lesson.ts';
   import { allFlights } from '../platform/records.ts';
   import { DRAWINGS } from '../data/drawings.ts';
   import Briefing from './Briefing.svelte';
+  import Challenges, { type Chosen } from './Challenges.svelte';
   import CheckPanel from './Checklist.svelte';
   import Debrief from './Debrief.svelte';
   import FailurePanel from './Failures.svelte';
@@ -62,12 +81,14 @@
   import PicturePicker from './Picture.svelte';
   import Pins from './Pins.svelte';
   import { loadPrefs, type Prefs, readPrefs, savePrefs, STEPS, TEXT_SIZE } from './prefs.ts';
+  import Result from './Result.svelte';
   import Ring from './Ring.svelte';
   import Settings from './Settings.svelte';
   import Setup, { type SetupPart } from './Setup.svelte';
   import School from './School.svelte';
   import Share, { type Sharing } from './Share.svelte';
   import Keys from './parts/Keys.svelte';
+  import Task from './Task.svelte';
   import Teacher from './Teacher.svelte';
   import Tries from './Tries.svelte';
   import StationPanel from './Stations.svelte';
@@ -77,6 +98,7 @@
     | 'home'
     | 'setup'
     | 'school'
+    | 'challenges'
     | 'settings'
     | 'loading'
     | 'flight'
@@ -86,7 +108,9 @@
     | 'report'
     | 'message';
 
-  let { begin }: { begin: 'home' | 'setup' | 'school' } = $props();
+  /** Pages with something to choose on the map. */
+  type Mapped = 'setup' | 'school' | 'challenges';
+  let { begin }: { begin: 'home' | Mapped } = $props();
 
   const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
   const NOTHING: Progress = { loaded: 0, network: 0, total: 50, stage: 'files' };
@@ -126,6 +150,16 @@
   /** The drawing before a lesson is open. */
   let briefing = $state(false);
   let passed = $state.raw<ReadonlySet<string>>(new Set());
+  /** The challenge that is open, those of today and this week, and whether the flight is one. */
+  let today = $state.raw(dayOf(CHALLENGES, new Date()));
+  let week = $state.raw(weekOf(CHALLENGES, new Date()));
+  let chosenTask = $state.raw<Chosen>({ task: today.challenge, key: today.key });
+  let tasked = $state(false);
+  let counts = $state(false);
+  let flights = $state.raw<Flight[]>([]);
+  /** How the challenge ended, and the best points before it. */
+  let finished = $state.raw<Finished | null>(null);
+  let bestTask = $state.raw<{ points: number; ghost: Ghost | null } | null>(null);
   let rivalFar = $state<HTMLElement>();
 
   let root = $state<HTMLElement>();
@@ -180,14 +214,18 @@
   const asked = $derived(
     screen === 'flight' &&
       !hud?.over &&
-      !!hud?.lesson &&
-      ['talk', 'missed', 'passed'].includes(hud.lesson.phase),
+      ((!!hud?.lesson && ['talk', 'missed', 'passed'].includes(hud.lesson.phase)) ||
+        (!!hud?.task && hud.task.phase !== 'fly')),
   );
   /** The map with something to choose on it. */
-  const mapped = $derived(screen === 'setup' || screen === 'school');
+  const mapped = $derived(['setup', 'school', 'challenges'].includes(screen));
+  /** The page to which the flight goes back, by the name that buttons give it. */
+  const homeName = $derived(taught ? 'school' : tasked ? 'challenges' : 'map');
   // A lesson speaks of speed, height and compass: outside they have to be there.
-  const step = $derived(hud?.inside ? prefs.inside : Math.max(prefs.outside, hud?.lesson ? 2 : 0));
-  const units = $derived(hud?.lesson ? 'aviation' : prefs.units);
+  const step = $derived(
+    hud?.inside ? prefs.inside : Math.max(prefs.outside, hud?.lesson || hud?.task ? 2 : 0),
+  );
+  const units = $derived(hud?.lesson || hud?.task ? 'aviation' : prefs.units);
   const calm = () => prefs.moves === 'less';
   /** The whole interface grows with the window. */
   const scale = $derived(
@@ -223,7 +261,12 @@
     const a = spotOf(plan.from)!;
     const b = spotOf(plan.to);
     const from = r.at(a.lat, a.lon);
-    const start = screen === 'school' ? prepare(lesson).start : startOf(plan, wind);
+    const start =
+      screen === 'school'
+        ? prepare(lesson).start
+        : screen === 'challenges'
+          ? prepareTask(chosenTask.task).start
+          : startOf(plan, wind);
     const h = start.at.height;
     Object.assign(r.craft, {
       ...from,
@@ -235,7 +278,7 @@
     r.route(b ? { ...from, h } : null, b ? r.at(b.lat, b.lon) : null);
     const left = size.w > 720 ? 480 * scale : 0;
     const sight = stage.sightOf(plan.from, plan.to, { left, bottom: 90 * scale });
-    if (screen === 'school') {
+    if (screen !== 'setup') {
       // A lesson begins somewhere of its own, and a card stands at the right.
       const right = size.w > 1000 ? 390 * scale : 0;
       const at = r.at(start.at.lat / DEG, start.at.lon / DEG);
@@ -286,9 +329,13 @@
 
   // ---- From page to page --------------------------------------------------------------------------
 
-  const ADDRESS = { home: base, setup: `${base}fly/`, school: `${base}school/` };
+  const ADDRESS = {
+    ...{ home: base, setup: `${base}fly/`, school: `${base}school/` },
+    challenges: `${base}challenges/`,
+  };
   const TITLE = {
     ...{ home: 'Skyrenity', setup: 'Fly · Skyrenity', school: 'Flight School · Skyrenity' },
+    challenges: 'Challenges · Skyrenity',
   };
   function address(to: keyof typeof ADDRESS, push: boolean) {
     document.title = TITLE[to];
@@ -304,13 +351,14 @@
     }
   }
 
-  async function toSetup(push = true, to: 'setup' | 'school' = 'setup') {
+  async function toSetup(push = true, to: Mapped = 'setup') {
     if (moving) return;
     if (screen === 'home') await mapReady();
     moving = true;
     address(to, push);
     if (to === 'school') openSchool();
-    else if (screen === 'school') loadPlan();
+    else if (to === 'challenges') openChallenges();
+    else if (screen !== 'setup') loadPlan();
     shine(true);
     if (screen === 'home') {
       await stage?.rise(() => film?.style.setProperty('opacity', '0'));
@@ -328,7 +376,7 @@
     if (moving) return;
     address('home', push);
     if (screen === 'settings') return show('home');
-    if (screen === 'school') loadPlan();
+    if (screen !== 'setup') loadPlan();
     moving = true;
     if (stage) stage.swing = false;
     await stage?.sink();
@@ -484,7 +532,7 @@
       void readTries(l);
     }
     // In a lesson its own words come first; the landing is still in the pause.
-    newLanding = !hud?.lesson;
+    newLanding = !hud?.lesson && !hud?.task;
     seen = false;
     clearTimeout(fading);
     // Whoever practices decides alone when to go on.
@@ -578,7 +626,8 @@
   );
   async function readPassed() {
     const raw = await allFlights().catch(() => []);
-    passed = lessonsOf(flightsOf(raw.flatMap((r) => readEntry(r) ?? [])));
+    flights = flightsOf(raw.flatMap((r) => readEntry(r) ?? []));
+    passed = lessonsOf(flights);
   }
   /** The map shows a lesson with its own place, hour and weather. */
   function openSchool() {
@@ -619,6 +668,9 @@
   }
   $effect(() => {
     const on = asked && !paused;
+    // One question may follow another: the result, and then the next start.
+    void hud?.task?.phase;
+    void finished;
     void tick().then(() => {
       if (on) root?.querySelector<HTMLElement>('[data-layer] [data-first]')?.focus();
       else if (screen === 'flight' && !paused && !ended && !changing) {
@@ -626,6 +678,62 @@
       }
     });
   });
+
+  // ---- Challenges ---------------------------------------------------------------------------------
+
+  const challengeText = $derived(`Today: ${today.challenge.name.toLowerCase()}`);
+  /** The map shows a challenge with its own place, hour and weather. The help is the player's. */
+  function openChallenges() {
+    forgetShared();
+    const now = new Date();
+    [today, week] = [dayOf(CHALLENGES, now), weekOf(CHALLENGES, now)];
+    // Another day has begun, or another week.
+    if (chosenTask.key && ![today.key, week.key].includes(chosenTask.key)) {
+      chosenTask = { task: today.challenge, key: today.key };
+    }
+    const setup = setupOfTask(chosenTask.task, prefs.help, paint);
+    ({ plan, hour, weather, cold } = setup);
+    givenHelp = null;
+  }
+  function pickTask(c: Chosen) {
+    chosenTask = c;
+    openChallenges();
+    shine();
+    if (stage) stage.swing = true;
+    void chart(1.6);
+  }
+  async function startTask(counting: boolean) {
+    counts = counting;
+    const { task, key } = chosenTask;
+    const best = bestOf(flights, { id: task.id, level: levelFor(prefs.help), key });
+    const run = best?.run ? await readGhost(best.run) : null;
+    bestTask = best && { points: best.points!, ghost: run };
+    start();
+  }
+  /** A challenge is over: its result goes into the logbook, unless it was practice. */
+  async function hasFinished(r: Finished) {
+    finished = r;
+    const before = bestTask;
+    if (!r.valid) return;
+    const line: Finished['line'] = { ...r.line, points: r.points };
+    const better = !r.lost && (!before || r.points > before.points);
+    if (!r.lost || line.counts) simulator?.keepTask(line);
+    // The way takes a moment to pack; the result is safe already.
+    const mine = simulator;
+    const run = better && r.run ? await ghostText(r.run).catch(() => null) : null;
+    if (run && mine === simulator && finished === r) mine?.keepTask({ ...line, run });
+  }
+  /** Once more, from the pause, the result or a key: against the best run so far. */
+  function taskAgain() {
+    const r = finished;
+    if (r?.valid && !r.lost && (!bestTask || r.points > bestTask.points)) {
+      bestTask = { points: r.points, ghost: r.run };
+    }
+    finished = null;
+    counts = false;
+    landed = null;
+    simulator?.setGhost(chosenTask.task.leader ? undefined : (bestTask?.ghost ?? null));
+  }
 
   // ---- Shared flights ------------------------------------------------------------------------------
 
@@ -741,7 +849,11 @@
   // ---- Choices ------------------------------------------------------------------------------------
 
   /** What a lesson brings along is not the plan of the player. */
-  const keepPlan = () => taught || save('flight', { ...$state.snapshot(plan), hour, cold, paint });
+  const keepPlan = () =>
+    taught ||
+    tasked ||
+    screen === 'challenges' ||
+    save('flight', { ...$state.snapshot(plan), hour, cold, paint });
   function setPlan(change: Partial<FlightPlan>) {
     // Another start is another flight, and the ghost does not belong to it.
     if (change.from || change.runway || change.final !== undefined) {
@@ -782,7 +894,7 @@
   }
   function setWeather(c: WeatherChoice) {
     weather = c;
-    if (!taught) save('weather', $state.snapshot(c));
+    if (!taught && !tasked) save('weather', $state.snapshot(c));
     if (simulator) void change(c);
     else shine();
   }
@@ -829,7 +941,10 @@
     const plain = !!switches.bench || !!switches.at;
     if (moving || (!mapped && !plain)) return;
     const ready = screen === 'school' ? prepare(lesson) : null;
+    const task = screen === 'challenges' ? prepareTask(chosenTask.task) : null;
     taught = !!ready;
+    tasked = !!task;
+    finished = null;
     progress = NOTHING;
     share = 0;
     hud = null;
@@ -854,7 +969,7 @@
           : skyOf($state.snapshot(weather), spotOf(plan.from)!.lat, spotOf(plan.from)!.lon),
       ]);
       if (number !== flight || !canvas) return;
-      const start = ready?.start ?? startOf(plan, windOf(sky));
+      const start = ready?.start ?? task?.start ?? startOf(plan, windOf(sky));
       const from = spotOf(plan.from)!;
       const down = !plain && !calm() && !!stage?.ready;
       const up = new Promise<void>((ok) => {
@@ -869,8 +984,13 @@
               to: plan.to,
               final: plan.final,
             },
-            ghost: ready ? null : (shared?.ghost ?? null),
+            ghost: task
+              ? (task.leader ?? bestTask?.ghost ?? null)
+              : ready
+                ? null
+                : (shared?.ghost ?? null),
             lesson: ready,
+            challenge: task && { ready: task, key: chosenTask.key, counts },
             sky: weather.source === 'preset' ? weather.id : weather.source,
             timeUtc: timeOf(hour),
             mouse: prefs.mouse,
@@ -882,11 +1002,13 @@
             hud: (h) => {
               hud = h;
               if (training && landed && !simulator?.landings.length) tryAgain();
+              if (finished && h.task?.phase === 'ready') taskAgain();
             },
             // These two are moved directly: this happens for every picture.
             gauge: (g: Gauge) => ring?.move(g),
             ghost: showRival,
             sign: showSign,
+            finished: (r) => void hasFinished(r),
             passed: (id) => (passed = new Set([...passed, id])),
             aim: (at, yoke) => {
               if (!aim || !middle) return;
@@ -1036,9 +1158,11 @@
     drop();
     flight++;
     maps++;
+    if (tasked) await readPassed();
     if (taught) openSchool();
-    await show(taught ? 'school' : 'setup');
-    taught = false;
+    else if (tasked) openChallenges();
+    await show(taught ? 'school' : tasked ? 'challenges' : 'setup');
+    taught = tasked = false;
     openMap(true);
   }
 
@@ -1078,12 +1202,15 @@
     const s = readSwitches(location.search);
     if (prefs.rich) s.mode = 'rich';
     if (screen === 'school') s.view = lesson.view === 'inside' ? 'cockpit' : 'outside';
+    else if (chosenTask.task.view === 'inside' && screen === 'challenges') s.view = 'cockpit';
     else if (prefs.seat || (cold && spotOf(plan.from)?.airport)) s.view ??= 'cockpit';
     s.paint ??= paint;
     void fly(s);
   }
 
   function openWeather(on: boolean) {
+    // Weather and light of a challenge are the same for everybody.
+    if (on && hud?.task) return simulator?.tell('Not in a challenge');
     changing = on;
     // The mouse may belong to the aircraft; it is needed here now.
     if (on) document.exitPointerLock?.();
@@ -1169,6 +1296,7 @@
     sound = loadSettings();
     loadPlan();
     if (begin === 'school') openSchool();
+    if (begin === 'challenges') openChallenges();
     void readPassed().then(() => {
       if (screen !== 'school' || chosen) return;
       openSchool();
@@ -1201,7 +1329,9 @@
         ? 'setup'
         : location.pathname.endsWith('/school/')
           ? 'school'
-          : 'home';
+          : location.pathname.endsWith('/challenges/')
+            ? 'challenges'
+            : 'home';
       if (screen === 'loading' || screen === 'flight') return location.reload();
       if (to === 'home') void toHome(false);
       else void toSetup(false, to);
@@ -1331,8 +1461,10 @@
         {share}
         {waiting}
         school={schoolText}
+        challenges={challengeText}
         onfly={() => void toSetup()}
         onschool={() => void toSetup(true, 'school')}
+        onchallenges={() => void toSetup(true, 'challenges')}
         onsettings={openSettings}
       />
     {:else if screen === 'setup'}
@@ -1385,6 +1517,17 @@
           ondrawing={DRAWINGS[lesson.id] ? openBriefing : null}
         />
       {/if}
+    {:else if screen === 'challenges'}
+      <Challenges
+        chosen={chosenTask}
+        {today}
+        {week}
+        {flights}
+        help={prefs.help}
+        onpick={pickTask}
+        onhelp={(help) => setPrefs({ help })}
+        onstart={(c) => void startTask(c)}
+      />
     {:else if screen === 'settings'}
       <div class="veil"></div>
       <Settings
@@ -1482,14 +1625,16 @@
       bind:this={rival}
       hidden={!(screen === 'replay' || (screen === 'flight' && !paused && !ended))}
     >
-      <i></i><span>Ghost</span> <b bind:this={rivalFar}></b>
+      <i></i><span>{chosenTask.task.leader && tasked ? 'Your partner' : 'Ghost'}</span>
+      <b bind:this={rivalFar}></b>
     </div>
     <div
       class="rival sign"
       bind:this={sign}
-      hidden={!(screen === 'flight' && !paused && !ended && hud?.lesson?.sign)}
+      hidden={!(screen === 'flight' && !paused && !ended && (hud?.lesson?.sign ?? hud?.task?.sign))}
     >
-      <i></i><span>{hud?.lesson?.sign?.name}</span> <b bind:this={signFar}></b>
+      <i></i><span>{hud?.lesson?.sign?.name ?? hud?.task?.sign?.name}</span>
+      <b bind:this={signFar}></b>
     </div>
     <div class="aim" bind:this={aim} hidden={screen !== 'flight'}></div>
     <div class="middle" bind:this={middle} hidden={screen !== 'flight'}></div>
@@ -1501,7 +1646,7 @@
         bind:this={ring}
         {hud}
         {step}
-        to={hud.lesson ? hud.lesson.sign : spotOf(plan.to)}
+        to={hud.lesson ? hud.lesson.sign : hud.task ? hud.task.sign : spotOf(plan.to)}
         {units}
         always={hud.lesson?.show}
         {map}
@@ -1570,6 +1715,30 @@
           onschool={backToSchool}
         />
       {/if}
+      {#if hud.task && !paused && !ended}
+        {#if finished && hud.task.phase === 'over'}
+          <Result
+            result={finished}
+            task={chosenTask.task}
+            best={bestTask?.points ?? null}
+            counted={!!finished.line.counts}
+            landed={!!landed && !finished.lost}
+            onagain={() => simulator?.again()}
+            ondebrief={() => void openDebrief()}
+            onflyon={() => simulator?.leaveTask()}
+            onend={end}
+          />
+        {:else}
+          <Task
+            view={hud.task}
+            task={chosenTask.task}
+            {counts}
+            best={bestTask?.points ?? null}
+            ghost={!!bestTask?.ghost && !chosenTask.task.leader}
+            ongo={() => simulator?.goTask()}
+          />
+        {/if}
+      {/if}
       {#if training && newLanding && landed && !landed.landing.go && !paused && !ended && !changing}
         <Tries
           points={points?.total ?? null}
@@ -1618,7 +1787,9 @@
           {weather}
           help={givenHelp ?? prefs.help}
           {news}
-          onshare={taught ? null : shareFlight}
+          onshare={taught || tasked ? null : shareFlight}
+          home={homeName}
+          fixed={!!hud.task}
           onstep={hud.lesson && !asked ? () => simulator?.stepAgain() : null}
           onresume={() => simulator?.pause(false)}
           onagain={() => simulator?.again()}
@@ -1638,7 +1809,12 @@
           cause={simulator.cause}
           ago={simulator.past - (simulator.cause.began - simulator.began)}
           past={simulator.past}
-          school={taught}
+          home={homeName}
+          note={tasked && !finished?.line.counts
+            ? 'Whoever goes back in time flies on for practice.'
+            : tasked
+              ? 'That was your try for today. From here on it is practice.'
+              : null}
           onback={goBack}
           onwatch={() => watch(simulator!.cause!.began - 6)}
           onagain={() => simulator?.again()}

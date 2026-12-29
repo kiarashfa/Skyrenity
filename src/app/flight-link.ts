@@ -88,13 +88,14 @@ async function through(bytes: Uint8Array, by: CompressionStream | DecompressionS
   return all;
 }
 
-async function ghostText(g: Ghost): Promise<string> {
+/** A ghost as text, for a link or the logbook, and back. */
+export async function ghostText(g: Ghost): Promise<string> {
   const small = await through(g.bytes(), new CompressionStream('deflate-raw'));
   let text = '';
   for (const b of small) text += String.fromCharCode(b);
   return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
-async function readGhost(text: string): Promise<Ghost | null> {
+export async function readGhost(text: string): Promise<Ghost | null> {
   try {
     const plain = atob(text.replaceAll('-', '+').replaceAll('_', '/'));
     const small = Uint8Array.from(plain, (c) => c.charCodeAt(0));

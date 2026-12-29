@@ -29,8 +29,8 @@ const NOWHERE = {
   say: 'You are down in one piece, and that counts most. But no runway was under you.',
 };
 /** The points for the landing itself, as after every landing. */
-const landing = (points: number): ScorePart => ({
-  ...{ name: 'Landing', of: { measure: 'points' }, good: 92, bad: 35, points, unit: 'points' },
+const landing = (points: number, good = 92, bad = 35): ScorePart => ({
+  ...{ name: 'Landing', of: { measure: 'points' }, good, bad, points, unit: 'points' },
 });
 
 const RINGS: TaskGate[] = [
@@ -147,7 +147,7 @@ const SHORT: Challenge = {
 };
 
 const LOW: Challenge = {
-  ...{ id: 'low', name: 'Under a low ceiling', kind: 'Instruments', minutes: 7 },
+  ...{ id: 'low', name: 'Under a low ceiling', kind: 'Instruments', minutes: 8 },
   text: 'San Francisco in rain, clouds from 1,000 feet up. Two needles lead you to runway 28R.',
   goals: ['Keep both needles in the middle', 'Land out of the clouds'],
   ...{ from: 'KSFO', runway: 'KSFO 28R', to: 'KSFO 28R', view: 'inside' },
@@ -231,7 +231,7 @@ const GLIDE: Challenge = {
       while: more('aglFt', 300),
       ...{ good: 90, bad: 30, points: 25, unit: '%' },
     },
-    landing(75),
+    landing(75, 82, 15),
   ],
   medals: [50, 70, 86],
   vary: {
@@ -259,7 +259,7 @@ const COASTGLIDE: Challenge = {
       while: more('aglFt', 300),
       ...{ good: 90, bad: 30, points: 25, unit: '%' },
     },
-    landing(75),
+    landing(75, 82, 15),
   ],
   medals: [45, 66, 84],
   vary: { own: { windFrom: [30, 80], windKt: [4, 11] }, hours: [NOON, EVENING, SUNSET] },
@@ -296,7 +296,7 @@ const SHORE: Challenge = {
   done: more('gates', 9),
   score: [
     { name: 'Rings', of: { measure: 'hit' }, good: 10, bad: 3, points: 40, unit: 'rings' },
-    { name: 'Time', of: { measure: 'time' }, good: 290, bad: 460, points: 40, unit: 's' },
+    { name: 'Time', of: { measure: 'time' }, good: 275, bad: 450, points: 40, unit: 's' },
     {
       name: 'Below 500 feet',
       of: { share: less('heightFt', 500) },
@@ -360,7 +360,7 @@ const BESIDES: Challenge = {
 };
 
 const FUEL: Challenge = {
-  ...{ id: 'fuel', name: 'Three gallons', kind: 'Economy', minutes: 12 },
+  ...{ id: 'fuel', name: 'Three gallons', kind: 'Economy', minutes: 16 },
   text: 'From Hayward over the Bay and the hills to Half Moon Bay, with three gallons in the tanks. Climb no higher than you have to, and be gentle with the power.',
   goals: ['Reach Half Moon Bay', 'Use as little fuel as you can'],
   ...{ from: 'KHWD', runway: 'KHWD 28L', to: 'KHAF 30', begin: 'runway', fuelGal: 3 },
@@ -398,7 +398,7 @@ const STORM: Challenge = {
   done: LANDED,
   lost: [BESIDE],
   score: [
-    { name: 'Time', of: { measure: 'time' }, good: 420, bad: 620, points: 50, unit: 's' },
+    { name: 'Time', of: { measure: 'time' }, good: 440, bad: 640, points: 50, unit: 's' },
     landing(50),
   ],
   medals: [50, 70, 88],

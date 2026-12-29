@@ -51,7 +51,7 @@ function drawn<T>(list: readonly T[], n: number, seed: number): T {
   const round = Math.floor(n / list.length);
   const all = order(round);
   // The last one of a round is not the first one of the next.
-  if (order(round - 1).at(-1) === all[0]) all.push(all.shift()!);
+  if (order(round - 1).at(-1) === all[0]) [all[0], all[1]] = [all[1]!, all[0]!];
   return all[n - round * list.length]!;
 }
 

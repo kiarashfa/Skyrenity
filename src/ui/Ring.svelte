@@ -218,7 +218,7 @@
 
 <div class="ui corners">
   <div class="top">
-    {#if step > 1 && goal && !hud.lesson}<p class="goal">{goal.name}</p>
+    {#if step > 1 && goal && !hud.lesson && !hud.task}<p class="goal">{goal.name}</p>
       <p>{goal.way}</p>{/if}
     {#if step > 0 && hud.pilot}<p>Autopilot: <b>{hud.pilot}</b></p>{/if}
     {#if hud.airFpm !== null}

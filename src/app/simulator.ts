@@ -1163,6 +1163,10 @@ export class Simulator {
   keepTask(line: NonNullable<Flight['challenge']>): void {
     this.log.challenge(line);
   }
+  /** Who flies along from the next start on. */
+  setGhost(ghost: Ghost | null | undefined): void {
+    if (ghost !== undefined) this.begin.ghost = ghost;
+  }
   leaveTask(): void {
     this.school.task = null;
     this.publish();
@@ -1837,7 +1841,7 @@ export class Simulator {
     const { from, runway, to, final } = this.begin.plan;
     this.log.begin({
       ...{ aircraft: AIRCRAFT.id, from, runway, to, air: flying !== null },
-      ...(final && !lesson && { final }),
+      ...(final && !lesson && !this.begin.challenge && { final }),
       ...{ hour: this.timeUtc, sky: this.begin.sky, help: helpName(assist.help) },
     });
     this.recorder.note('start', `${this.begin.plan.from}, ${helpName(assist.help)}`);

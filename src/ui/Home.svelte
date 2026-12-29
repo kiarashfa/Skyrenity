@@ -6,18 +6,32 @@
     share: number;
     /** Somebody wants to fly, but the map is still on its way. */
     waiting: boolean;
-    /** What the school says about itself. */
+    /** What the school and the challenges say about themselves. */
     school: string;
+    challenges: string;
     onfly: () => void;
     onschool: () => void;
+    onchallenges: () => void;
     onsettings: () => void;
   }
-  let { base, live, share, waiting, school, onfly, onschool, onsettings }: Props = $props();
+  let {
+    base,
+    live,
+    share,
+    waiting,
+    school,
+    challenges,
+    onfly,
+    onschool,
+    onchallenges,
+    onsettings,
+  }: Props = $props();
 
-  type Name = 'fly' | 'school' | 'settings' | 'handbook' | 'about';
+  type Name = 'fly' | 'school' | 'challenges' | 'settings' | 'handbook' | 'about';
   const TEXTS: Record<Name, string> = $derived({
     fly: 'Anywhere around San Francisco Bay, any hour, any weather',
     school,
+    challenges,
     settings: 'Picture, sound, controls and help from the co-pilot',
     handbook: 'Your first flight, all controls, and how things work',
     about: 'Where the maps come from, and what is stored',
@@ -51,6 +65,12 @@
       href={`${base}school/`}
       onclick={go(onschool)}
       {...pick('school')}>Flight School</a
+    >
+    <a
+      class={[over === 'challenges' && 'on']}
+      href={`${base}challenges/`}
+      onclick={go(onchallenges)}
+      {...pick('challenges')}>Challenges</a
     >
     <button
       type="button"

@@ -20,6 +20,10 @@
     onphoto: () => void;
     /** Null in a lesson: its beginning is no place on the map. */
     onshare: (() => void) | null;
+    /** Name of the page this flight came from. */
+    home: string;
+    /** The weather, hour and help of a challenge belong to it. */
+    fixed: boolean;
     /** In a lesson: this step once more. */
     onstep: (() => void) | null;
     onsettings: () => void;
@@ -83,20 +87,22 @@
   <button type="button" class="item" onclick={p.onsettings}>Settings</button>
   <a class="item" href={`${p.base}handbook/`} target="_blank">Handbook</a>
   <button type="button" class="item" onclick={p.onend}
-    >{p.onshare ? 'End the flight' : 'Back to the school'}</button
+    >{p.onshare ? 'End the flight' : `Back to the ${p.home}`}</button
   >
 </div>
-<div class="day panel">
-  <Sun hour={p.hour} onpick={p.onhour} />
-  <Pick name="Weather" value={sky as string} options={skies} onpick={change} />
-  <Pick
-    name="Co-pilot"
-    value={levelOf(p.help) as HelpLevel}
-    options={levels}
-    onpick={(id) => p.onhelp({ ...HELP[id] })}
-  />
-  <p class="note" role="status">{p.news}</p>
-</div>
+{#if !p.fixed}
+  <div class="day panel">
+    <Sun hour={p.hour} onpick={p.onhour} />
+    <Pick name="Weather" value={sky as string} options={skies} onpick={change} />
+    <Pick
+      name="Co-pilot"
+      value={levelOf(p.help) as HelpLevel}
+      options={levels}
+      onpick={(id) => p.onhelp({ ...HELP[id] })}
+    />
+    <p class="note" role="status">{p.news}</p>
+  </div>
+{/if}
 
 <style>
   .veil {

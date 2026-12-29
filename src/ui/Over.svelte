@@ -7,14 +7,16 @@
     ago: number;
     /** Seconds one can go back at all. */
     past: number;
-    /** In a lesson the way out leads back to the school. */
-    school: boolean;
+    /** Name of the page the way out leads to. */
+    home: string;
+    /** What going back means for a challenge, or null. */
+    note: string | null;
     onback: (seconds: number) => void;
     onwatch: () => void;
     onagain: () => void;
     onend: () => void;
   }
-  let { cause, ago, past, school, onback, onwatch, onagain, onend }: Props = $props();
+  let { cause, ago, past, home, note, onback, onwatch, onagain, onend }: Props = $props();
 
   const steps = $derived([10, 30, 60].filter((s, k) => !k || past > s * 0.6));
   /** The shortest way back that reaches a moment before it went wrong. */
@@ -26,6 +28,7 @@
   <h2>{cause.what}</h2>
   {#if cause.help}<p>{cause.help}</p>{/if}
   {#if ago >= 2}<p class="when">It began {Math.round(ago)} seconds before the end.</p>{/if}
+  {#if note}<p class="when">{note}</p>{/if}
   <p class="back">Go back</p>
   <div class="steps">
     {#each steps as s (s)}
@@ -39,9 +42,7 @@
   <div class="more">
     <button type="button" class="plain" onclick={onwatch}>See how it began</button>
     <button type="button" class="plain" onclick={onagain}>Start again</button>
-    <button type="button" class="plain" onclick={onend}
-      >Back to the {school ? 'school' : 'map'}</button
-    >
+    <button type="button" class="plain" onclick={onend}>Back to the {home}</button>
   </div>
 </div>
 

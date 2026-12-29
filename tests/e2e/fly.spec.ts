@@ -127,6 +127,34 @@ test('the engine can be off on the ground only', async ({ page }) => {
   await expect(engine).toHaveValue('1');
 });
 
+test('the challenges show today, this week and twelve more', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.getByRole('button', { name: 'Settings' })).toBeEnabled();
+  await page.getByRole('link', { name: 'Challenges' }).hover();
+  await expect(page.locator('.text')).toContainText('Today: ');
+  await page.goto('./challenges/');
+  await expect(page.locator('.ui').first()).not.toHaveAttribute('inert');
+  await expect(page.locator('.drawer .item')).toHaveCount(2);
+  await expect(page.locator('.about')).toContainText('a new one');
+  await expect(page.locator('.sum')).toContainText('One try counts');
+  await expect(button(page, 'Practice first')).toBeVisible();
+  const names = new Set<string>();
+  for (const part of (await page.locator('.rail button').all()).slice(1)) {
+    await part.click();
+    for (const c of await page.locator('.drawer .item b').allInnerTexts()) names.add(c);
+  }
+  expect(names.size).toBe(12);
+  await button(page, 'Landing').click();
+  await page.getByRole('button', { name: /On the spot/ }).click();
+  await expect(page.locator('.sum')).toContainText('Not flown yet');
+  await expect(page.getByRole('img', { name: /Gold from 92/ })).toBeVisible();
+  const found = await new AxeBuilder({ page }).analyze();
+  expect(found.violations.map((v) => v.id)).toEqual([]);
+  // The own plan is still the one from before.
+  await ready(page);
+  await expect(page.locator('.sum')).toContainText('Golden Gate');
+});
+
 test('an approach can begin some miles before the runway', async ({ page }) => {
   await ready(page);
   const begin = page.getByRole('combobox', { name: 'Begin' });
@@ -151,6 +179,8 @@ test('home leads to the map and back, by address and by keys', async ({ page }) 
   await expect(page.getByRole('link', { name: 'Free flight' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Flight School' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Challenges' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Picture' })).toBeVisible();

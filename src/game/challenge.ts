@@ -105,12 +105,12 @@ export const clock = (seconds: number): string => {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-function written(v: number, unit: ScorePart['unit']): string {
+function written(v: number, unit: ScorePart['unit'], good: number): string {
+  if (unit === 'rings') return `${Math.round(v)} of ${good}`;
   if (unit === 's') return clock(v);
   if (unit === '%') return `${Math.round(v)}% of the time`;
   if (unit === 'gal') return `${v.toFixed(1)} gallons`;
   if (unit === 'dots') return `${(v * 5).toFixed(1)} dots off`;
-  if (unit === 'rings') return `${Math.round(v)}`;
   return `${Math.round(v).toLocaleString('en-US')} ${unit}`;
 }
 
@@ -161,7 +161,7 @@ class Sum {
     const ok = Number.isFinite(v);
     return {
       name,
-      text: ok ? written(v, unit) : 'not done',
+      text: ok ? written(v, unit, good) : 'not done',
       points: ok ? Math.round(points * share(v, good, bad)) : 0,
       most: points,
     };

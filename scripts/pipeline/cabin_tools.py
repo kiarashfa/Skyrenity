@@ -19,6 +19,10 @@ PARTS = [
     "throttle", "propeller", "cowlLever", "flapLever", "flapNeedle", "trimWheel", "compass",
     "suction", "fuelPressure", "oilPressure", "oilWarmth", "fuelLeft", "fuelRight", "ampere", "headWarmth",
     "fuelSelector",
+    # What a hand can move besides the levers above.
+    "alternator", "battery", "fuelPump", "pitotHeat", "navLights", "beacon", "strobes", "taxiLight", "landingLight",
+    "ignition", "primer", "panelLights", "radioLights", "alternateStatic", "carbHeat", "mixtureLever", "defrost",
+    "cabinHeat", "fuelShutoff", "parkingBrake", "altimeterKnob", "headingKnob", "rudderTrim", "highVoltage",
 ]  # fmt: skip
 P = {n: k for k, n in enumerate(PARTS)}
 
@@ -41,6 +45,7 @@ CELLS |= {
     "suction": [0, 3312, 256, 256],
     "fuelPressure": [256, 3312, 256, 256],
     "fuelSelector": [512, 3312, 256, 256],
+    "ignition": [768, 3312, 256, 256],
 }
 # What is written on each label.
 LABELS = {}
@@ -297,14 +302,14 @@ def printed(cabin, name, frame, r, part="cabin", rough=0.6, hole=0.0, sides=64):
     cabin.add(verts, faces, ((1, 1, 1), rough, PRINT), part, uv, normals=[n] * len(uv))
 
 
-def label(cabin, name, frame, x, y, width, lift=0.0002):
+def label(cabin, name, frame, x, y, width, lift=0.0002, part="cabin"):
     """A small printed strip. Its height follows from the shape of its place in the picture."""
     h = width * CELLS[name][3] / CELLS[name][2]
     pts = [(x - width / 2, y - h / 2), (x + width / 2, y - h / 2), (x + width / 2, y + h / 2), (x - width / 2, y + h / 2)]
     verts = [frame @ Vector((*p, lift)) for p in pts]
     uv = [cell_uv(name, *c) for c in ((0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1))]
     n = frame.to_3x3() @ Vector((0, 0, 1))
-    cabin.add(verts, [(0, 1, 2), (0, 2, 3)], ((1, 1, 1), 0.6, PRINT), "cabin", uv, normals=[n] * 6)
+    cabin.add(verts, [(0, 1, 2), (0, 2, 3)], ((1, 1, 1), 0.6, PRINT), part, uv, normals=[n] * 6)
 
 
 def screw(cabin, frame, x, y, r=0.0031, look=SCREW, seed=[0]):
@@ -316,6 +321,12 @@ def screw(cabin, frame, x, y, r=0.0031, look=SCREW, seed=[0]):
         w, l = r * 0.14, r * 0.62
         me = plate([box(-l, -w, l, w, w * 0.6, 1)], 0.0002, 0.00004, 0)
         cabin.add_mesh(me, f @ Matrix.Rotation(a, 4, "Z") @ Matrix.Translation((0, 0, 0.0009)), ((0.004, 0.004, 0.004), 0.9, PLASTIC))
+
+
+def pivot(pivots, part, frame, x=0.0, y=0.0, axis=(0, 0, 1)):
+    """Where a part turns or slides, and along which axis of its frame."""
+    at = frame @ Vector((x, y, 0))
+    pivots[part] = {"at": list(at), "axis": list((frame.to_3x3() @ Vector(axis)).normalized())}
 
 
 def knob(cabin, frame, x, y, r, length, look=KNOB, part="cabin", flutes=18, mark=False):

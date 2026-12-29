@@ -20,7 +20,7 @@ export interface CameraPose {
 }
 
 /** The view from the seat points down a little, to hold the panel and the horizon, rad. */
-const SEAT_VIEW = 0.24;
+export const SEAT_VIEW = 0.24;
 const STILL = { offset: { x: 0, y: 0, z: 0 }, nod: 0, tilt: 0 };
 
 /**

@@ -78,6 +78,7 @@ from cabin_tools import (  # noqa: E402
     lathe,
     needle,
     on_panel,
+    pivot,
     plate,
     printed,
     ring,
@@ -118,13 +119,13 @@ def instruments(cabin, pivots):
         printed(cabin, cell or name, f, GAUGES[name][3])
         return f
 
-    def pivot(part, gauge, depth=0.0):
+    def turns(part, gauge, depth=0.0):
         f = frames[gauge] @ Matrix.Translation((0, 0, depth))
         pivots[part] = {"at": list(f.translation), "axis": list((f.to_3x3() @ Vector((0, 0, 1))).normalized())}
 
     for name, part in (("airspeed", "airspeed"), ("climb", "climb"), ("manifold", "manifold"), ("rpm", "rpm"), ("mixture", "mixture")):
         needle(cabin, part, dial(name), GAUGES[name][3], 0.0022)
-        pivot(part, name)
+        turns(part, name)
 
     r = FACE
     for gauge, name in (("altitude", "altitude"), ("altitude2", "altitudeB")):
@@ -133,7 +134,7 @@ def instruments(cabin, pivots):
         hand(cabin, f"{name}1000", f, [(-r * 0.045, -r * 0.16), (r * 0.045, -r * 0.16), (r * 0.045, 0), (r * 0.1, r * 0.36), (0, r * 0.56), (-r * 0.1, r * 0.36), (-r * 0.045, 0)], WHITE, 0.0024)
         needle(cabin, f"{name}100", f, r, 0.0035, 0.0014, 0.2)
         for feet in ("100", "1000", "10000"):
-            pivot(name + feet, gauge)
+            turns(name + feet, gauge)
 
     # The bearing indicator has no station: its needle is parked to the right.
     f = dial("bearing", "heading")
@@ -147,12 +148,12 @@ def instruments(cabin, pivots):
     hand(cabin, "clockMinute", f, [(-0.0009, -r * 0.15), (0.0009, -r * 0.15), (0.0004, r * 0.8), (-0.0004, r * 0.8)], WHITE, 0.0024)
     ring(cabin, [(0.0022, 0), (0.002, 0.0035), (0.0001, 0.0037)], f, BEZEL, sides=24)
     for part in ("clockHour", "clockMinute"):
-        pivot(part, "clock")
+        turns(part, "clock")
 
     # Heading: a card that turns under a fixed aircraft.
     f = frames["heading"] @ Matrix.Translation((0, 0, -0.0098))
     printed(cabin, "heading", f, FACE, "headingCard")
-    pivot("headingCard", "heading")
+    turns("headingCard", "heading")
     s = FACE * 0.42
     outer, inner = plane_above(s), [(x * 0.72, y * 0.84 + s * 0.02) for x, y in plane_above(s)]
     cabin.add_mesh(plate([outer, inner], 0.0005, 0.0001, 1), f @ Matrix.Translation((0, 0, 0.0035)), ORANGE)
@@ -164,7 +165,7 @@ def instruments(cabin, pivots):
     # Turn coordinator: the aircraft leans with the turn, the ball rolls in its curved glass.
     f = dial("turn")
     hand(cabin, "turn", f @ Matrix.Translation((0, FACE * 0.06, 0)), plane_behind(FACE * 0.84), WHITE, 0.0026)
-    pivot("turn", "turn")
+    turns("turn", "turn")
     pivots["turn"]["at"] = list((f @ Matrix.Translation((0, FACE * 0.06, 0))).translation)
     bow = FACE * 2.1
     middle = Vector((0, -FACE * 0.52 + bow, 0.0022))
@@ -205,6 +206,8 @@ def instruments(cabin, pivots):
     cabin.add([g @ Vector(v) for v in verts], faces, ((1, 1, 1), 0.6, PRINT), "horizonBall", uv, normals=nor)
     out = list((f.to_3x3() @ Vector((0, 0, 1))).normalized())
     pivots["horizonBall"] = {"at": list(g.translation), "axis": out}
+    # Its housing: from close by one can look past the ball.
+    ring(cabin, [(0.0335, -0.0125), (0.0420, -0.0200), (0.0420, -0.0900), (0.0001, -0.0900)], f, ((0.006, 0.006, 0.006), 0.9, PLASTIC), sides=48)
     printed(cabin, "horizonRing", f @ Matrix.Translation((0, 0, -0.0098)), FACE, "horizonRing", hole=FACE * 0.79)
     ring(cabin, [(FACE * 0.8, -0.0098), (FACE * 0.785, -0.0106), (FACE * 0.785, -0.0135)], f, BEZEL, "horizonRing")
     pivots["horizonRing"] = {"at": list(f.translation), "axis": out}
@@ -239,7 +242,10 @@ def instruments(cabin, pivots):
     for name in ("altitude", "heading", "course1", "course2", "clock", "altitude2", "bearing"):
         x, y, z0, face = GAUGES[name]
         d = 0.033 if face == FACE else 0.0262
-        knob(cabin, on_panel(z0), x - d, y - d, 0.0062, 0.011)
+        part = {"altitude": "altimeterKnob", "heading": "headingKnob"}.get(name, "cabin")
+        knob(cabin, on_panel(z0), x - d, y - d, 0.0062, 0.011, part=part, mark=part != "cabin")
+        if part != "cabin":
+            pivot(pivots, part, on_panel(z0), x - d, y - d)
     return frames
 
 
@@ -266,7 +272,8 @@ def flight_panel(cabin, pivots):
     for x, y in ((-0.529, -0.055), (-0.529, -0.162), (-0.13, -0.052), (-0.13, -0.166), (-0.0525, -0.052), (-0.0525, -0.166), (-0.25, -0.162), (-0.385, -0.162)):
         screw(cabin, low, x, y, 0.0036)
     label(cabin, "ALT STATIC", low, -0.4275, -0.128, 0.03)
-    knob(cabin, low, -0.4275, -0.144, 0.0068, 0.014)
+    knob(cabin, low, -0.4275, -0.144, 0.0068, 0.014, part="alternateStatic")
+    pivot(pivots, "alternateStatic", low, -0.4275, -0.144)
     # The collar where the yoke goes through.
     ring(cabin, [(0.0255, 0), (0.025, 0.0022), (0.0235, 0.003), (0.0195, 0.003), (0.0187, 0.002), (0.0185, -0.012)], low @ Matrix.Translation((-0.305, -0.0905, 0)), KNOB, wear=0.8)
     # The step between the two panels, and a dark wall behind the joints.
@@ -286,7 +293,8 @@ def flight_panel(cabin, pivots):
     # Warns when the alternator has been shut off because of its voltage.
     jewel = low @ Matrix.Translation((-0.2165, -0.0600, 0))
     ring(cabin, [(0.0056, 0), (0.0054, 0.0016), (0.0044, 0.0019), (0.0040, 0.0012)], jewel, STEEL, sides=28, wear=0.5)
-    ring(cabin, [(0.0041, 0.0010), (0.0034, 0.0030), (0.0020, 0.0041), (0.0001, 0.0045)], jewel, ((0.09, 0.004, 0.003), 0.16, PLASTIC), sides=28, smooth=2)
+    ring(cabin, [(0.0041, 0.0010), (0.0034, 0.0030), (0.0020, 0.0041), (0.0001, 0.0045)], jewel, ((0.09, 0.004, 0.003), 0.16, PLASTIC), "highVoltage", sides=28, smooth=2)
+    pivot(pivots, "highVoltage", jewel)
     label(cabin, "HIGH VOLTAGE", low, -0.2165, -0.0715, 0.0245)
 
     # The shelf with the switches.
@@ -294,20 +302,23 @@ def flight_panel(cabin, pivots):
     cabin.add_mesh(plate([edge, inner], 0.0055, 0.0009), shelf, BLACK_PAINT, wear=1)
     f = shelf @ Matrix.Translation((0, 0, -0.0045))
     cabin.add_mesh(plate([box(-0.536, -0.239, -0.137, -0.178, 0.002)], 0.002, 0.0003, 0), f, GRAY_PAINT)
-    knob(cabin, f, -0.507, -0.212, 0.0105, 0.021, STEEL, flutes=20)
+    knob(cabin, f, -0.507, -0.212, 0.0105, 0.021, STEEL, "primer", flutes=20)
+    ring(cabin, [(0.0032, 0.004), (0.0032, -0.0450)], f @ Matrix.Translation((-0.507, -0.212, 0)), STEEL, "primer", 16)
+    pivot(pivots, "primer", f, -0.507, -0.212)
     label(cabin, "PRIMER", f, -0.507, -0.1895, 0.031)
-    rocker(cabin, f, -0.4745, -0.2095, RED, True)
-    rocker(cabin, f, -0.4595, -0.2095, RED, False)
+    rocker(cabin, f, -0.4745, -0.2095, RED, "alternator", pivots)
+    rocker(cabin, f, -0.4595, -0.2095, RED, "battery", pivots)
     label(cabin, "MASTER", f, -0.467, -0.1895, 0.031)
-    ignition(cabin, f, -0.4245, -0.2105)
+    ignition(cabin, f, -0.4245, -0.2105, pivots)
     label(cabin, "IGNITION", f, -0.4245, -0.1895, 0.031)
-    for x, name in ((-0.378, "PANEL LT"), (-0.339, "RADIO LT")):
-        knob(cabin, f, x, -0.2115, 0.0085, 0.016, mark=True)
+    for x, name, part in ((-0.378, "PANEL LT", "panelLights"), (-0.339, "RADIO LT", "radioLights")):
+        knob(cabin, f, x, -0.2115, 0.0085, 0.016, part=part, mark=True)
+        pivot(pivots, part, f, x, -0.2115)
         label(cabin, name, f, x, -0.1895, 0.031)
-    row = ("FUEL PUMP", "PITOT HT", "NAV LT", "BEACON", "STROBE", "TAXI LT", "LDG LT")
-    for k, name in enumerate(row):
+    row = {"FUEL PUMP": "fuelPump", "PITOT HT": "pitotHeat", "NAV LT": "navLights", "BEACON": "beacon", "STROBE": "strobes", "TAXI LT": "taxiLight", "LDG LT": "landingLight"}
+    for k, (name, part) in enumerate(row.items()):
         x = -0.3005 + k * 0.0242
-        rocker(cabin, f, x, -0.2115, WHITE, name in ("NAV LT", "BEACON"))
+        rocker(cabin, f, x, -0.2115, WHITE, part, pivots)
         label(cabin, name, f, x, -0.1885, 0.0232)
 
 
@@ -336,7 +347,8 @@ def small_gauges(cabin, f, name, pivots):
         pivots[part] = {"at": list((d @ Vector((0, y, 0.0014)))), "axis": list((d.to_3x3() @ Vector((1, 0, 0))).normalized())}
 
 
-def rocker(cabin, f, x, y, look, on):
+def rocker(cabin, f, x, y, look, part, pivots):
+    """It stands level here; the simulator tilts it."""
     frame = plate([box(-0.0088, -0.0155, 0.0088, 0.0155, 0.0015), box(-0.0067, -0.0132, 0.0067, 0.0132, 0.0008)], 0.003, 0.0006, 1)
     cabin.add_mesh(frame, f @ Matrix.Translation((x, y, 0.0022)), BEZEL, wear=0.4)
     me = plate([box(-0.0062, -0.0127, 0.0062, 0.0127, 0.0009, 3)], 0.007, 0.0011, 3)
@@ -345,19 +357,23 @@ def rocker(cabin, f, x, y, look, on):
         if v.co.z > -0.001:
             v.co.z += 0.9 * (v.co.y / 0.0127) ** 2 * 0.0022
     finish(me, 0.7)
-    tilt = Matrix.Rotation(-0.19 if on else 0.19, 4, "X")
-    cabin.add_mesh(me, f @ Matrix.Translation((x, y, 0.0036)) @ tilt, look, wear=0.6)
+    g = f @ Matrix.Translation((x, y, 0.0036))
+    cabin.add_mesh(me, g, look, part, wear=0.6)
+    pivot(pivots, part, g, axis=(1, 0, 0))
 
 
-def ignition(cabin, f, x, y):
+def ignition(cabin, f, x, y, pivots):
+    """The key points up here; the simulator turns it."""
     f = f @ Matrix.Translation((x, y, 0))
-    ring(cabin, [(0.0138, 0), (0.0136, 0.0018), (0.0126, 0.0026), (0.0098, 0.0028), (0.0092, 0.0022), (0.0088, 0.0062), (0.0082, 0.0068), (0.0001, 0.0068)], f, STEEL, wear=0.5)
-    key = f @ Matrix.Translation((0, 0, 0.0068)) @ Matrix.Rotation(math.radians(-55), 4, "Z")
+    printed(cabin, "ignition", f @ Matrix.Translation((0, 0, 0.0002)), 0.0186, hole=0.0100, sides=48)
+    pivot(pivots, "ignition", f)
+    ring(cabin, [(0.0108, 0), (0.0106, 0.0018), (0.0100, 0.0026), (0.0092, 0.0028), (0.0088, 0.0022), (0.0086, 0.0062), (0.0080, 0.0068), (0.0001, 0.0068)], f, STEEL, wear=0.5)
+    key = f @ Matrix.Translation((0, 0, 0.0068))
     bow = plate([circle(0, 0.0205, 0.0098, 40) , circle(0, 0.0255, 0.0024, 16)], 0.0019, 0.0004, 1, True)
     stem = plate([box(-0.0036, 0.0, 0.0036, 0.013, 0.0006, 1)], 0.0019, 0.0003, 1, True)
     stand = key @ Matrix.Rotation(math.pi / 2, 4, "X") @ Matrix.Translation((0, 0, 0.001))
     for me in (bow, stem):
-        cabin.add_mesh(me, stand, STEEL, wear=0.6)
+        cabin.add_mesh(me, stand, STEEL, "ignition", wear=0.6)
 
 
 def smoothed(place, uv, color, levels, crease=0.75, hard=math.radians(38), keep=1):
@@ -707,6 +723,41 @@ def on_the_walls(cabin, pivots):
     pivots["fuelSelector"] = {"at": list(f.translation), "axis": [0, 1, 0]}
 
 
+# Everything a hand can move, and the eye of the pilot: as in the seat, and leaning toward it.
+CONTROLS = (
+    "alternator battery fuelPump pitotHeat navLights beacon strobes taxiLight landingLight ignition primer panelLights "
+    "radioLights alternateStatic carbHeat mixtureLever defrost cabinHeat fuelShutoff parkingBrake altimeterKnob headingKnob "
+    "rudderTrim throttle propeller cowlLever flapLever trimWheel fuelSelector"
+).split()
+EYE = Vector((-0.259, 0.400, 2.590))
+
+
+def reach(cabin):
+    """Proves that the pilot sees every control, past everything but the yokes, which can be hidden."""
+    parts = np.array(cabin.rows)[::3, 4].astype(int)
+    faces = [f for f, p in zip(cabin.faces, parts) if p not in (P["yokeLeft"], P["yokeRight"])]
+    tree = BVHTree.FromPolygons(cabin.verts, faces)
+    hidden = []
+    for name in CONTROLS:
+        own = np.unique(np.array([f for f, p in zip(cabin.faces, parts) if p == P[name]]))
+        spots = [Vector(cabin.verts[i]) for i in own]
+        assert spots, name
+        share = {}
+        for how, eye in (("seat", EYE), ("lean", EYE + Vector((0.10, -0.10, -0.25)))):
+            seen = 0
+            for s in spots:
+                way = s - eye
+                hit = tree.ray_cast(eye, way.normalized(), way.length - 0.0015)
+                seen += hit[0] is None
+            share[how] = seen / len(spots)
+        # Half of any shape faces away from the eye.
+        if max(share.values()) < 0.12:
+            hidden.append((name, share))
+        print("REACH", name, *(f"{k} {v:.0%}" for k, v in share.items()))
+    if hidden:
+        raise SystemExit(f"out of sight: {hidden}")
+
+
 def glass_panes(groups, frames, lenses):
     """The windows from inside, and the round glass of each instrument."""
     place, normal, kind = [], [], []
@@ -978,6 +1029,7 @@ def main():
     rows = np.array(cabin.rows)
     kinds = np.bincount(rows[:, 5].astype(int), minlength=9) // 3
     print("BUILT", len(cabin.faces), "kinds", kinds.tolist(), cabin.count, round(time.time() - start, 1), "s")
+    reach(cabin)
     if draft:
         return cabin
     panes = glass_panes(groups, frames, cabin.lenses)

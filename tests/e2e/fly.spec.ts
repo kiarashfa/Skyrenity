@@ -25,6 +25,7 @@ test('a choice made before the page is ready is kept', async ({ page }) => {
   await page.getByText('Evening', { exact: true }).click();
   await page.getByText('Showers', { exact: true }).click();
   await page.getByText('Mouse', { exact: true }).first().click();
+  await page.getByText('Relaxed', { exact: true }).click();
   await expect(page.getByRole('button', { name: 'Start the flight' })).toBeDisabled();
   go();
   await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
@@ -32,6 +33,19 @@ test('a choice made before the page is ready is kept', async ({ page }) => {
   await expect(page.getByRole('radio', { name: 'Evening' })).toBeChecked();
   await expect(page.getByRole('radio', { name: /^Showers/ })).toBeChecked();
   await expect(page.getByRole('radio', { name: 'Mouse' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: /^Relaxed/ })).toBeChecked();
+});
+
+test('the engine can be off on the ground only', async ({ page }) => {
+  await page.goto('./fly/');
+  await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
+  const off = page.getByRole('radio', { name: 'Off, start it yourself' });
+  await off.check();
+  await expect(off).toBeChecked();
+  await page.getByText('Golden Gate', { exact: true }).click();
+  await expect(off).toHaveCount(0);
+  await page.getByText('San Carlos, runway 30', { exact: true }).click();
+  await expect(off).toBeChecked();
 });
 
 test('a browser without WebGL2 gets a calm message', async ({ page }) => {

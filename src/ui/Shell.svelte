@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { BenchReport } from '../app/bench.ts';
-  import type { Chart, HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
+  import type { Chart, Hint, HudState, Progress, Simulator, StartPlace } from '../app/simulator.ts';
   import { STARTS } from '../app/start-places.ts';
   import { PLACES } from '../data/places.ts';
   import { SKY_LIST } from '../data/skies.ts';
@@ -15,6 +15,7 @@
     type ViewSettings,
   } from '../camera/settings.ts';
   import { loadSettings, saveSettings } from '../audio/settings.ts';
+  import CheckPanel from './Checklist.svelte';
   import Devices from './Devices.svelte';
   import Loading from './Loading.svelte';
   import Stored from './Stored.svelte';
@@ -46,6 +47,15 @@
     ['L', 'Relaxed, Assisted or Real'],
     ['O', 'Sound on, sound off'],
   ];
+  const cockpitHelp = [
+    ['Point, click', 'Shows a control, moves it'],
+    ['Wheel, pull', 'Turns knobs, pulls levers'],
+    ['Click a dial', 'Looks at it closely, and back'],
+    ['1', 'Show all controls'],
+    ['2', 'Checklist'],
+    ['3', 'Start the engine by itself'],
+    ['4', 'Hide the yokes'],
+  ];
   const aimHelp = [['Move', 'Point where you want to fly']];
   const mouseHelp = [
     ['Wheel', 'More power, less power'],
@@ -61,6 +71,7 @@
     ['Pad left, right', 'Flaps up, flaps down'],
     ['Bottom button', 'Brakes'],
     ['Top, left button', 'Change the view, mark a moment'],
+    ['Press left stick', 'Hand for the controls in the cockpit'],
   ];
   const levels: { id: HelpLevel; name: string; text: string }[] = [
     {
@@ -116,11 +127,14 @@
   let inside = $state(false);
   let rich = $state(false);
   let mouse = $state(early('hands') === 'true');
+  let cold = $state(early('engine') === 'true');
+  const grounded = $derived(STARTS[place].flying === null);
+  let hint = $state.raw<Hint | null>(null);
   let sound = $state(loadSettings());
   // The page is also built where there is no window to ask.
   let view = $state<ViewSettings>(readView(null, false));
   const firstLook = early('look');
-  let help = $state<Help>({ ...HELP.assisted });
+  let help = $state<Help>({ ...HELP[(early('help') as HelpLevel | undefined) ?? 'assisted'] });
   const level = $derived(levelOf(help));
   let weather = $state<WeatherChoice>(readChoice(null));
   const firstSky = early('sky');
@@ -151,6 +165,7 @@
       name: 'Keys',
       rows: level === 'real' || !help.hold || !help.engine ? [...keyHelp, ...realHelp] : keyHelp,
     },
+    { name: 'In the cockpit', rows: cockpitHelp },
     { name: 'Controller', rows: padHelp },
   ]);
 
@@ -208,6 +223,7 @@
           help: { ...help },
           weather: sky,
           live: weather.source === 'live',
+          cold: cold && grounded,
         },
         {
           hud: (h) => (hud = h),
@@ -218,6 +234,7 @@
             ring.style.opacity = at ? '1' : '0';
             if (at) ring.style.translate = `${at.x * 100}cqw ${at.y * 100}cqh`;
           },
+          hint: (h) => (hint = h),
           progress: (p) => (progress = p),
           chart: (c) => (chart = c),
           tile: (west, north, side) => loading?.tile(west, north, side),
@@ -225,6 +242,10 @@
             phase = 'flying';
             effects = effectsOf(view.look, $state.snapshot(view.effects), prefersCalm());
             // What the live weather is shows for a moment at the beginning.
+            if (cold && grounded) {
+              simulator?.showChecklist(true);
+              simulator?.tell('Follow the checklist, or press 3 to start the engine');
+            }
             fresh = true;
             setTimeout(() => (fresh = false), 8000);
           },
@@ -256,7 +277,7 @@
   function fly() {
     const s = readSwitches(location.search);
     if (rich) s.mode = 'rich';
-    if (inside) s.view = 'cockpit';
+    if (inside || (cold && grounded)) s.view = 'cockpit';
     void start(s);
   }
 
@@ -332,6 +353,16 @@
           </label>
         {/each}
       </fieldset>
+      {#if grounded}
+        <fieldset class="row">
+          <legend>Engine</legend>
+          <label><input type="radio" name="engine" value={false} bind:group={cold} /> Running</label
+          >
+          <label>
+            <input type="radio" name="engine" value={true} bind:group={cold} /> Off, start it yourself
+          </label>
+        </fieldset>
+      {/if}
       <fieldset class="row">
         <legend>Time of day</legend>
         {#each hours as h (h.id)}
@@ -353,6 +384,7 @@
             <input
               type="radio"
               name="help"
+              value={l.id}
               checked={level === l.id}
               onchange={() => (help = { ...HELP[l.id] })}
             />
@@ -473,8 +505,25 @@
     <div class="middle" bind:this={middle} hidden={phase !== 'flying'}></div>
   </div>
 
+  {#if phase === 'flying' && hint}
+    <p
+      class={['hint', hint.x > 0.7 && 'left', hint.y > 0.8 && 'above']}
+      style:left={`${hint.x * 100}%`}
+      style:top={`${hint.y * 100}%`}
+    >
+      <b>{hint.name}</b> <span>{hint.state}</span>
+    </p>
+  {/if}
+  {#if phase === 'flying' && hud?.check}
+    <CheckPanel
+      check={hud.check}
+      onstep={(step) => simulator?.showChecklist(true, step)}
+      onshow={(part) => simulator?.show(part)}
+      onclose={() => simulator?.showChecklist(false)}
+    />
+  {/if}
   {#if phase === 'flying' && hud}
-    <div class="hud">
+    <div class={['hud', hud.inside && 'top']}>
       <span><b>{hud.speedKt.toFixed(0)}</b> kt</span>
       <span><b>{(Math.round(hud.altitudeFt / 10) * 10).toLocaleString('en-US')}</b> ft</span>
       <span><b>{(Math.round(hud.headingDeg) % 360).toString().padStart(3, '0')}</b>°</span>
@@ -517,7 +566,7 @@
       {:else}
         {#if hud.stall}<p class="warn">Stall horn: nose down, more power</p>{/if}
         {#if hud.tooFast}<p class="warn">Too fast: less power, nose up gently</p>{/if}
-        {#if hud.brake}<p>Brakes</p>{/if}
+        {#if hud.brake}<p>{hud.parked ? 'Parking brake' : 'Brakes'}</p>{/if}
         {#if hud.click}<p>Click to steer with the mouse</p>{/if}
       {/if}
       {#if hud.note}<p>{hud.note}</p>{/if}
@@ -733,6 +782,37 @@
     max-width: calc(100% - 1rem);
     transform: translateX(-50%);
   }
+  .hint {
+    position: absolute;
+    max-width: 18rem;
+    padding: 0.2rem 0.7rem 0.3rem;
+    border-radius: 0.3rem;
+    background: #0a0c10d9;
+    pointer-events: none;
+    translate: 1.1rem 1.1rem;
+  }
+  .hint.left {
+    translate: calc(-100% - 0.8rem) 1.1rem;
+  }
+  .hint.above {
+    translate: 1.1rem calc(-100% - 0.6rem);
+  }
+  .hint.left.above {
+    translate: calc(-100% - 0.8rem) calc(-100% - 0.6rem);
+  }
+  .hint b {
+    display: block;
+    font-weight: 600;
+  }
+  .hint span {
+    color: #cfd8df;
+    font-variant-numeric: tabular-nums;
+  }
+  /* The switches of the cockpit lie at the bottom. */
+  .hud.top {
+    top: 0.6rem;
+    bottom: auto;
+  }
   .notes {
     top: 18%;
     left: 50%;
@@ -804,10 +884,10 @@
   }
   .panel {
     position: absolute;
-    top: 1rem;
+    top: 3.6rem;
     right: 1rem;
     width: min(23rem, 100% - 2rem);
-    max-height: calc(100% - 6rem);
+    max-height: calc(100% - 8rem);
     overflow: auto;
     padding: 0.25rem 1.25rem 1.25rem;
     border-radius: 0.4rem;

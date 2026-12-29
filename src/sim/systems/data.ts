@@ -26,6 +26,8 @@ export interface SystemsData {
     psi: number;
     fromRpm: number;
   };
+  /** Torque of the starter on a standing engine, N m, and the speed at which it gives none, rpm. */
+  starter: { torque: number; freeRpm: number };
   /** Pressure in the cabin against that outside, as a share of the pressure of the oncoming air. */
   cabinSuction: number;
   ice: {
@@ -42,7 +44,9 @@ export type Consumer =
   | 'navLights'
   | 'beacon'
   | 'strobes'
+  | 'taxiLight'
   | 'landingLight'
+  | 'starter'
   | 'pitotHeat'
   | 'fuelPump'
   | 'flaps';

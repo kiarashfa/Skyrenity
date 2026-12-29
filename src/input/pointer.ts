@@ -1,3 +1,20 @@
+/** What can be taken with the mouse in the cockpit. Places run from 0 to 1 from the top left. */
+export interface Grip {
+  /** Gives true when something was taken: then moving the mouse pulls it instead of looking around. */
+  press(x: number, y: number, back: boolean): boolean;
+  /** Pixels to the right and down. */
+  drag(x: number, y: number): void;
+  /** Lets go. `still` means that the mouse has hardly moved. */
+  release(still: boolean): void;
+  /** A click on nothing that can be taken. */
+  tap(x: number, y: number): void;
+  /** Gives true when something turned with the wheel. */
+  wheel(x: number, y: number, notches: number): boolean;
+}
+
+/** Pixels that a hand may tremble in a click. */
+const TREMBLE = 5;
+
 /**
  * The mouse. Normally dragging looks around. While it flies, moving it moves the aim and the right
  * button looks around; the browser hides the cursor for that after a click.
@@ -11,12 +28,30 @@ export class Pointer {
   /** The browser does not hide the cursor here, so moving it has to be enough. */
   private open = false;
   private readonly off = new AbortController();
+  /** Where the mouse is over the picture, or null: away, or busy with flying. */
+  at: { x: number; y: number } | null = null;
+  private taken = false;
+  private tookLast = false;
+  private way = 0;
 
-  constructor(private readonly target: HTMLElement) {
+  constructor(
+    private readonly target: HTMLElement,
+    private readonly grip: Grip | null = null,
+  ) {
     const on = { signal: this.off.signal };
     target.addEventListener(
       'pointerdown',
       (e) => {
+        this.way = 0;
+        this.taken = false;
+        if (!this.flying && this.grip) {
+          const { x, y } = this.place(e);
+          this.taken = this.tookLast = this.grip.press(x, y, e.button === 2);
+          if (this.taken) {
+            target.setPointerCapture(e.pointerId);
+            return;
+          }
+        }
         this.down.add(e.button);
         if (this.flying && !this.steering) this.hold();
         else {
@@ -26,15 +61,54 @@ export class Pointer {
       },
       on,
     );
-    target.addEventListener('pointerup', (e) => this.down.delete(e.button), on);
-    target.addEventListener('pointercancel', () => this.down.clear(), on);
-    target.addEventListener('pointermove', (e) => this.move(e.movementX, e.movementY), on);
-    target.addEventListener('dblclick', () => (this.look.x = this.look.y = 0), on);
-    target.addEventListener('contextmenu', (e) => this.flying && e.preventDefault(), on);
+    const letGo = (e: PointerEvent) => {
+      const still = this.way < TREMBLE;
+      if (this.taken) this.grip?.release(still);
+      else if (still && !this.flying && this.down.has(0)) {
+        const { x, y } = this.place(e);
+        this.grip?.tap(x, y);
+      }
+      this.taken = false;
+      this.down.delete(e.button);
+    };
+    target.addEventListener('pointerup', letGo, on);
+    target.addEventListener(
+      'pointercancel',
+      () => {
+        if (this.taken) this.grip?.release(false);
+        this.taken = false;
+        this.down.clear();
+      },
+      on,
+    );
+    target.addEventListener(
+      'pointermove',
+      (e) => {
+        this.at = this.flying ? null : this.place(e);
+        this.way += Math.abs(e.movementX) + Math.abs(e.movementY);
+        if (this.taken) this.grip?.drag(e.movementX, e.movementY);
+        else this.move(e.movementX, e.movementY);
+      },
+      on,
+    );
+    target.addEventListener('pointerleave', () => (this.at = null), on);
+    target.addEventListener(
+      'dblclick',
+      () => {
+        // Two quick clicks on a switch are two clicks and nothing else.
+        if (!this.tookLast) this.look.x = this.look.y = 0;
+      },
+      on,
+    );
+    target.addEventListener('contextmenu', (e) => e.preventDefault(), on);
     target.addEventListener(
       'wheel',
       (e) => {
-        if (!this.flying) return;
+        if (!this.flying) {
+          const { x, y } = this.place(e);
+          if (this.grip?.wheel(x, y, -Math.sign(e.deltaY))) e.preventDefault();
+          return;
+        }
         e.preventDefault();
         this.moved.wheel -= Math.sign(e.deltaY);
       },
@@ -42,6 +116,11 @@ export class Pointer {
     );
     document.addEventListener('pointerlockerror', () => this.refused(), on);
     document.addEventListener('pointerlockchange', () => this.down.clear(), on);
+  }
+
+  private place(e: MouseEvent): { x: number; y: number } {
+    const r = this.target.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   }
 
   private get locked(): boolean {

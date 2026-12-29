@@ -16,10 +16,20 @@ export interface PadState {
   /** Slow shift of the held nose position, up positive. */
   trim: number;
   look: { x: number; y: number };
+  /** The bottom button is held; it is the brake, or it takes a control. */
+  press: boolean;
 }
 
 export type PadAction =
-  'view' | 'pause' | 'restart' | 'mark' | 'flapsDown' | 'flapsUp' | 'cowlFlaps' | 'lookAhead';
+  | 'hand'
+  | 'view'
+  | 'pause'
+  | 'restart'
+  | 'mark'
+  | 'flapsDown'
+  | 'flapsUp'
+  | 'cowlFlaps'
+  | 'lookAhead';
 
 /** Middle of a stick that counts as let go: worn sticks do not come back to zero. */
 const REST = 0.12;
@@ -43,6 +53,7 @@ const ACTIONS: [number, PadAction][] = [
   [3, 'view'],
   [8, 'restart'],
   [9, 'pause'],
+  [10, 'hand'],
   [11, 'lookAhead'],
   [14, 'flapsUp'],
   [15, 'flapsDown'],
@@ -61,6 +72,7 @@ export function readPad(pad: PadReading): PadState {
     brake: press(0),
     trim: press(13) - press(12),
     look: { x: -1.9 * x, y: -0.9 * y },
+    press: press(0) > 0.5,
   };
 }
 

@@ -20,6 +20,8 @@ export interface Wishes {
   /** Positions of propeller lever and cowl flaps, used when they are worked by hand. */
   propeller: number;
   cowlFlaps: number;
+  /** Rudder trim wheel, right positive. */
+  rudderTrim: number;
   /** A direction to fly to: heading and angle of climb, rad. Pitch and roll wishes go first. */
   aim: { heading: number; climb: number } | null;
 }
@@ -36,6 +38,7 @@ export const noWishes = (): Wishes => ({
   byKey: true,
   propeller: 1,
   cowlFlaps: 0,
+  rudderTrim: 0,
   aim: null,
 });
 
@@ -48,6 +51,8 @@ export const HANDS = { firm: 7, trim: 7, calm: 1.6 };
 const STEEPEST_BANK = 45 * DEG;
 /** Limits for a relaxed flight. */
 const EASY = { bank: 30 * DEG, up: 15 * DEG, down: -12 * DEG };
+/** Share of the pedals that the rudder trim reaches. */
+const TAB = 0.3;
 /** Seconds in which the pull of a landing is mostly given up. */
 const FLARE = 1.6;
 /** Margin to the stall below which the nose is eased down. */
@@ -193,7 +198,7 @@ export class Assist {
         this.lean = limit(this.lean + tilt * dt, 0.3);
       c.roll = limit(quick * (2.2 * tilt - 0.7 * m.rates.x) + this.lean);
       if (help.rudder) this.feet(m, wish, a.bank, dt);
-      else c.yaw = wish.yaw;
+      else c.yaw = limit(wish.yaw + TAB * wish.rudderTrim);
     }
     this.wasDown = down;
 
@@ -258,7 +263,7 @@ export class Assist {
       if (!this.wasDown) this.heading = this.way(m, a.heading);
       this.wheels(m, wish, a, dt);
     } else if (help.rudder) this.feet(m, wish, a.bank, dt);
-    else c.yaw = wish.yaw;
+    else c.yaw = limit(wish.yaw + TAB * wish.rudderTrim);
   }
 
   private onGround(

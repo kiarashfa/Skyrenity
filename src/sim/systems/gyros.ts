@@ -35,6 +35,15 @@ export class Gyros {
     this.compass = now.heading;
   }
 
+  /** As they lie after a night: wheels at rest, fallen to one side. */
+  sleep(now: Attitude): void {
+    this.reset(now);
+    this.suction = this.spin = 0;
+    this.error.bank = 0.42;
+    this.error.pitch = -0.2;
+    this.error.heading = 0.7;
+  }
+
   /** `force` is everything but weight that pushes on the aircraft, in body axes. */
   step(rpm: number, now: Attitude, force: Vec3, lat: number, dt: number): void {
     const { suctionInHg, fromRpm } = this.data;
@@ -48,15 +57,21 @@ export class Gyros {
     if (push > 1) {
       const bank = Math.atan2(-force.y, -force.z) - now.bank;
       const pitch = Math.atan2(force.x, Math.hypot(force.y, force.z)) - now.pitch;
-      const upright = near(dt, 700) * this.spin;
+      // Far from upright it is pulled up quickly, once the wheel turns well.
+      const far = Math.abs(error.bank) + Math.abs(error.pitch) > 0.12;
+      const upright = far
+        ? near(dt, 25) * Math.max(0, this.spin - 0.5) * 2
+        : near(dt, 700) * this.spin;
       error.bank += (wrap(bank) - error.bank) * upright;
       error.pitch += (wrap(pitch) - error.pitch) * upright;
     }
     // A slow wheel no longer resists: it falls over, and its direction wanders off.
     const weak = Math.max(0, 0.72 - this.spin);
-    error.bank += (0.9 - error.bank) * near(dt, 90) * weak;
-    error.pitch += (-0.35 - error.pitch) * near(dt, 120) * weak;
-    error.heading = wrap(error.heading - (EARTH * Math.sin(lat) + 0.8e-5) * dt + 0.06 * weak * dt);
+    // Only a wheel that runs down falls on; one at rest stays where it lies.
+    const falls = speed < this.spin ? weak * Math.min(1, this.spin * 5) : 0;
+    error.bank += (0.9 - error.bank) * near(dt, 90) * falls;
+    error.pitch += (-0.35 - error.pitch) * near(dt, 120) * falls;
+    error.heading = wrap(error.heading - (EARTH * Math.sin(lat) + 0.8e-5) * dt + 0.06 * falls * dt);
     this.swing(now, force, push, dt);
   }
 

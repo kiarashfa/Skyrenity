@@ -31,6 +31,7 @@ from cabin_tools import (
     knob,
     label,
     on_panel,
+    pivot,
     plate,
     ring,
     screw,
@@ -292,22 +293,21 @@ def shelf_right(cabin, pivots):
     cabin.add_mesh(plate([edge, inner], 0.0055, 0.0009), shelf, BLACK_PAINT, wear=1)
     f = shelf @ Matrix.Translation((0, 0, -0.0045))
     cabin.add_mesh(plate([box(-0.121, -0.239, 0.536, -0.178, 0.002)], 0.002, 0.0003, 0), f, GRAY_PAINT)
-    out = way(f, (0, 0, 1))
     for x, name, look, part, radius, rim in (
-        (-0.0835, "CARB HEAT", KNOB, "cabin", 0.0105, False),
+        (-0.0835, "CARB HEAT", KNOB, "carbHeat", 0.0105, False),
         (-0.0130, "THROTTLE", KNOB, "throttle", 0.0150, False),
         (0.0560, "PROP RPM", BLUE, "propeller", 0.0142, True),
-        (0.1270, "MIXTURE", RED, "cabin", 0.0142, True),
+        (0.1270, "MIXTURE", RED, "mixtureLever", 0.0142, True),
     ):
         y = -0.2135
         push_pull(cabin, f, x, y, look, part, radius, rim)
         label(cabin, name, f, x, -0.1885, 0.034)
-        if part != "cabin":
-            pivots[part] = {"at": list((f @ Matrix.Translation((x, y, 0))).translation), "axis": out}
+        pivot(pivots, part, f, x, y)
     # The ring that holds the throttle where it is set.
     knob(cabin, f, -0.0130, -0.2135, 0.0112, 0.0085, KNOB, flutes=20)
-    for y, name in ((-0.1925, "DEFROST"), (-0.2240, "CABIN HEAT")):
-        push_pull(cabin, f, 0.2090, y, KNOB, "cabin", 0.0078, False, 0.012)
+    for y, name, part in ((-0.1925, "DEFROST", "defrost"), (-0.2240, "CABIN HEAT", "cabinHeat")):
+        push_pull(cabin, f, 0.2090, y, KNOB, part, 0.0078, False, 0.012)
+        pivot(pivots, part, f, 0.2090, y)
         label(cabin, name, f, 0.1800, y, 0.029)
     for names, y in zip(BREAKERS, (-0.1985, -0.2255)):
         for k, name in enumerate(names):
@@ -325,14 +325,15 @@ def shelf_right(cabin, pivots):
     pivots["trimWheel"] = {"at": list(at), "axis": [1, 0, 0]}
 
 
-def parking_brake(cabin):
+def parking_brake(cabin, pivots):
     """A handle under the switches, pulled out and turned to hold the brakes."""
     f = on_panel(SHELF) @ Matrix.Translation((-0.3600, -0.2580, 0))
-    ring(cabin, [(0.0040, 0.0150), (0.0040, -0.0800)], f, STEEL, sides=18)
+    pivot(pivots, "parkingBrake", f)
+    ring(cabin, [(0.0040, 0.0150), (0.0040, -0.0800)], f, STEEL, "parkingBrake", 18)
     ring(cabin, [(0.0085, -0.0100), (0.0080, -0.0060), (0.0045, -0.0055)], f, KNOB, sides=24, wear=0.5)
     grip = plate([box(-0.0310, -0.0068, 0.0310, 0.0068, 0.0060, 6)], 0.0120, 0.0030, 3, True)
-    cabin.add_mesh(grip, f @ Matrix.Translation((0, 0, 0.0230)), KNOB, wear=0.8)
-    label(cabin, "PARKING BRAKE", f, 0, 0, 0.0460, 0.0233)
+    cabin.add_mesh(grip, f @ Matrix.Translation((0, 0, 0.0230)), KNOB, "parkingBrake", wear=0.8)
+    label(cabin, "PARKING BRAKE", f, 0, 0, 0.0460, 0.0233, "parkingBrake")
 
 
 def pedestal(cabin, pivots):
@@ -344,10 +345,12 @@ def pedestal(cabin, pivots):
     cabin.add_mesh(plate(slot, 0.003, 0.0008), f @ Matrix.Translation((0, 0, 0.0025)), BEZEL, wear=0.7)
     cabin.add_mesh(plate([box(mid - 0.036, -0.269, mid + 0.036, -0.255, 0.001, 1)], 0.001, 0.0002, 0), f @ Matrix.Translation((0, 0, 0.0008)), DARK)
     flat = f @ Matrix.Translation((mid, -0.262, -0.0300)) @ Matrix.Rotation(-math.pi / 2, 4, "X")
-    wheel(cabin, flat, 0.0430, 0.0088)
+    wheel(cabin, flat, 0.0430, 0.0088, "rudderTrim")
+    pivot(pivots, "rudderTrim", flat)
     label(cabin, "RUDDER TRIM", f, mid, -0.2815, 0.034, 0.0004)
     # Pulled out, it stops the fuel.
-    push_pull(cabin, f, -0.0135, -0.2620, RED, "cabin", 0.0085, False, 0.012)
+    push_pull(cabin, f, -0.0135, -0.2620, RED, "fuelShutoff", 0.0085, False, 0.012)
+    pivot(pivots, "fuelShutoff", f, -0.0135, -0.2620)
     label(cabin, "FUEL SHUTOFF", f, -0.0125, -0.2830, 0.0335, 0.0004)
     # Ashtray.
     a = f @ Matrix.Translation((mid, -0.318, 0))
@@ -449,6 +452,6 @@ def right_side(cabin, pivots):
     step(cabin)
     lower_right(cabin, pivots)
     shelf_right(cabin, pivots)
-    parking_brake(cabin)
+    parking_brake(cabin, pivots)
     pedestal(cabin, pivots)
     compass(cabin, pivots)

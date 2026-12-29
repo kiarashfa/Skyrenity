@@ -4,12 +4,20 @@ import { Head } from '../camera/head.ts';
 import { type Effects, effectsOf, type LookName } from '../camera/effects.ts';
 import { loadView, prefersCalm } from '../camera/settings.ts';
 import { Shake } from '../camera/shake.ts';
-import { type CameraPose, ChaseCamera, cockpitCamera, pictureAngle } from '../camera/shots.ts';
+import { Lean } from '../camera/lean.ts';
+import {
+  type CameraPose,
+  ChaseCamera,
+  cockpitCamera,
+  pictureAngle,
+  SEAT_VIEW,
+} from '../camera/shots.ts';
 import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
-import { Pointer } from '../input/pointer.ts';
+import { type Grip, Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
+import { CARDINAL_CHECKLISTS, type CheckState } from '../data/aircraft/cessna-177b-checklists.ts';
 import { CARDINAL_SYSTEMS } from '../data/aircraft/cessna-177b-systems.ts';
 import { CARDINAL_TRIM, CARDINAL_WEAR } from '../data/aircraft/cessna-177b-trim.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
@@ -20,6 +28,14 @@ import { packPlace, PACKS } from '../platform/packs.ts';
 import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
 import { loadExterior } from '../render/aircraft/load.ts';
+import type { CockpitPose } from '../render/cockpit/cockpit.ts';
+import {
+  CONTROL_PARTS,
+  type ControlPart,
+  type Found,
+  type MovedPart,
+  MOVES,
+} from '../render/cockpit/controls.ts';
 import { loadCockpit } from '../render/cockpit/load.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
 import { WorldView } from '../render/view.ts';
@@ -57,6 +73,9 @@ import { windAt, windFrom } from '../world/air-flow.ts';
 import { askLive } from '../world/live-weather.ts';
 import { KNOT, SKIES, type Weather } from '../world/weather.ts';
 import { saveFlight } from './save-flight.ts';
+import { type CheckView, Checklists } from './checklists.ts';
+import { Hands } from './hands.ts';
+import { StartUp } from './start-up.ts';
 import { AIRCRAFT, FUEL, LOAD, type StartPlace, STARTS } from './starts.ts';
 
 export type { StartPlace } from './starts.ts';
@@ -76,6 +95,10 @@ export interface HudState {
   rpm: number;
   flapsDeg: number;
   brake: boolean;
+  /** The parking brake is set. */
+  parked: boolean;
+  /** Seen from the seat. */
+  inside: boolean;
   /** The wing is close to its largest angle. */
   stall: boolean;
   /** Close to the speed the airframe must not pass. */
@@ -90,6 +113,8 @@ export interface HudState {
   over: string | null;
   /** Something that just happened, shown for a moment. */
   note: string | null;
+  /** The open checklist, or null. */
+  check: CheckView | null;
   /** The mouse flies, but the browser waits for a click first. */
   click: boolean;
   fps: number;
@@ -148,11 +173,23 @@ const helpName = (h: Help): string => {
 /** Share of the picture height that the mouse moves for full yoke. */
 const YOKE_TRAVEL = 0.28;
 
+const MOVED = Object.keys(MOVES) as MovedPart[];
+
 const limit = (v: number, most: number) => Math.max(-most, Math.min(most, v));
 const share = (v: number) => Math.max(0, Math.min(1, v));
 
 /** What only the keyboard can ask for. */
-type OwnAction = 'mouse' | 'save' | 'help' | 'sound' | 'landingLight' | 'air';
+type OwnAction =
+  | ('mouse' | 'save' | 'help' | 'sound' | 'landingLight' | 'air')
+  | ('controls' | 'checklist' | 'startUp' | 'yokes' | 'seat');
+
+/** Words beside the mouse: what it points at, how that stands, and what can be done. */
+export interface Hint {
+  x: number;
+  y: number;
+  name: string;
+  state: string;
+}
 
 /** One moment of the flight, for drawing between two steps. */
 interface Moment {
@@ -185,11 +222,43 @@ export class Simulator {
   private readonly instruments = new Instruments();
   private readonly systems = new Systems(CARDINAL_SYSTEMS, FUEL);
   private readonly assist = new Assist();
+  private readonly wish = noWishes();
+  private readonly hands = new Hands({
+    systems: this.systems,
+    assist: this.assist,
+    wish: this.wish,
+    instruments: this.instruments,
+    landingLight: {
+      read: () => this.landingLight ?? this.view.isDark,
+      write: (on) => (this.landingLight = on),
+    },
+    pressure: (pa) => {
+      this.ownPressure = true;
+      this.setPressure(pa);
+    },
+  });
+  private readonly startUp = new StartUp();
+  private readonly checklists = new Checklists(CARDINAL_CHECKLISTS);
+  private check: CheckView | null = null;
+  private checking = false;
+  /** All controls are lit up. */
+  private showing = false;
+  /** A control that a checklist points at, and until when. */
+  private pointed: { part: ControlPart; until: number } | null = null;
+  private readonly lean = new Lean();
+  /** Place of the controller's hand in the picture, or null while its sticks fly and look. */
+  private padHand: { x: number; y: number } | null = null;
+  private padDown = false;
+  private padNotch = 0;
+  private under: Found | null = null;
+  private held: ControlPart | null = null;
+  private hinted = '';
+  /** The pilot has set the altimeter by hand. */
+  private ownPressure = false;
   private readonly ears = new Ears();
   private readonly hearing = loadSettings();
   private sound: Sound | null = null;
   private sounding: Promise<Sound | null> | null = null;
-  private readonly wish = noWishes();
   private now: Moment;
   private before: Moment;
   private over: string | null = null;
@@ -229,6 +298,8 @@ export class Simulator {
       /** The sky to begin with; `live` keeps it like the weather outside. */
       weather: Weather;
       live: boolean;
+      /** Engine off and everything dark, when the flight begins on the ground. */
+      cold: boolean;
     },
     private readonly on: {
       hud: (h: HudState) => void;
@@ -237,6 +308,8 @@ export class Simulator {
        * every picture.
        */
       aim: (at: { x: number; y: number } | null, yoke: boolean) => void;
+      /** What the mouse points at in the cockpit. */
+      hint: (h: Hint | null) => void;
       progress: (p: Progress) => void;
       chart: (c: Chart) => void;
       /** A piece of the ground has arrived: its western and northern edge and its side, rad. */
@@ -399,7 +472,7 @@ export class Simulator {
     this.view.timers.enabled = true;
     this.view.timers.onValue = (name, ms) => this.measured(name, ms);
     this.keys = new Keyboard((code) => this.key(code));
-    this.pointer = new Pointer(this.canvas);
+    this.pointer = new Pointer(this.canvas, this.fixed ? null : this.grip);
     this.pointer.flying = this.begin.mouse && !this.fixed;
     this.pads = new Gamepads(
       (action) => this.act(action),
@@ -420,7 +493,7 @@ export class Simulator {
     this.watcher.observe(this.canvas);
     this.updateSun();
     this.world = new LiveWorld(this.view.terrain.ground, this.airports.near, this.view);
-    this.view.cockpit.setPressure(this.view.weather.pressureHpa / HPA_INHG);
+    this.setPressure(this.view.weather.pressureHpa * 100);
     this.live = this.begin.live && !this.switches.sky && !this.bench;
     this.model = new FlightModel(AIRCRAFT, this.world, LOAD);
     await this.load();
@@ -448,7 +521,15 @@ export class Simulator {
     this.live = live;
     this.asked = performance.now();
     this.view.setWeather(w);
-    this.view.cockpit.setPressure(w.pressureHpa / HPA_INHG);
+    if (!this.ownPressure || this.assist.help.engine) {
+      this.ownPressure = false;
+      this.setPressure(w.pressureHpa * 100);
+    }
+  }
+
+  private setPressure(pa: number): void {
+    this.instruments.settingPa = pa;
+    this.view.cockpit.setPressure(pa / 100 / HPA_INHG);
   }
 
   /** Look and camera effects; they change within half a second. */
@@ -571,6 +652,11 @@ export class Simulator {
     KeyO: 'sound',
     KeyH: 'landingLight',
     KeyB: 'air',
+    Digit1: 'controls',
+    Digit2: 'checklist',
+    Digit3: 'startUp',
+    Digit4: 'yokes',
+    Escape: 'seat',
   };
 
   private key(code: string): void {
@@ -596,7 +682,20 @@ export class Simulator {
     } else if (action === 'landingLight') {
       this.landingLight = !(this.landingLight ?? this.view.isDark);
       this.tell(this.landingLight ? 'Landing light on' : 'Landing light off');
-    } else if (action === 'air') {
+    } else if (action === 'hand') {
+      if (!this.inside) return this.tell('The hand works in the cockpit');
+      this.padHand = this.padHand ? null : { x: 0.5, y: 0.6 };
+      this.tell(
+        this.padHand ? 'Hand: right stick moves, bottom button takes, pad turns' : 'Hand away',
+      );
+    } else if (action === 'seat') this.lean.back();
+    else if (action === 'controls' || action === 'yokes') {
+      if (!this.inside) return this.tell('This works in the cockpit. C changes the view.');
+      if (action === 'controls') this.showing = !this.showing;
+      else this.hideYokes(!this.view.cockpit.yokesHidden);
+    } else if (action === 'checklist') this.showChecklist(!this.checking);
+    else if (action === 'startUp') this.startEngine();
+    else if (action === 'air') {
       this.view.air = this.view.air ? null : this.world.flow;
       this.tell(this.view.air ? 'Seeing the air: orange rises, blue sinks' : 'Air hidden');
     } else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
@@ -685,6 +784,14 @@ export class Simulator {
     this.over = null;
     this.paused = false;
     this.owed = 0;
+    this.startUp.stop(this.hands);
+    this.lean.back();
+    this.ownPressure = false;
+    const dark = this.begin.cold && !flying;
+    Object.assign(model.service, { fire: !dark, breath: 1, work: 1, flapPower: 1, ice: 0 });
+    model.service.starter = 0;
+    this.checklists.index = dark || !flying ? (dark ? 0 : 2) : 5;
+    this.checklists.forget();
     this.cut = true;
     const { flow } = this.world;
     const w = this.view.weather;
@@ -708,7 +815,7 @@ export class Simulator {
     } else {
       const lowest = Math.max(...AIRCRAFT.wheels.map((w) => w.at.z)) - model.mass.cg.z;
       const height = this.world.groundHeight(at) + lowest - 0.08;
-      model.place({ ...at, height }, { heading, pitch: 0, bank: 0 }, 0, 0, 700);
+      model.place({ ...at, height }, { heading, pitch: 0, bank: 0 }, 0, 0, dark ? 0 : 700);
       model.flaps = 0;
       assist.controls.trim = 0;
       assist.reset(model);
@@ -720,9 +827,13 @@ export class Simulator {
       assist.reset(model);
     }
     this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
-    this.instruments.settingPa = w.pressureHpa * 100;
+    // A dark aircraft keeps the setting of another day, unless the co-pilot has a look.
+    const old = dark && !assist.help.engine;
+    this.ownPressure = old;
+    this.setPressure(old ? 101_325 : w.pressureHpa * 100);
     this.pointer.look.x = this.pointer.look.y = 0;
-    this.systems.reset(model);
+    this.systems.coPilot = assist.help.engine;
+    this.systems.reset(model, dark);
     this.instruments.update(model, this.systems, 0);
     this.ears.reset(model);
     this.head.reset();
@@ -736,7 +847,9 @@ export class Simulator {
     const { model, assist, wish, keys, pointer, aim } = this;
     this.world.flow.ease = assist.help.calm ? GENTLE : 1;
     const k = keys.value;
-    const pad = this.pads.state;
+    const free = this.pads.state;
+    // While the hand is out, its buttons do not fly.
+    const pad = free && this.padHand ? { ...free, brake: 0, trim: 0 } : free;
     const own = this.devices.state;
     const both = (a: number, b = 0, c = 0) => limit(a + b + c, 1);
     wish.pitch = both(k.pitch, pad?.pitch, own.pitch);
@@ -753,6 +866,12 @@ export class Simulator {
     const power = both(k.power, pad?.power) * 0.45 * dt + moved.wheel * NOTCH;
     // A lever sets the power where it stands; keys, triggers and wheel shift it.
     wish.throttle = own.throttle ?? share(wish.throttle + power);
+    if (this.systems.panel.parkingBrake) {
+      wish.brake = 1;
+      if (wish.throttle > 0.5 && this.systems.running && !this.startUp.busy) {
+        this.tell('The parking brake is set');
+      }
+    }
     wish.aim = null;
     if (pointer.flying && !assist.help.hold) {
       this.moveYoke(moved);
@@ -788,10 +907,23 @@ export class Simulator {
   }
 
   private runSystems(dt: number): void {
-    const { systems, view } = this;
-    const { panel } = systems;
-    panel.landingLight = this.landingLight ?? view.isDark;
-    systems.step(this.model, dt);
+    const { systems, view, hands, startUp, model } = this;
+    const { panel, engine } = systems;
+    systems.coPilot = this.assist.help.engine;
+    panel.landingLight = this.landingLight ?? (view.isDark && systems.running);
+    hands.update(dt);
+    const strokes = systems.wants - 0.8 - systems.primed;
+    const known = { running: systems.running, strokes, oilPsi: engine.oilPsi, dark: view.isDark };
+    if (startUp.step(hands, known, dt)) {
+      // The one who starts the engine sets the gyro and the altimeter as well.
+      systems.gyros.align();
+      this.ownPressure = false;
+      systems.mine.clear();
+      this.tell(
+        panel.parkingBrake ? 'Engine running. Release the parking brake to go.' : 'Engine running',
+      );
+    }
+    systems.step(model, dt);
     const [news] = systems.news.splice(0);
     if (news) this.tell(news);
   }
@@ -865,21 +997,26 @@ export class Simulator {
     };
     const attitude = mixQuat(a.attitude, b.attitude, blend);
     const own = this.pointer?.look ?? { x: 0, y: 0 };
-    const pad = this.pads?.state?.look ?? { x: 0, y: 0 };
+    const pad = (!this.padHand && this.pads?.state?.look) || { x: 0, y: 0 };
     const hat = this.devices?.state.look ?? { x: 0, y: 0 };
-    const look = { x: own.x + pad.x + hat.x, y: limit(own.y + pad.y + hat.y, 1.3) };
+    const turned = { x: own.x + pad.x + hat.x, y: limit(own.y + pad.y + hat.y, 1.3) };
     const { cg } = this.model.mass;
     const { eye } = AIRCRAFT;
-    const seat = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
+    const chair = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
+    this.lean.step(this.inside ? dt : 1);
+    const { seat, look } = this.lean.apply(chair, turned);
     const { power } = this.systems.electrical;
-    this.view.aircraft.pose.lamps.landing = (this.landingLight ?? this.view.isDark) ? power : 0;
+    this.view.aircraft.pose.lamps.landing = 0;
+    const { panel } = this.systems;
+    this.view.aircraft.pose.lamps.landing =
+      power * (panel.landingLight ? 1 : panel.taxiLight ? 0.45 : 0);
     const { cut } = this;
     const pose = this.inside
       ? cockpitCamera(at, attitude, seat, look, this.head)
       : this.chase.pose(
           at,
           quatToAttitude(attitude),
-          look,
+          turned,
           (g) => this.world.groundHeight(g),
           cut ? null : dt,
           this.shaking > 0 && !this.fixed ? this.shaken(dt) : null,
@@ -923,6 +1060,7 @@ export class Simulator {
       this.keys.update(dt);
       this.moveZoom(dt);
       this.pads.update(dt);
+      if (this.padHand) this.movePadHand(dt);
       this.devices.update(dt);
       if (!this.paused && !this.fixed && !this.over) this.fly(dt);
       blend = this.owed / STEP;
@@ -930,7 +1068,14 @@ export class Simulator {
     const still = this.paused || this.over !== null;
     if (!this.bench) this.runClock(dt, still);
     this.world.beforeTiles(this.now.at);
-    this.keeper.update(this.model, this.view.aircraft.pose, still ? 0 : dt);
+    const { panel, electrical } = this.systems;
+    const shines = (on: boolean) => (on ? electrical.power : 0);
+    this.keeper.update(this.model, this.view.aircraft.pose, still ? 0 : dt, {
+      position: shines(panel.navLights),
+      beacon: shines(panel.beacon),
+      strobe: shines(panel.strobes),
+    });
+    this.pointAt(now);
     this.showInstruments(dt, still);
     const shot = this.shot(still ? 0 : dt, blend);
     this.view.draw(shot);
@@ -946,6 +1091,12 @@ export class Simulator {
       this.hudAt = now;
       void this.airports.around(this.now.at);
       this.followWeather(now);
+      // With the engine running, the lists about starting it are behind.
+      const { index } = this.checklists;
+      if (index < 2 && this.systems.running && !this.startUp.busy) this.checklists.go(2);
+      if (this.checking) {
+        this.check = this.checklists.update(this.checkState(), !this.assist.help.engine, 0.13);
+      }
       this.publish();
     }
   };
@@ -976,7 +1127,10 @@ export class Simulator {
 
   /** Hands the readings and the controls to the cockpit. */
   private showInstruments(dt: number, still: boolean): void {
-    this.instruments.settingPa = this.view.weather.pressureHpa * 100;
+    const outside = this.view.weather.pressureHpa * 100;
+    if (!this.ownPressure && Math.abs(outside - this.instruments.settingPa) > 5) {
+      this.setPressure(outside);
+    }
     if (!still) this.instruments.update(this.model, this.systems, dt);
     const { controls } = this.model;
     const { panel, electrical, ice } = this.systems;
@@ -992,13 +1146,239 @@ export class Simulator {
     pose.flapSwitch = controls.flaps;
     pose.flaps = this.model.flaps / this.model.data.controls.flapsMax;
     pose.trim = controls.trim;
+    this.moveParts(pose.controls);
     // One zone for every 15 degrees.
     const zone = Math.round(this.now.at.lon / DEG / 15);
     const day = this.timeUtc / 3_600_000 + zone;
     pose.hour = ((day % 24) + 24) % 24;
   }
 
+  /** Hands the places of all switches and knobs to the cockpit. */
+  private moveParts(controls: CockpitPose['controls']): void {
+    for (const part of MOVED) controls[part] = this.hands.controls[part].read();
+    const { panel, electrical } = this.systems;
+    // Left, both, right: forward is the middle.
+    controls.fuelSelector = { left: -1, both: 0, right: 1 }[panel.selector];
+    const { cockpit } = this.view;
+    cockpit.highVoltage = panel.battery && !panel.alternator ? electrical.power * 0.9 : 0;
+  }
+
+  /** The mouse in the cockpit: it takes controls, turns them and brings instruments closer. */
+  private readonly grip: Grip = {
+    press: (x, y, back) => {
+      const found = this.reachable ? this.view.pick(x, y) : null;
+      if (found?.kind !== 'control' || !this.view.cockpit.has(found.part)) return false;
+      this.take(found.part, back);
+      return true;
+    },
+    drag: (x, y) => {
+      const tall = Math.max(1, this.canvas.clientHeight);
+      if (this.held) this.answer(this.hands.drag(this.held, x / tall, -y / tall));
+    },
+    release: (still) => this.letGo(still),
+    tap: (x, y) => this.tapped(x, y),
+    wheel: (x, y, notches) => {
+      const found = this.reachable ? this.view.pick(x, y) : null;
+      if (found?.kind !== 'control' || !this.view.cockpit.has(found.part)) return false;
+      this.startUp.stop(this.hands);
+      this.answer(this.hands.roll(found.part, notches));
+      return true;
+    },
+  };
+
+  private get reachable(): boolean {
+    return this.inside && !this.over && !this.bench;
+  }
+
+  private answer(word: string | null): void {
+    if (word) this.tell(word);
+  }
+
+  private take(part: ControlPart, back: boolean): void {
+    const { hands } = this;
+    this.startUp.stop(hands);
+    this.held = part;
+    const { kind, read } = hands.controls[part];
+    // A lever may be pulled: whether it was a click shows when it is let go.
+    if (kind === 'slide' || kind === 'dial') return;
+    // The key goes on to the starter only while it is held there.
+    if (part === 'ignition' && !back && read() >= 3) hands.controls.ignition.write(4);
+    else if (part === 'fuelSelector') this.nextTank(back);
+    else this.answer(hands.click(part, back));
+  }
+
+  /** The selector goes around: left, both, right and back again. */
+  private nextTank(back: boolean): void {
+    const c = this.hands.controls.fuelSelector;
+    c.write((c.read() + (back ? 2 : 1)) % 3);
+  }
+
+  private letGo(still: boolean): void {
+    const { hands, held } = this;
+    if (held === 'ignition' && hands.controls.ignition.read() > 3.5) {
+      hands.controls.ignition.write(3);
+    } else if (held && still) {
+      const { kind } = hands.controls[held];
+      if (kind === 'slide') this.answer(hands.click(held));
+    }
+    this.held = null;
+  }
+
+  private tapped(x: number, y: number): void {
+    const found = this.reachable ? this.view.pick(x, y) : null;
+    if (found?.kind === 'yoke') this.hideYokes(!this.view.cockpit.yokesHidden);
+    else if (found?.kind === 'gauge' && found.name !== this.lean.target) {
+      this.lookAt(found.name, found.at, found.size);
+    } else this.lean.back();
+  }
+
+  private hideYokes(hidden: boolean): void {
+    this.view.cockpit.yokesHidden = hidden;
+    this.tell(hidden ? 'Yokes hidden. Key 4 brings them back.' : 'Yokes back');
+  }
+
+  /** `at` in the axes of the shape: right, up, back. */
+  private lookAt(name: string, at: { x: number; y: number; z: number }, size: number): void {
+    const { eye } = AIRCRAFT;
+    const from = { x: -at.z - eye.x, y: at.x - eye.y, z: -at.y - eye.z };
+    this.pointer.look.x = this.pointer.look.y = 0;
+    // What lies on the floor is looked at from above.
+    const steep = at.y < -0.55 ? 1.5 : 0.16;
+    this.lean.toward(name, from, size, pictureAngle(true, this.wide, 1), SEAT_VIEW, steep);
+  }
+
+  private get wide(): number {
+    const { clientWidth, clientHeight } = this.canvas;
+    return clientWidth / Math.max(1, clientHeight) || 1.6;
+  }
+
+  /** Lights up the control that a line of the checklist speaks of, and looks at it. */
+  show(part: ControlPart): void {
+    if (this.fixed || !this.view.cockpit.has(part)) return;
+    if (!this.inside) this.act('view');
+    this.pointed = { part, until: performance.now() + 5000 };
+    const at = this.view.cockpit.middle(part);
+    if (at) this.lookAt(`control ${part}`, at, 0.05);
+  }
+
+  /** Opens and closes the checklist; `step` goes to the next one or back. */
+  showChecklist(on: boolean, step = 0): void {
+    if (this.fixed) return;
+    this.checking = on;
+    if (step) this.checklists.go(this.checklists.index + step);
+    if (!on) this.check = null;
+  }
+
+  private startEngine(): void {
+    const { startUp, systems } = this;
+    if (this.fixed || this.over) return;
+    if (startUp.busy) {
+      startUp.stop(this.hands);
+      this.tell('Stopped. The rest is yours.');
+    } else if (systems.running) this.tell('The engine is running');
+    else {
+      startUp.begin();
+      this.checklists.go(1);
+      this.tell('Starting the engine. Press 3 again to stop.');
+    }
+  }
+
+  /** What the mouse points at, and which controls are lit up. */
+  private pointAt(now: number): void {
+    const { cockpit } = this.view;
+    const { glow } = cockpit;
+    glow.clear();
+    if (!this.reachable) {
+      this.under = null;
+      this.giveHint(null);
+      return;
+    }
+    const at = this.padHand ?? this.pointer.at;
+    // The answer of a moment ago is good enough for most pictures.
+    if (this.ticks % 3 === 0) this.under = at && !this.held ? this.view.pick(at.x, at.y) : null;
+    const beat = 0.5 + 0.5 * Math.sin(now / 260);
+    if (this.showing) for (const part of CONTROL_PARTS) glow.set(part, 0.45 + 0.35 * beat);
+    if (this.pointed && now > this.pointed.until) this.pointed = null;
+    if (this.pointed) glow.set(this.pointed.part, 0.55 + 0.45 * beat);
+    if (this.startUp.part) glow.set(this.startUp.part, 0.9);
+    const { under } = this;
+    const part = this.held ?? (under?.kind === 'control' ? under.part : null);
+    const real = part !== null && cockpit.has(part);
+    if (part && real) glow.set(part, 0.9);
+    this.canvas.style.cursor = this.pointer.flying
+      ? this.canvas.style.cursor
+      : part && real
+        ? 'pointer'
+        : under?.kind === 'gauge'
+          ? this.lean.target === under.name
+            ? 'zoom-out'
+            : 'zoom-in'
+          : '';
+    if (part && real && at) this.giveHint({ ...at, ...this.hands.says(part) });
+    else if (under?.kind === 'yoke' && at) {
+      this.giveHint({ ...at, name: 'Yoke', state: 'click hides it' });
+    } else this.giveHint(null);
+  }
+
+  private giveHint(hint: Hint | null): void {
+    const text = JSON.stringify(hint);
+    if (text === this.hinted) return;
+    this.hinted = text;
+    this.on.hint(hint);
+  }
+
+  private checkState(): CheckState {
+    const { systems, instruments, assist, model, wish } = this;
+    const { readings: read } = instruments;
+    const off = read.heading - read.compass;
+    return {
+      panel: systems.panel,
+      read,
+      levers: {
+        throttle: wish.throttle,
+        propeller: assist.controls.propeller,
+        cowlFlaps: assist.controls.cowlFlaps,
+        flaps: wish.flaps,
+        trim: assist.controls.trim,
+      },
+      running: systems.running,
+      primed: systems.primed >= systems.wants - 0.8,
+      onGround: model.wheels.some((w) => w.onGround),
+      brake: wish.brake > 0.5,
+      settingOff: (instruments.settingPa - this.view.weather.pressureHpa * 100) / 3386.39,
+      headingOff: Math.atan2(Math.sin(off), Math.cos(off)) / DEG,
+    };
+  }
+
+  /** The controller's hand: the right stick moves it, the bottom button takes, the pad turns. */
+  private movePadHand(dt: number): void {
+    const { padHand: hand, grip } = this;
+    const pad = this.pads.state;
+    if (!hand || !pad || !this.inside) {
+      this.padHand = null;
+      return;
+    }
+    const [x, y] = [-pad.look.x * 0.4 * dt, -pad.look.y * 1.3 * dt];
+    if (pad.press && !this.padDown) {
+      if (!grip.press(hand.x, hand.y, false)) grip.tap(hand.x, hand.y);
+    } else if (!pad.press && this.padDown) grip.release(false);
+    this.padDown = pad.press;
+    if (this.held) {
+      grip.drag(x * this.canvas.clientWidth, y * this.canvas.clientHeight);
+    } else {
+      hand.x = share(hand.x + x);
+      hand.y = share(hand.y + y);
+    }
+    // Held, the pad turns on and on.
+    this.padNotch = pad.trim ? this.padNotch + dt : 0.18;
+    if (this.padNotch > 0.18) {
+      this.padNotch = 0;
+      if (pad.trim) grip.wheel(hand.x, hand.y, -Math.sign(pad.trim));
+    }
+  }
+
   private showAim(): void {
+    if (this.padHand) return this.on.aim(this.padHand, false);
     if (!this.pointer.flying || this.over) return this.on.aim(null, false);
     if (!this.assist.help.hold) {
       const { x, y } = this.yoke;
@@ -1110,6 +1490,8 @@ export class Simulator {
       rpm: ((model.propeller?.speed ?? 0) * 30) / Math.PI,
       flapsDeg: model.flaps / DEG,
       brake: this.wish.brake > 0.1,
+      parked: this.systems.panel.parkingBrake,
+      inside: this.inside,
       // With the horn, but not in the last moments of a landing, where the horn belongs.
       stall: model.airspeed > 15 && model.wing.stallMargin < WARN && model.heightOverGround > 15,
       tooFast: model.calibrated > 0.97 * model.data.neverExceed,
@@ -1121,6 +1503,7 @@ export class Simulator {
       paused: this.paused,
       over: this.over,
       note: this.note && performance.now() < this.note.until ? this.note.text : null,
+      check: this.check,
       click: this.pointer.flying && !this.pointer.steering,
       fps: 1000 / mean,
       gpuMs: this.smoothed.get('frame') ?? 0,

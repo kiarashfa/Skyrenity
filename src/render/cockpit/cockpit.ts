@@ -10,6 +10,7 @@ import {
   printSetting,
   type Scale,
 } from './dials.ts';
+import { type ControlPart, type MovedPart, moveOf, MOVES, type Found, Picker } from './controls.ts';
 import { drawFrames } from './frames.ts';
 import { grainTexture } from './grain.ts';
 import { Blocks } from './blocks.ts';
@@ -62,6 +63,8 @@ export interface CockpitPose {
   trim: number;
   /** Time of day on the clock, hours. */
   hour: number;
+  /** Switches, knobs and valves; what the values mean is said in `MOVES`. */
+  controls: Partial<Record<MovedPart, number>>;
 }
 
 export const restingCockpit = (): CockpitPose => ({
@@ -93,6 +96,7 @@ export const restingCockpit = (): CockpitPose => ({
   flaps: 0,
   trim: 0,
   hour: 12,
+  controls: {},
 });
 
 const DEG = Math.PI / 180;
@@ -207,6 +211,10 @@ export function placeParts(
   set('flapLever', 0, -p.flapSwitch * TRAVEL.flaps);
   set('flapNeedle', 0, -p.flaps * TRAVEL.flaps);
   set('trimWheel', (p.trim * TRIM_TURN) / 2);
+  for (const name of Object.keys(MOVES) as MovedPart[]) {
+    const { angle, out } = moveOf(name, p.controls[name] ?? 0);
+    set(name, angle, out);
+  }
   // The card stays where it is while the aircraft turns around it.
   set('compass', p.compass);
   set('clockHour', (-p.hour / 12) * 2 * Math.PI);
@@ -248,6 +256,12 @@ export class Cockpit {
   readonly frost = { value: 0 };
   private readonly lamp = { value: 1 };
   private readonly shadowScene = new THREE.Scene();
+  private readonly picker: Picker;
+  /** Yokes out of the way, so that the switches behind them can be seen. */
+  yokesHidden = false;
+  /** Parts that are lit up, 0 to 1, and the warning lamp. */
+  readonly glow = new Map<ControlPart, number>();
+  highVoltage = 0;
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
   private readonly textures: THREE.Texture[];
   private readonly print: Prints;
@@ -313,6 +327,7 @@ export class Cockpit {
       });
     const info = model.cabin.getAttribute('aInfo');
     // The first number of a point is its part; part 0 stands still.
+    this.picker = new Picker(model.cabin, model.parts, model.pivots, model.places);
     this.blocks = new Blocks(model.cabin, eye, (k) => info.getX(k) > 0);
     // Only a list of materials makes the blocks of a shape count.
     this.solid = new THREE.Mesh(model.cabin, [material(CABIN_VERTEX, CABIN_FRAGMENT)]);
@@ -388,6 +403,7 @@ export class Cockpit {
   /** Moves pointers and yokes, and works out what shines in from each side. */
   update(): void {
     placeParts(this.model, this.faces, this.pose, this.parts);
+    this.light();
     const { uAmbientUp, uAmbientDown, uSunColor, uSunDir } = this.shared;
     const q = this.group.quaternion;
     const sun = uSunDir.value;
@@ -420,11 +436,49 @@ export class Cockpit {
     this.blocks.choose(m.multiply(this.solid.matrixWorld));
   }
 
+  private light(): void {
+    const { parts } = this.model;
+    const mark = (name: string, v: number) => {
+      const k = parts.indexOf(name);
+      if (k >= 0) this.parts[k]!.elements[3] = v;
+    };
+    for (const m of this.parts) m.elements[3] = 0;
+    for (const [part, v] of this.glow) mark(part, v);
+    if (this.highVoltage > 0) mark('highVoltage', -this.highVoltage);
+    if (!this.yokesHidden) return;
+    for (const name of ['yokeLeft', 'yokeRight']) {
+      const k = parts.indexOf(name);
+      if (k >= 0) this.parts[k]!.makeScale(0, 0, 0);
+    }
+  }
+
+  /** What lies in a direction from the eye; both in the axes of the world around the camera. */
+  pick(eye: THREE.Vector3, way: THREE.Vector3): Found | null {
+    const m = this.solid.matrixWorld.clone().invert();
+    const from = eye.clone().applyMatrix4(m);
+    const places = this.parts.map((p) => {
+      const q = p.clone();
+      q.elements[3] = 0;
+      return q;
+    });
+    return this.picker.find(from, way.clone().transformDirection(m), places, !this.yokesHidden);
+  }
+
+  /** Whether the shape has this control; older files do not have all of them. */
+  has(part: ControlPart): boolean {
+    return this.picker.has(part);
+  }
+
+  /** Middle of a control, in the axes of the shape. */
+  middle(part: ControlPart): THREE.Vector3 | null {
+    return this.picker.middle(part);
+  }
+
   /** Redraws the shadow when the sun has moved inside the cabin, or the yoke has. */
   updateShadow(renderer: THREE.WebGLRenderer): boolean {
     const sun = this.sunInside.value;
     const { roll, pitch } = this.pose.yoke;
-    const pose = `${Math.round(roll * 40)},${Math.round(pitch * 40)}`;
+    const pose = `${Math.round(roll * 40)},${Math.round(pitch * 40)},${this.yokesHidden}`;
     if (sun.angleTo(this.drawnFor.sun) < 0.006 && pose === this.drawnFor.pose) return false;
     this.drawnFor.sun.copy(sun);
     this.drawnFor.pose = pose;

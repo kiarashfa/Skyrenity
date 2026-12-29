@@ -3,7 +3,7 @@ export const PLACES = [
   {
     id: 'runway',
     name: 'San Francisco, runway 28R',
-    text: 'Engine running, ready to take off',
+    text: 'A long runway by the Bay, ready to take off',
     airport: 'KSFO',
     facts: ['Runway 28R', '11,870 by 200 ft', 'Takeoff to the west'],
   },

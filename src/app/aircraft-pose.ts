@@ -14,7 +14,13 @@ export class PoseKeeper {
   private time = 0;
   private readonly turning = [0, 0, 0];
 
-  update(model: FlightModel, pose: AircraftPose, dt: number): void {
+  /** `lit` is how strongly each group of lamps shines, 0 to 1. */
+  update(
+    model: FlightModel,
+    pose: AircraftPose,
+    dt: number,
+    lit: { position: number; beacon: number; strobe: number },
+  ): void {
     const { controls: c, data } = model;
     this.time = (this.time + dt) % 60;
     pose.aileronLeft = model.aileronLeft;
@@ -40,9 +46,10 @@ export class PoseKeeper {
     });
     // One flash a second, fading like a lamp.
     const t = this.time % 1;
-    pose.lamps.beacon = t < 0.28 ? Math.sin((t / 0.28) * Math.PI) * 5 : 0;
+    pose.lamps.position = 0.6 * lit.position;
+    pose.lamps.beacon = t < 0.28 ? Math.sin((t / 0.28) * Math.PI) * 5 * lit.beacon : 0;
     // White flashes at the tips: two short ones, then a pause.
     const s = (this.time * 0.87 + 0.4) % 1;
-    pose.lamps.strobe = s < 0.05 || (s > 0.14 && s < 0.19) ? 1 : 0;
+    pose.lamps.strobe = s < 0.05 || (s > 0.14 && s < 0.19) ? lit.strobe : 0;
   }
 }

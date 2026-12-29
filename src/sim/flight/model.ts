@@ -124,7 +124,9 @@ export class FlightModel {
   elevator = 0;
   struck: string | null = null;
   /** What the systems on board leave of engine, wing and flap motor. All of it without systems. */
-  readonly service = { fire: true, breath: 1, work: 1, flapPower: 1, ice: 0 };
+  readonly service = { fire: true, breath: 1, work: 1, flapPower: 1, ice: 0, starter: 0 };
+  /** Torque of the starter on a standing engine, N m, and the speed at which it gives none, rad/s. */
+  starter = { torque: 0, free: 1 };
   /** What the hands did in the last step. */
   controls: Controls = neutralControls();
 
@@ -397,7 +399,11 @@ export class FlightModel {
       const { fire, breath, work } = this.service;
       const burning = c.ignition && fire;
       engine.step(throttle, burning, speed, pressurePa, temperatureK, onrush, breath, work);
-      shaft = engine.torque;
+      const { starter, service } = this;
+      const pull = starter.torque * Math.max(0, 1 - speed / starter.free) * service.starter;
+      // Without fire the cylinders push back; a slow engine then stops for good.
+      const slow = !burning && !service.starter && speed < 30 ? 9 * Math.min(1, speed / 2) : 0;
+      shaft = engine.torque + pull - slow;
       sums.moment(-shaft, 0, 0);
     }
     const air = { rho: this.rho, sound: soundSpeed(this.air) };

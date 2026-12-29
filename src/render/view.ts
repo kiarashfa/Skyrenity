@@ -37,6 +37,7 @@ import { Splashes } from './weather/splashes.ts';
 import { CELL, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
 import type { PanelFaces } from './cockpit/dials.ts';
+import type { Found } from './cockpit/controls.ts';
 import type { CockpitModel } from './cockpit/load.ts';
 import { FinalPicture, type Lens, type Look } from './final.ts';
 import { DEPTH_SPLIT } from './glsl.ts';
@@ -588,6 +589,14 @@ export class WorldView {
     if (p.z > -0.05) return null;
     const half = Math.tan((this.camera.fov * Math.PI) / 360) * -p.z;
     return { x: 0.5 + p.x / half / this.camera.aspect / 2, y: 0.5 - p.y / half / 2 };
+  }
+
+  /** What lies in the cockpit at a place of the picture, 0 to 1 from the top left. */
+  pick(x: number, y: number): Found | null {
+    const { camera } = this;
+    const half = Math.tan((camera.fov * Math.PI) / 360);
+    const way = new THREE.Vector3((2 * x - 1) * half * camera.aspect, (1 - 2 * y) * half, -1);
+    return this.cockpit.pick(camera.position, way.normalize().applyQuaternion(camera.quaternion));
   }
 
   private lean(p: Vec3, q: Quat): THREE.Quaternion {

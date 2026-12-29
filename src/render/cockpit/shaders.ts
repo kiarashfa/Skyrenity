@@ -4,7 +4,7 @@ import { GLSL_PANEL_LIGHT } from './panel-light.ts';
 import { GLSL_TRIM } from './trim.ts';
 
 /** Number of parts that can move on their own. */
-export const PARTS = 48;
+export const PARTS = 64;
 
 /** What surfaces are made of, in the order of the model file. */
 const KINDS = [
@@ -39,6 +39,8 @@ uniform mat4 uSunView;
 ${GLSL_CLOUD_SHADOW}
 out vec3 vRest;
 out vec3 vRestNormal;
+/** The normal in the axes of the aircraft, after the part has moved. */
+out vec3 vTurned;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec3 vSun;
@@ -49,15 +51,20 @@ out float vWear;
 flat out ivec2 vInfo;
 flat out vec3 vFeel;
 flat out float vCloud;
+flat out float vGlow;
 const vec3 FEEL[${KINDS.length}] = vec3[](${KINDS.map((k) => `vec3(${FEEL[k]!.map((v) => v.toFixed(2)).join(', ')})`).join(', ')});
 void main() {
   vInfo = ivec2(aInfo.xy + 0.5);
   vFeel = FEEL[vInfo.y];
   mat4 part = uPart[vInfo.x];
+  // A place of the matrix that is always zero carries how much the part is lit up.
+  vGlow = part[0].w;
+  part[0].w = 0.0;
   vec4 p = part * vec4(position, 1.0);
   vec3 n = mat3(part) * normal;
   vRest = position;
   vRestNormal = normal;
+  vTurned = n;
   vTint = vec4(aTint.rgb * aTint.rgb, aTint.a);
   vWear = aInfo.z / 255.0;
   vLight = uv;
@@ -74,6 +81,7 @@ export const CABIN_FRAGMENT = /* glsl */ `
 precision highp sampler2DShadow;
 in vec3 vRest;
 in vec3 vRestNormal;
+in vec3 vTurned;
 in vec3 vWorld;
 in vec3 vNormal;
 in vec3 vSun;
@@ -84,9 +92,10 @@ in float vWear;
 flat in ivec2 vInfo;
 flat in vec3 vFeel;
 flat in float vCloud;
+/** Lit up for the hand from 0 to 1; below zero it shines by itself, as a warning lamp. */
+flat in float vGlow;
 out vec4 color;
 uniform mat4 modelMatrix;
-uniform mat4 uPart[${PARTS}];
 /** Light that reaches each spot from right, above, behind (a) and left, below, ahead (b). */
 uniform sampler2D uLightA;
 uniform sampler2D uLightB;
@@ -157,7 +166,8 @@ void main() {
       float dv = dot(texture(uGrain, at * vFeel.x + vec2(0.0, e)), pick) - height;
       vec3 a = abs(rest);
       vec3 slope = a.z > a.x && a.z > a.y ? vec3(du, dv, 0.0) : (a.y > a.x ? vec3(du, 0.0, dv) : vec3(0.0, dv, du));
-      slope = mat3(modelMatrix) * (mat3(uPart[vInfo.x]) * slope);
+      // The grain looks alike in every direction, so the turn of a part does not matter to it.
+      slope = mat3(modelMatrix) * slope;
       n = normalize(n - (slope - n * dot(slope, n)) * bump);
     }
 
@@ -285,9 +295,14 @@ void main() {
   if (uLamps.x + uLamps.y + uLamps.z > 0.0 && kind != LAMP) {
     // Letters and pointers are lit from within, dark faces and the caps of switches are not.
     float printed = kind == PRINT || (kind == PLASTIC && vRest.y > -0.17) ? smoothstep(0.05, 0.5, max(base.r, base.g)) : 0.0;
-    light += base * (1.0 - 0.6 * metal) * panelLamps(vRest, normalize(mat3(uPart[vInfo.x]) * rest), printed);
+    light += base * (1.0 - 0.6 * metal) * panelLamps(vRest, normalize(vTurned), printed);
   }
   if (kind == LAMP) light = light * 0.5 + base * uLamp;
+  if (vGlow > 0.0) {
+    float around = dot(uAround[1], vec3(0.3)) * 1.7 + 0.014;
+    float facing = 0.35 + 0.65 * pow(1.0 - nv, 1.5);
+    light = mix(light, light * 0.6 + vec3(0.06, 0.55, 1.0) * around * (0.4 + facing), min(1.0, vGlow));
+  } else if (vGlow < 0.0) light += vec3(1.0, 0.07, 0.03) * -vGlow * (0.5 + 0.5 * nv);
   color = vec4(light, 1.0);
 }`;
 
@@ -296,7 +311,9 @@ export const CABIN_DEPTH = /* glsl */ `
 in vec4 aInfo;
 uniform mat4 uPart[${PARTS}];
 void main() {
-  gl_Position = projectionMatrix * viewMatrix * (uPart[int(aInfo.x + 0.5)] * vec4(position, 1.0));
+  mat4 part = uPart[int(aInfo.x + 0.5)];
+  part[0].w = 0.0;
+  gl_Position = projectionMatrix * viewMatrix * (part * vec4(position, 1.0));
 }`;
 
 export const PANE_VERTEX = /* glsl */ `

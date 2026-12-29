@@ -124,9 +124,10 @@ describe('from the flight model', () => {
     for (let k = 0; k < 24; k++) model.step(controls, 1 / 240);
     const pose = restingPose();
     const keeper = new PoseKeeper();
-    keeper.update(model, pose, 0);
+    const lit = { position: 1, beacon: 1, strobe: 1 };
+    keeper.update(model, pose, 0, lit);
     const start = pose.wheels[1]!.rolled;
-    keeper.update(model, pose, 0.01);
+    keeper.update(model, pose, 0.01, lit);
     expect(pose.aileronRight).toBeLessThan(0);
     expect(pose.rudder).toBeGreaterThan(0);
     expect(pose.steer).toBeGreaterThan(0);

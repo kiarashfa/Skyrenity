@@ -1,6 +1,6 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
-import Shell from '../ui/Shell.svelte';
+import Game from '../ui/Game.svelte';
 ---
 
 <BaseLayout
@@ -8,5 +8,5 @@ import Shell from '../ui/Shell.svelte';
   description="Fly a Cessna Cardinal over San Francisco Bay in the browser."
   bare
 >
-  <Shell client:load />
+  <Game begin="setup" client:load />
 </BaseLayout>

@@ -32,12 +32,17 @@ test('a joystick can be set up, is remembered, and moves to a file and back', as
       stick.buttons[5] = { pressed: on, value: on ? 1 : 0 };
     }, down);
 
-  await page.goto('./fly/');
   const panel = page.getByText('Joystick, yoke, throttle and pedals');
-  await panel.click();
+  const open = async () => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Controls', exact: true }).click();
+    await panel.click();
+  };
+  await page.goto('./');
+  await open();
   await expect(page.getByText('Connected: Test stick.')).toBeVisible();
   await page.getByRole('button', { name: 'Set Bank' }).click();
-  const done = page.getByRole('button', { name: 'Done' });
+  const done = page.locator('details').getByRole('button', { name: 'Done' });
   await expect(done).toBeDisabled();
   await move(1, [0.5, 1, 0, -1, 0.02]);
   await expect(done).toBeEnabled();
@@ -73,7 +78,7 @@ test('a joystick can be set up, is remembered, and moves to a file and back', as
   const saved = await file.path();
 
   await page.reload();
-  await panel.click();
+  await open();
   await expect(page.getByText('Test stick, axis 2')).toBeVisible();
   await page.getByRole('button', { name: 'Remove all' }).click();
   await expect(page.getByText('Test stick, axis 2')).toBeHidden();

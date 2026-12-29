@@ -1,0 +1,4 @@
+{
+  "lazy": ["map/**", "home/**"],
+  "include": ["home/*.mp4"]
+}

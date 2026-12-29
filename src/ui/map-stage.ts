@@ -1,0 +1,298 @@
+import { spotOf, wayBetween } from '../app/flight-plan.ts';
+import { FALL, fallAt, mapShare, RISE, riseAt, type Sight } from '../camera/ways.ts';
+import { REGION, REGION_FILES } from '../data/map/index.ts';
+import { type MapLight, type MapPose, type MapPoint, Relief } from '../render/map/relief.ts';
+import { DEG } from '../sim/math/geo.ts';
+import { sunDirection } from '../world/sun.ts';
+
+const NM = 1852;
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const share = (v: number) => Math.min(1, Math.max(0, v));
+const ease = (t: number) => t * t * t * (t * (6 * t - 15) + 10);
+const turnTo = (a: number, b: number) => ((((b - a) % 360) + 540) % 360) - 180;
+
+/** The light in the films of the first picture. */
+const DAWN: MapLight = { azimuth: 61, height: 5.5, cover: 0, fog: 0 };
+
+/** The height of the camera decides how much air is before the land and how steep the hills are drawn. */
+const lookAt = (dist: number) => {
+  const air = 0.85 * (1 - share((dist - 11_000) / 15_000));
+  return { air, dim: air * 0.75, tall: 1 + 2.3 * share((dist - 13_000) / 17_000) ** 1.3 };
+};
+type Look = ReturnType<typeof lookAt>;
+const PLAIN: Look = { air: 0, dim: 0, tall: 3.3 };
+
+/** Light over the Bay at a time. */
+export function lightAt(timeUtc: number, cover: number, fog: number): MapLight {
+  const s = sunDirection(timeUtc, 37.7 * DEG, -122.3 * DEG);
+  return {
+    azimuth: Math.atan2(s.x, -s.z) / DEG,
+    height: Math.asin(s.y) / DEG,
+    cover: cover < 0.05 ? 0 : 0.06 + 0.86 * cover ** 1.6,
+    fog,
+  };
+}
+
+/** Runs the map: its loop, the ways of its camera, and the films that lead into it. */
+export class MapStage {
+  relief: Relief | null = null;
+  failed = false;
+  private frame = 0;
+  private before = 0;
+  private move: ((dt: number) => boolean) | null = null;
+  private done: (() => void) | null = null;
+  private drift = 0;
+  /** The camera swings a little while nobody moves it. */
+  swing = false;
+  private middle: MapPose | null = null;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly way: HTMLVideoElement,
+    /** Folder of the site. */
+    private readonly base: string,
+    /** After every picture. */
+    private readonly onframe: () => void,
+    private readonly calm: () => boolean,
+  ) {}
+
+  /** Loads the map. Without it the lists work all the same. */
+  async open(): Promise<void> {
+    if (this.relief) return;
+    try {
+      const r = new Relief(this.canvas, REGION, this.base + REGION_FILES);
+      this.relief = r;
+      this.resize();
+      await r.load();
+    } catch {
+      this.failed = true;
+    }
+  }
+  get ready(): boolean {
+    return this.relief?.ready ?? false;
+  }
+  get share(): number {
+    return this.failed ? 1 : (this.relief?.share ?? 0);
+  }
+
+  resize(): void {
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    this.relief?.resize(w, h, Math.min(1.5, devicePixelRatio));
+  }
+
+  run(on: boolean): void {
+    this.canvas.style.visibility = on ? 'visible' : 'hidden';
+    if (!on) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      return;
+    }
+    if (this.frame) return;
+    this.before = performance.now();
+    this.frame = requestAnimationFrame(this.step);
+  }
+
+  private readonly step = (now: number): void => {
+    this.frame = requestAnimationFrame(this.step);
+    const dt = Math.min(0.1, (now - this.before) / 1000);
+    this.before = now;
+    const r = this.relief;
+    if (!r?.ready) return;
+    if (this.move) {
+      if (this.move(dt)) this.finish();
+    } else if (this.swing && this.middle && !this.calm()) {
+      this.drift += dt;
+      r.pose.turn = this.middle.turn + 3 * Math.sin(this.drift / 7);
+    }
+    r.draw(now / 1000, dt);
+    this.onframe();
+  };
+
+  private finish(): void {
+    this.move = null;
+    const { done } = this;
+    this.done = null;
+    done?.();
+  }
+
+  /** Ends what the camera is doing; it stays where it is. */
+  stop(): void {
+    this.stopped = true;
+    this.finish();
+  }
+  private stopped = false;
+
+  /** The camera flies to another place on the map. */
+  travel(to: Partial<MapPose>, seconds: number, look: Look = PLAIN): Promise<void> {
+    this.finish();
+    const r = this.relief;
+    if (!r) return Promise.resolve();
+    const a = { ...r.pose };
+    const b = { ...a, ...to };
+    const was: Look = { air: r.air, dim: r.dim, tall: r.tall };
+    this.middle = b;
+    this.drift = 0;
+    // Over a long way it climbs first, so that one sees where it goes.
+    const far = (Math.hypot(b.u - a.u, b.v - a.v) * 10) / r.unit(0.5);
+    const up = 0.5 * share(far / (a.dist + b.dist) - 0.25);
+    let t = this.calm() ? 1 : 0;
+    const set = () => {
+      const e = ease(t);
+      const dist = Math.exp(mix(Math.log(a.dist), Math.log(b.dist), e));
+      Object.assign(r.pose, {
+        ...{ u: mix(a.u, b.u, e), v: mix(a.v, b.v, e), h: mix(a.h, b.h, e) },
+        dist: dist * (1 + up * Math.sin(Math.PI * e)),
+        turn: a.turn + turnTo(a.turn, b.turn) * e,
+        tilt: mix(a.tilt, b.tilt, e),
+        fov: mix(a.fov, b.fov, e),
+        ...{ sx: mix(a.sx, b.sx, e), sy: mix(a.sy, b.sy, e) },
+      });
+      r.air = mix(was.air, look.air, e);
+      r.dim = mix(was.dim, look.dim, e);
+      r.tall = mix(was.tall, look.tall, e);
+    };
+    return new Promise((ok) => {
+      this.done = ok;
+      this.move = (dt) => {
+        t = Math.min(1, t + dt / seconds);
+        set();
+        return t >= 1;
+      };
+    });
+  }
+
+  /** Height of the picture as an angle; the films are cut to fill the window. */
+  private filmed(fov: number): number {
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    const cut = Math.min(1, 1.6 / (w / Math.max(1, h)));
+    return (2 * Math.atan(1.0508 * cut * Math.tan((fov * DEG) / 2))) / DEG;
+  }
+
+  private stand(s: Sight, film: boolean): void {
+    const r = this.relief!;
+    const { h, dist, turn, tilt } = s;
+    const fov = film ? this.filmed(s.fov) : s.fov;
+    Object.assign(r.pose, { ...r.at(s.lat, s.lon), h, dist, turn, tilt, fov, sx: 0, sy: 0 });
+    Object.assign(r, lookAt(dist));
+  }
+
+  private async play(name: string): Promise<boolean> {
+    const { way } = this;
+    way.src = `${this.base}home/${name}.mp4`;
+    way.playbackRate = 1.25;
+    try {
+      await way.play();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Flies along with a film until the map or the film is alone. */
+  private follow(sight: (t: number) => Sight, until: (dist: number, t: number) => boolean) {
+    this.finish();
+    const r = this.relief!;
+    r.craft.show = 0;
+    r.light(DAWN, true);
+    r.between = true;
+    return new Promise<void>((ok) => {
+      this.done = ok;
+      this.move = () => {
+        const t = Math.min(RISE, this.way.currentTime);
+        const s = sight(t);
+        this.stand(s, true);
+        this.way.style.opacity = String(1 - mapShare(s.dist));
+        return until(s.dist, t) || this.way.ended;
+      };
+    });
+  }
+
+  /** From the first picture up to the map. `begun` is called when the film covers what was there. */
+  async rise(begun: () => void): Promise<void> {
+    if (!this.ready) return begun();
+    if (!this.calm() && (await this.play('rise'))) {
+      this.way.style.opacity = '1';
+      this.run(true);
+      setTimeout(begun, 120);
+      await this.follow(riseAt, (dist) => mapShare(dist) >= 1);
+      this.relief!.between = false;
+    } else {
+      this.stand(riseAt(RISE), false);
+      this.run(true);
+      begun();
+    }
+    this.way.style.opacity = '0';
+    this.way.pause();
+  }
+
+  /** From the map down to the first picture. */
+  async sink(): Promise<void> {
+    if (!this.ready || this.calm()) return;
+    const r = this.relief!;
+    r.route(null, null);
+    r.light(DAWN);
+    const top = riseAt(RISE);
+    const { h, dist, turn, tilt } = top;
+    const fov = this.filmed(top.fov);
+    const at = r.at(top.lat, top.lon);
+    await this.travel({ ...at, h, dist, turn, tilt, fov, sx: 0, sy: 0 }, 1.2, lookAt(dist));
+    this.way.style.opacity = '0';
+    if (!(await this.play('fall'))) return;
+    await this.follow(
+      (t) => riseAt(RISE - t),
+      (_, t) => t >= RISE - 0.05,
+    );
+    r.between = false;
+  }
+
+  /** Down from the map to the aircraft; `each` hears the time and how much of the map is in the picture. */
+  async fall(
+    at: MapPoint,
+    heading: number,
+    each: (t: number, share: number) => void,
+  ): Promise<void> {
+    const r = this.relief;
+    if (!r) return;
+    const s = fallAt(0, heading);
+    r.reveal(99);
+    r.between = true;
+    this.stopped = false;
+    await this.travel({ ...at, ...s, sx: 0, sy: 0 }, 1.3, lookAt(s.dist));
+    if (this.stopped) return;
+    const begin = performance.now();
+    await new Promise<void>((ok) => {
+      this.done = ok;
+      this.move = () => {
+        const t = (performance.now() - begin) / 1000;
+        const now = fallAt(t, heading);
+        Object.assign(r.pose, { ...at, ...now, sx: 0, sy: 0 });
+        Object.assign(r, lookAt(now.dist));
+        each(t, mapShare(now.dist));
+        return t >= FALL.seconds;
+      };
+    });
+  }
+
+  /** Where the camera stands to show a flight. `room` is the part of the window left for the map, pixels. */
+  sightOf(from: string, to: string | null, room: { left: number; bottom: number }) {
+    const r = this.relief!;
+    const a = spotOf(from)!;
+    const b = spotOf(to);
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    const wide = Math.max(1, 1.45 / (w / Math.max(1, h)));
+    const p = r.at(a.lat, a.lon);
+    const base = { h: 0, turn: 14, tilt: 44, fov: 32, sx: -room.left / 2, sy: room.bottom / 2 };
+    if (!b) return { ...base, ...p, dist: (a.airport ? 34_000 : 52_000) * wide };
+    const q = r.at(b.lat, b.lon);
+    const way = wayBetween(a, b).nm * NM;
+    const middle = { u: (p.u + q.u) / 2, v: (p.v + q.v) / 2 };
+    return { ...base, ...middle, tilt: 47, dist: Math.min(150_000, (18_000 + way * 2.3) * wide) };
+  }
+
+  close(): void {
+    this.run(false);
+    this.finish();
+    this.relief?.dispose();
+    this.relief = null;
+  }
+}

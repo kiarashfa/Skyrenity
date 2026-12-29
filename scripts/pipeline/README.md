@@ -47,6 +47,12 @@ One command runs all parts in the right order:
 
 The first build is slow because every picture is compressed. Finished pictures stay in `<raw>/encoded` and are used again, so keep that folder.
 
+The map on which flights are planned belongs to the site. Make it when the region is finished:
+
+```sh
+python scripts/pipeline/relief.py --region <region>.json --raw <raw> --pack <built>/<region> --out public/map/<region> --list src/data/map/<region>.json
+```
+
 After a change only the parts from there on have to run: `--from roads`, for example. Single squares and airports can be done alone with `--only` of `trees.py` and `airfield.py`.
 
 ### Memory

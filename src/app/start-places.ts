@@ -1,7 +1,8 @@
-import type { PlaceId } from '../data/places.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
 
-export type StartPlace = PlaceId;
+/** Measured starts on runways, and those in the air. */
+export type StartPlace =
+  'runway' | 'sanCarlos' | 'halfMoonBay' | 'bay' | 'gate' | 'final' | 'coast';
 
 export interface Start {
   at: Geo;

@@ -52,8 +52,6 @@ export class Terrain {
   private readonly pool: TilePool;
   private readonly airports: AirportPaint;
   private readonly loaded = new Map<number, Loaded>();
-  /** Called for every tile that has been loaded. */
-  onTile: (t: TileInfo) => void = () => {};
   private readonly wanted = new Map<number, number>();
   private readonly requested = new Set<number>();
   private readonly ready: { tile: TileInfo; result: TileResult }[] = [];
@@ -362,7 +360,6 @@ export class Terrain {
       (result) => {
         if (result) {
           this.ready.push({ tile: t, result });
-          this.onTile(t);
         }
         // A failed tile may be asked for again after a while.
         else setTimeout(() => this.requested.delete(key), 5000);

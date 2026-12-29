@@ -1,0 +1,114 @@
+<script lang="ts">
+  import { SKY_LIST } from '../data/skies.ts';
+  import { HELP, type Help, type HelpLevel, levelOf } from '../sim/flight/help.ts';
+  import type { WeatherChoice } from '../world/own-weather.ts';
+  import Pick from './parts/Pick.svelte';
+  import Sun from './Sun.svelte';
+
+  interface Props {
+    hour: number;
+    weather: WeatherChoice;
+    help: Help;
+    news: string;
+    onresume: () => void;
+    onagain: () => void;
+    onsettings: () => void;
+    onend: () => void;
+    onhour: (hour: number) => void;
+    onweather: (choice: WeatherChoice) => void;
+    onhelp: (help: Help) => void;
+  }
+  let p: Props = $props();
+
+  const skies = [
+    ...SKY_LIST.map(({ id, name }) => ({ id: id as string, name: name as string })),
+    { id: 'live', name: 'Live weather' },
+    { id: 'own', name: 'Your own' },
+  ];
+  const sky = $derived(p.weather.source === 'preset' ? p.weather.id : p.weather.source);
+  const change = (id: string) =>
+    p.onweather(
+      id === 'live' || id === 'own'
+        ? { ...p.weather, source: id }
+        : { ...p.weather, source: 'preset', id: id as WeatherChoice['id'] },
+    );
+  const levels: { id: HelpLevel; name: string }[] = [
+    { id: 'relaxed', name: 'Relaxed' },
+    { id: 'assisted', name: 'Assisted' },
+    { id: 'real', name: 'Real' },
+  ];
+</script>
+
+<div class="veil"></div>
+<div class="menu panel" role="dialog" aria-label="Paused">
+  <h2>Paused</h2>
+  <button type="button" class="item" data-first onclick={p.onresume}>Fly on<kbd>P</kbd></button>
+  <button type="button" class="item" onclick={p.onagain}>Start again<kbd>R</kbd></button>
+  <button type="button" class="item" onclick={p.onsettings}>Settings</button>
+  <button type="button" class="item" onclick={p.onend}>End the flight</button>
+</div>
+<div class="day panel">
+  <Sun hour={p.hour} onpick={p.onhour} />
+  <Pick name="Weather" value={sky as string} options={skies} onpick={change} />
+  <Pick
+    name="Co-pilot"
+    value={levelOf(p.help) as HelpLevel}
+    options={levels}
+    onpick={(id) => p.onhelp({ ...HELP[id] })}
+  />
+  <p class="note" role="status">{p.news}</p>
+</div>
+
+<style>
+  .veil {
+    position: absolute;
+    inset: 0;
+    background: #0b111466;
+  }
+  .menu {
+    position: absolute;
+    top: 50%;
+    left: 40px;
+    width: 340px;
+    padding: 19px 13px 13px;
+    translate: 0 -50%;
+  }
+  h2 {
+    margin: 0 11px 10px;
+    font-size: 27px;
+  }
+  .menu .item {
+    align-items: center;
+    padding: 10px 11px 11px;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  kbd {
+    font: inherit;
+    font-size: 14px;
+    opacity: 0.75;
+  }
+  .day {
+    position: absolute;
+    right: 40px;
+    bottom: 40px;
+    max-width: calc(100% - 28px);
+    padding: 14px 20px 12px;
+  }
+  .note:empty {
+    display: none;
+  }
+  @media (max-width: 720px) {
+    .menu {
+      top: 14px;
+      right: 14px;
+      left: 14px;
+      width: auto;
+      translate: none;
+    }
+    .day {
+      right: 14px;
+      bottom: 14px;
+    }
+  }
+</style>

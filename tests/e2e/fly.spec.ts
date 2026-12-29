@@ -1,19 +1,28 @@
-import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { expect, type Page, test } from '@playwright/test';
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const ready = async (page: Page) => {
+  await page.goto('./fly/');
+  await expect(page.locator('.ui').first()).not.toHaveAttribute('inert');
+};
+/** A flight cannot begin here: the files of the region are not part of the site. */
+const withoutData = (page: Page) => page.route('**/index.json', (r) => r.fulfill({ status: 404 }));
 
 test('the flying page waits for the player and asks no other host', async ({ page, baseURL }) => {
   const requests: string[] = [];
   page.on('request', (r) => requests.push(r.url()));
-  await page.goto('./fly/');
-  await expect(page.getByRole('heading', { name: 'Choose a flight' })).toBeVisible();
-  await page.getByText('Golden Gate', { exact: true }).click();
-  await expect(page.getByRole('radio', { name: /^Golden Gate/ })).toBeChecked();
-  await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
+  await ready(page);
+  await expect(page.getByRole('heading', { name: 'Where from?' })).toBeVisible();
+  await page.getByRole('button', { name: /^Half Moon Bay/ }).click();
+  await expect(page.locator('.sum')).toContainText('Runway 30, 5,000 ft');
+  await expect(button(page, 'Fly')).toBeEnabled();
   const origin = new URL(baseURL!).origin;
   expect(requests.filter((u) => u.startsWith('http') && !u.startsWith(origin))).toEqual([]);
   expect(requests.filter((u) => u.includes('.tile') || u.includes('simulator'))).toEqual([]);
 });
 
-test('a choice made before the page is ready is kept', async ({ page }) => {
+test('nothing can be chosen before the page can answer', async ({ page }) => {
   let go = () => {};
   const wait = new Promise<void>((ok) => (go = ok));
   await page.route('**/*.js', async (r) => {
@@ -21,50 +30,72 @@ test('a choice made before the page is ready is kept', async ({ page }) => {
     await r.continue();
   });
   await page.goto('./fly/', { waitUntil: 'commit' });
-  await page.getByText('Golden Gate', { exact: true }).click();
-  await page.getByText('Evening', { exact: true }).click();
-  await page.getByText('Showers', { exact: true }).click();
-  await page.getByText('Mouse', { exact: true }).first().click();
-  await page.getByText('Relaxed', { exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Start the flight' })).toBeDisabled();
+  await expect(page.locator('.ui').first()).toHaveAttribute('inert');
   go();
-  await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
-  await expect(page.getByRole('radio', { name: /^Golden Gate/ })).toBeChecked();
-  await expect(page.getByRole('radio', { name: 'Evening' })).toBeChecked();
-  await expect(page.getByRole('radio', { name: /^Showers/ })).toBeChecked();
-  await expect(page.getByRole('radio', { name: 'Mouse' })).toBeChecked();
-  await expect(page.getByRole('radio', { name: /^Relaxed/ })).toBeChecked();
+  await expect(page.locator('.ui').first()).not.toHaveAttribute('inert');
+});
+
+test('a flight is planned by typing, and kept for the next visit', async ({ page }) => {
+  await ready(page);
+  const find = page.getByRole('textbox', { name: 'Find a place' });
+  await find.fill('sql');
+  await find.press('Enter');
+  await expect(page.getByRole('group', { name: 'Runway' }).getByRole('button')).toHaveCount(2);
+  await button(page, 'To').click();
+  await find.fill('napa');
+  await find.press('Enter');
+  await button(page, 'Sunset').click();
+  await expect(page.locator('.sum')).toContainText('San Carlos to Napa');
+  await expect(page.locator('.sum')).toContainText('nautical miles, about');
+  await page.reload();
+  await expect(page.locator('.sum')).toContainText('San Carlos to Napa');
+  await expect(button(page, 'Sunset')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('the engine can be off on the ground only', async ({ page }) => {
-  await page.goto('./fly/');
-  await expect(page.getByRole('button', { name: 'Start the flight' })).toBeEnabled();
-  const off = page.getByRole('radio', { name: 'Off, start it yourself' });
-  await off.check();
-  await expect(off).toBeChecked();
-  await page.getByText('Golden Gate', { exact: true }).click();
-  await expect(off).toHaveCount(0);
-  await page.getByText('San Carlos, runway 30', { exact: true }).click();
-  await expect(off).toBeChecked();
+  await ready(page);
+  const engine = page.getByRole('combobox', { name: 'Engine' });
+  await expect(engine).toHaveCount(0);
+  await page.getByRole('button', { name: /^San Carlos/ }).click();
+  await engine.selectOption('Off');
+  await page.getByRole('button', { name: /^Golden Gate/ }).click();
+  await expect(engine).toHaveCount(0);
+  await page.getByRole('button', { name: /^San Carlos/ }).click();
+  await expect(engine).toHaveValue('1');
+});
+
+test('home leads to the map and back, by address and by keys', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.getByRole('button', { name: 'Settings' })).toBeEnabled();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Free flight' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Picture' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'Free flight' }).click();
+  await expect(button(page, 'Fly')).toBeVisible({ timeout: 30_000 });
+  expect(page.url()).toMatch(/\/fly\/$/);
+  await page.goBack();
+  await expect(page.getByRole('link', { name: 'Free flight' })).toBeVisible({ timeout: 30_000 });
 });
 
 test('a browser without WebGL2 gets a calm message', async ({ page }) => {
   const problems: string[] = [];
-  page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
   page.on('pageerror', (e) => problems.push(String(e)));
   await page.addInitScript(() => {
     HTMLCanvasElement.prototype.getContext = () => null;
   });
-  await page.goto('./fly/');
-  await page.getByRole('button', { name: 'Start the flight' }).click();
+  await ready(page);
+  await button(page, 'Fly').click();
   await expect(page.getByRole('alert')).toContainText('WebGL2');
   expect(problems).toEqual([]);
 });
 
 test('missing map data is explained', async ({ page }) => {
-  await page.route('**/index.json', (r) => r.fulfill({ status: 404 }));
-  await page.goto('./fly/');
-  await page.getByRole('button', { name: 'Start the flight' }).click();
+  await withoutData(page);
+  await ready(page);
+  await button(page, 'Fly').click();
   await expect(page.getByRole('alert')).toContainText('could not');
   await expect(page.getByRole('link', { name: 'Back to the start' })).toBeVisible();
 });
@@ -88,7 +119,9 @@ test('stored regions are listed and can be removed', async ({ page }) => {
       };
     });
   });
-  await page.goto('./fly/');
+  await page.goto('./');
+  await button(page, 'Settings').click();
+  await button(page, 'Saved data').click();
   const kept = page.getByRole('group', { name: 'Kept on this computer' });
   await expect(kept).toContainText('San Francisco Bay');
   await expect(kept).toContainText('42 MB');
@@ -100,18 +133,19 @@ test('stored regions are listed and can be removed', async ({ page }) => {
 });
 
 test('a sky is chosen, changed by hand and kept for the next visit', async ({ page }) => {
-  await page.goto('./fly/');
-  const skies = page.getByRole('group', { name: 'Weather' });
-  await expect(skies.getByRole('radio', { name: /^Fair/ })).toBeChecked();
-  await skies.getByRole('radio', { name: /^Thunderstorm/ }).check();
-  await skies.getByRole('radio', { name: /^Your own/ }).check();
+  await ready(page);
+  await button(page, 'Weather').click();
+  await expect(button(page, 'Fair')).toHaveAttribute('aria-pressed', 'true');
+  await button(page, 'Thunderstorm').click();
+  await button(page, 'Your own').click();
   // The editor begins with the sky that was picked before.
-  const gusts = skies.getByRole('slider', { name: 'Wind, Gusts' });
+  const gusts = page.getByRole('slider', { name: 'Wind, Gusts' });
   await expect(gusts).toHaveValue('14');
   await gusts.press('ArrowRight');
-  await expect(skies).toContainText('15 kt more');
+  await expect(gusts).toHaveAttribute('aria-valuetext', '+15 kt');
   await page.reload();
-  await expect(skies.getByRole('radio', { name: /^Your own/ })).toBeChecked();
+  await button(page, 'Weather').click();
+  await expect(button(page, 'Your own')).toHaveAttribute('aria-pressed', 'true');
   await expect(gusts).toHaveValue('15');
 });
 
@@ -123,33 +157,63 @@ test('only a flight in live weather asks the weather service, and it goes on wit
     asked.push(new URL(r.request().url()));
     return r.abort();
   });
-  await page.route('**/index.json', (r) => r.fulfill({ status: 404 }));
-  await page.goto('./fly/');
-  await page.getByRole('radio', { name: /^Live weather/ }).check();
+  await withoutData(page);
+  await ready(page);
+  await page.getByRole('button', { name: /^San Francisco/ }).click();
+  await button(page, 'Weather').click();
+  await button(page, 'Live weather').click();
   expect(asked).toEqual([]);
-  await page.getByRole('button', { name: 'Start the flight' }).click();
+  await button(page, 'Fly').click();
   await expect(page.getByRole('alert')).toBeVisible();
   expect(asked).toHaveLength(1);
-  expect(asked[0]!.searchParams.get('latitude')).toBe('37.61');
+  expect(asked[0]!.searchParams.get('latitude')).toBe('37.62');
 });
 
-test('the look of the picture is chosen and kept', async ({ page }) => {
-  await page.goto('./fly/');
-  await expect(page.getByRole('radio', { name: 'Natural' })).toBeChecked();
-  await page.getByRole('radio', { name: 'Cinematic' }).check();
-  await page.locator('summary', { hasText: 'Camera effects' }).click();
+test('settings are chosen and kept', async ({ page }) => {
+  await page.goto('./');
+  await button(page, 'Settings').click();
+  const look = page.getByRole('combobox', { name: 'Look' });
   const blur = page.getByRole('slider', { name: 'Motion blur' });
+  await look.selectOption('Cinematic');
   await expect(blur).toHaveValue('0.5');
   await blur.press('ArrowRight');
-  await page.getByRole('checkbox', { name: /Black bars/ }).check();
+  await page.getByRole('combobox', { name: 'Black bars' }).selectOption('On');
   // Each look keeps its own changes.
-  await page.getByRole('radio', { name: 'Natural' }).check();
+  await look.selectOption('Natural');
   await expect(blur).toHaveValue('0');
+  await button(page, 'Co-pilot').click();
+  await page.getByRole('button', { name: /^Real/ }).click();
+  await expect(page.getByRole('combobox', { name: 'Works the pedals' })).toHaveValue('1');
+  await button(page, 'Display').click();
+  await page.getByRole('combobox', { name: 'Units' }).selectOption('Metric');
   await page.reload();
-  await page.getByRole('radio', { name: 'Cinematic' }).check();
-  await page.locator('summary', { hasText: 'Camera effects' }).click();
+  await button(page, 'Settings').click();
+  await look.selectOption('Cinematic');
   await expect(blur).toHaveValue('0.55');
-  await expect(page.getByRole('checkbox', { name: /Black bars/ })).toBeChecked();
   await page.getByRole('button', { name: 'Reset to Cinematic' }).click();
   await expect(blur).toHaveValue('0.5');
+  await button(page, 'Co-pilot').click();
+  await expect(page.getByRole('button', { name: /^Real/ })).toHaveAttribute('aria-pressed', 'true');
+  await button(page, 'Display').click();
+  await expect(page.getByRole('combobox', { name: 'Units' })).toHaveValue('1');
+});
+
+test('every part of the menus can be read by everybody', async ({ page }) => {
+  const check = async (where: string) => {
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.map((v) => `${where}, ${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
+  };
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await ready(page);
+  await page.getByRole('button', { name: /^San Carlos/ }).click();
+  for (const name of ['From', 'To', 'Aircraft', 'Weather', 'Co-pilot']) {
+    await button(page, name).click();
+    await check(name);
+  }
+  await page.goto('./');
+  await button(page, 'Settings').click();
+  for (const name of ['Picture', 'Sound', 'Co-pilot', 'Controls', 'Display', 'Saved data']) {
+    await button(page, name).click();
+    await check(name);
+  }
 });

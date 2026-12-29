@@ -1,4 +1,4 @@
-import { loadSettings, loadTone, saveSettings } from '../audio/settings.ts';
+import { loadSettings, loadTone, saveSettings, type SoundSettings } from '../audio/settings.ts';
 import { Sound } from '../audio/sound.ts';
 import { Head } from '../camera/head.ts';
 import { type Effects, effectsOf, type LookName } from '../camera/effects.ts';
@@ -12,6 +12,7 @@ import {
   pictureAngle,
   SEAT_VIEW,
 } from '../camera/shots.ts';
+import { FALL, FALL_FLIES, fallPose } from '../camera/ways.ts';
 import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
@@ -56,7 +57,6 @@ import { Instruments } from '../sim/systems/instruments.ts';
 import { Systems } from '../sim/systems/systems.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, type Geo, geoDeg } from '../sim/math/geo.ts';
-import { tileSpan, tileU, tileV } from '../sim/math/mercator.ts';
 import type { CityIndex } from '../world/city.ts';
 import { loadBoats } from '../render/life/boats.ts';
 import { loadCars } from '../render/life/cars.ts';
@@ -70,7 +70,6 @@ import { loadList } from '../world/lists.ts';
 import type { RoadIndex } from '../world/roads.ts';
 import { loadLand } from '../world/land.ts';
 import { canPackGround, loadGround } from '../render/terrain/ground.ts';
-import type { AirportEntry } from '../world/airports.ts';
 import { type AirportStore, openAirports } from '../world/airport-store.ts';
 import { bent, moonDirection, moonShare, starsToLocal, sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
@@ -91,9 +90,7 @@ import { CabinSounds } from './cabin-sounds.ts';
 import { GpsUnit } from './gps-unit.ts';
 import { Hands } from './hands.ts';
 import { StartUp } from './start-up.ts';
-import { AIRCRAFT, FUEL, LOAD, type StartPlace, STARTS } from './starts.ts';
-
-export type { StartPlace } from './starts.ts';
+import { AIRCRAFT, FUEL, LOAD, type Start } from './starts.ts';
 
 export interface HudState {
   speedKt: number;
@@ -120,9 +117,19 @@ export interface HudState {
   tooFast: boolean;
   /** Name of the help the pilot gets. */
   help: string;
-  /** What the pilot works by hand, or null: trim from -1 to 1, propeller lever and cowl flaps. */
-  trim: number | null;
-  levers: { propeller: number; cowlFlaps: boolean } | null;
+  /** What the co-pilot leaves to the pilot. */
+  own: { trim: boolean; engine: boolean };
+  /** From -1 to 1, nose up positive. */
+  trim: number;
+  /** Position of the propeller lever, 0 to 1. */
+  propeller: number;
+  cowlFlaps: boolean;
+  /** Where the aircraft is: degrees, and compass north from true north. */
+  latDeg: number;
+  lonDeg: number;
+  northDeg: number;
+  /** It is night outside. */
+  dark: boolean;
   paused: boolean;
   /** Why the flight is over, or null. */
   over: string | null;
@@ -169,16 +176,8 @@ export interface Progress {
   stage: 'files' | 'picture';
 }
 
-/** The region as a map; edges in radians on the map, east and north grow. */
-export interface Chart {
-  picture: ImageBitmap;
-  west: number;
-  east: number;
-  south: number;
-  north: number;
-  /** Airports of the region, rad. */
-  airports: { ident: string; name: string; lat: number; lon: number }[];
-}
+/** Readings that must move smoothly. */
+export type Gauge = Pick<HudState, 'speedKt' | 'altitudeFt' | 'headingDeg' | 'climbFpm'>;
 
 /** Pack of the models and pictures that all regions share. */
 const SHARED = 'assets-core';
@@ -187,6 +186,7 @@ const GUESS = 21e6;
 /** The first picture waits this long for files that fail, ms. */
 const PATIENCE = 8000;
 const STEP = 1 / 240;
+const DAY = 86_400_000;
 /** The weather outside is asked for again after this time, ms. */
 const NEWS = 15 * 60_000;
 /** Share of gusts and wind that is left on a gentle day. */
@@ -260,7 +260,7 @@ export class Simulator {
   private readonly chase = new ChaseCamera();
   private readonly head = new Head();
   private readonly seeing = loadView();
-  private readonly headMoves = this.seeing.head;
+  private headMoves = this.seeing.head;
   private readonly push = { x: 0, y: 0, z: 0 };
   private readonly zoom = { inside: 1, outside: 1 };
   private readonly keeper = new PoseKeeper();
@@ -354,7 +354,11 @@ export class Simulator {
     private readonly canvas: HTMLCanvasElement,
     private readonly switches: Switches,
     private readonly begin: {
-      place: StartPlace;
+      start: Start;
+      /** Name of the start, for the recorder. */
+      name: string;
+      /** The camera comes down from the map: nothing is drawn until `fall` is called. */
+      fall: boolean;
       timeUtc: number;
       mouse: boolean;
       help: Help;
@@ -374,9 +378,8 @@ export class Simulator {
       /** What the mouse points at in the cockpit. */
       hint: (h: Hint | null) => void;
       progress: (p: Progress) => void;
-      chart: (c: Chart) => void;
-      /** A piece of the ground has arrived: its western and northern edge and its side, rad. */
-      tile: (west: number, north: number, side: number) => void;
+      /** What the display outside the cockpit shows, for every picture. */
+      gauge: (g: Gauge) => void;
       ready: () => void;
       report: (r: BenchReport) => void;
       lost: () => void;
@@ -398,7 +401,7 @@ export class Simulator {
       },
     });
     const scene = switches.bench ? SCENES[switches.bench] : undefined;
-    const start = STARTS[begin.place];
+    const { start } = begin;
     this.now = scene
       ? moment(scene.at(0))
       : moment({ at: start.at, attitude: { heading: start.heading, pitch: 0, bank: 0 } });
@@ -442,7 +445,6 @@ export class Simulator {
       getData(address + contents).then((r) => r.json() as Promise<PackIndex>),
       openAssets(SHARED),
     ]);
-    void this.showChart(address, index);
     const stations = STATIONS[this.switches.pack]?.();
     if (stations) {
       this.avionics.use(await stations);
@@ -535,7 +537,6 @@ export class Simulator {
         off: s.off,
       },
     );
-    this.view.terrain.onTile = (t) => this.on.tile(tileU(t.z, t.x), tileV(t.z, t.y), tileSpan(t.z));
     if (this.view.cockpit.hasScreen) {
       this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));
       this.view.cockpit.screen.value = this.screen.texture;
@@ -562,7 +563,10 @@ export class Simulator {
     this.pointer = new Pointer(this.canvas, this.fixed ? null : this.grip);
     this.pointer.flying = this.begin.mouse && !this.fixed;
     this.pads = new Gamepads(
-      (action) => this.act(action),
+      // While the flight stands still, a controller works the menu.
+      (action) => {
+        if (!this.paused || action === 'pause') this.act(action);
+      },
       () => this.tell('Controller ready'),
     );
     this.devices = new Devices(
@@ -586,6 +590,7 @@ export class Simulator {
     await this.load();
     this.sound = await this.sounding;
     if (this.disposed) return;
+    this.asleep = this.begin.fall && !this.fixed;
     this.setVolume();
     if (!this.fixed) this.restart();
     this.on.ready();
@@ -661,29 +666,6 @@ export class Simulator {
     const total = Math.max((first + planned) / 1e6, loaded);
     const network = traffic.network / 1e6;
     this.on.progress({ loaded, network, total, stage: this.stage });
-  }
-
-  /** The map comes first, so that there is something to look at. */
-  private async showChart(address: string, { land, airports }: PackIndex): Promise<void> {
-    if (!land?.chart) return;
-    try {
-      const [file, list] = await Promise.all([
-        getData(address + land.chart),
-        airports
-          ? getData(address + airports).then((r) => r.json() as Promise<AirportEntry[]>)
-          : [],
-      ]);
-      const picture = await createImageBitmap(await file.blob());
-      const marks = list.map(({ ident, name, lat, lon }) => ({
-        ident,
-        name,
-        lat: lat * DEG,
-        lon: lon * DEG,
-      }));
-      if (!this.disposed) this.on.chart({ ...land, airports: marks, picture });
-    } catch {
-      // Without the map the flight loads just as well.
-    }
   }
 
   private async load(): Promise<void> {
@@ -764,7 +746,7 @@ export class Simulator {
     if (action === 'view') {
       this.inside = !this.inside;
       this.cut = true;
-    } else if (action === 'pause') this.paused = !this.paused;
+    } else if (action === 'pause') this.pause(!this.paused);
     else if (action === 'sound') {
       this.hearing.on = !this.hearing.on;
       saveSettings(this.hearing);
@@ -823,6 +805,75 @@ export class Simulator {
     }
   }
 
+  /** The head is close to the panel, and the key to go back is taken. */
+  get leaning(): boolean {
+    return this.lean.target !== null;
+  }
+
+  /** Stops the flight, or goes on with it. */
+  pause(on: boolean): void {
+    if (this.over || this.falling !== null || this.asleep) return;
+    this.paused = on;
+    this.publish();
+  }
+
+  again(): void {
+    if (!this.fixed) this.restart();
+    this.publish();
+  }
+
+  setHelp(help: Help): void {
+    this.assist.setHelp({ ...help }, this.model);
+    this.handLevers();
+    this.aimAhead();
+    this.recorder.note('help', helpName(help));
+  }
+
+  get help(): Help {
+    return this.assist.help;
+  }
+  get mouse(): boolean {
+    return this.pointer.flying;
+  }
+
+  /** The mouse flies the aircraft, or it looks around. */
+  setMouse(on: boolean): void {
+    this.pointer.setFlying(on);
+    this.aimAhead();
+  }
+
+  setSound(s: SoundSettings): void {
+    Object.assign(this.hearing, s);
+    this.setVolume();
+  }
+
+  /** How much the head moves in the seat. */
+  setHead(share: number): void {
+    this.headMoves = share;
+  }
+
+  /** Runs the clock forward or back to another time. */
+  setTime(utc: number): void {
+    // Whole days pass at once, and the rest goes the short way.
+    const days = Math.round((utc - this.timeUtc) / DAY) * DAY;
+    this.timeUtc += days;
+    this.timeOwed = utc - this.timeUtc;
+    this.updateSun();
+  }
+
+  /** Seconds of the way down from the map, or null when the camera is behind the aircraft. */
+  private falling: number | null = null;
+  private asleep = false;
+
+  /** Moves the camera on its way down from the map; the last call has `null`. */
+  fall(seconds: number | null): void {
+    if (this.asleep) this.last = performance.now();
+    this.asleep = false;
+    if (seconds === null && this.falling !== null && this.inside) this.cut = true;
+    this.falling = seconds;
+    if (seconds === null) this.setVolume();
+  }
+
   /** Paint, cabin and parts of the own aircraft, inside and outside at once. What is missing is as it comes. */
   dress(look: {
     paint?: string | null;
@@ -849,7 +900,8 @@ export class Simulator {
   }
 
   private setVolume(): void {
-    this.sound?.setVolume(this.hearing.on ? this.hearing.volume : 0);
+    const quiet = this.asleep || this.falling !== null;
+    this.sound?.setVolume(this.hearing.on && !quiet ? this.hearing.volume : 0);
   }
 
   /** Shows a line for a moment. */
@@ -899,7 +951,7 @@ export class Simulator {
   /** Puts the aircraft back where the flight began, ready to go. */
   private restart(): void {
     const { model, assist, wish } = this;
-    const { at, heading, flying } = STARTS[this.begin.place];
+    const { at, heading, flying } = this.begin.start;
     Object.assign(wish, noWishes());
     this.over = null;
     this.paused = false;
@@ -966,7 +1018,7 @@ export class Simulator {
     if (!flying) wish.propeller = wish.cowlFlaps = 1;
     this.aimAhead();
     this.cabin.reset(model);
-    this.recorder.note('start', `${this.begin.place}, ${helpName(assist.help)}`);
+    this.recorder.note('start', `${this.begin.name}, ${helpName(assist.help)}`);
   }
 
   private fly(dt: number): void {
@@ -1299,7 +1351,7 @@ export class Simulator {
     this.zoom[view] = Math.max(least, Math.min(4, next));
   }
 
-  private shot(dt: number, blend: number) {
+  private shot(dt: number, blend: number, falling = this.falling) {
     const [a, b] = [this.before, this.now];
     const mix = (x: number, y: number) => x + (y - x) * blend;
     const at = {
@@ -1324,7 +1376,8 @@ export class Simulator {
     this.view.aircraft.pose.lamps.map = this.avionics.gpsOn ? 1 : 0;
     this.view.aircraft.pose.lamps.taxi = panel.taxiLight ? electrical.at('landing') : 0;
     const { cut } = this;
-    const pose = this.inside
+    const inside = this.inside && falling === null;
+    const pose = inside
       ? cockpitCamera(at, attitude, seat, look, this.head)
       : this.chase.pose(
           at,
@@ -1335,14 +1388,18 @@ export class Simulator {
           this.shaking > 0 && !this.fixed ? this.shaken(dt) : null,
         );
     this.cut = false;
-    return {
+    const shot = {
       ...pose,
       aircraft: { at, attitude, over: at.height - this.world.groundHeight(at) },
-      inside: this.inside,
+      inside,
       angle: this.angle,
       dt,
       cut,
     };
+    if (falling === null) return shot;
+    const { heading } = quatToAttitude(attitude);
+    const behind = pictureAngle(false, 1.6, this.zoom.outside);
+    return { ...shot, ...fallPose(falling, at, heading, pose, behind) };
   }
 
   private shaken(dt: number): Quat {
@@ -1364,7 +1421,13 @@ export class Simulator {
     const real = now - this.last;
     this.elapsed = dt;
     this.last = now;
+    if (this.asleep) {
+      // Until then the ground for the way down arrives.
+      this.view.prepare(this.shot(0, 1, FALL.seconds * 0.42));
+      return;
+    }
     const begin = performance.now();
+    const high = this.falling !== null && this.falling < FALL_FLIES;
     let blend = 1;
     if (this.bench) {
       if (this.bench.start < 0) this.bench.start = now + 1500;
@@ -1376,10 +1439,10 @@ export class Simulator {
       this.pads.update(dt);
       if (this.padHand) this.movePadHand(dt);
       this.devices.update(dt);
-      if (!this.paused && !this.fixed && !this.over) this.fly(dt);
+      if (!this.paused && !this.fixed && !this.over && !high) this.fly(dt);
       blend = this.owed / STEP;
     }
-    const still = this.paused || this.over !== null;
+    const still = this.paused || this.over !== null || high;
     if (!this.bench) this.runClock(dt, still);
     this.world.beforeTiles(this.now.at);
     const { panel, electrical } = this.systems;
@@ -1397,6 +1460,7 @@ export class Simulator {
     this.listen(shot, dt, still);
     this.world.afterTiles(this.now.at, dt);
     this.showAim();
+    this.on.gauge(this.gauge());
     const main = performance.now() - begin;
     this.mainMs += (main - this.mainMs) * 0.1;
     this.frames.push(real);
@@ -1895,6 +1959,29 @@ export class Simulator {
     });
   }
 
+  private gauge(): Gauge {
+    const { model } = this;
+    const { attitude, at } = this.now;
+    if (this.inside && this.systems.failures.count) {
+      // The numbers in the cockpit know no more than the instruments.
+      const r = this.instruments.readings;
+      return {
+        speedKt: r.airspeedKt,
+        altitudeFt: r.altitudeFt,
+        headingDeg: (r.heading / DEG + 720) % 360,
+        climbFpm: r.climbFpm,
+      };
+    }
+    // Pilots count directions from magnetic north, runways too.
+    const north = this.systems.gyros.field.declination / DEG;
+    return {
+      speedKt: indicated(model.data, model.calibrated) * 1.94384,
+      altitudeFt: at.height * 3.28084,
+      headingDeg: (quatToAttitude(attitude).heading / DEG - north + 720) % 360,
+      climbFpm: model.velocity.y * 196.85,
+    };
+  }
+
   private publish(): void {
     const { model } = this;
     const mean = this.frames.reduce((a, b) => a + b, 0) / Math.max(1, this.frames.length);
@@ -1905,31 +1992,13 @@ export class Simulator {
       windAt(this.view.weather, at.height - this.world.groundHeight(at), wind);
     }
     const { from, speed } = windFrom(wind.x, wind.z);
-    // Pilots count directions from magnetic north, runways too.
     const north = this.systems.gyros.field.declination / DEG;
-    const { attitude, at } = this.now;
-    let shown = {
-      speedKt: indicated(model.data, model.calibrated) * 1.94384,
-      altitudeFt: at.height * 3.28084,
-      headingDeg: quatToAttitude(attitude).heading / DEG - north,
-      climbFpm: model.velocity.y * 196.85,
-    };
-    if (this.inside && this.systems.failures.count) {
-      // The numbers in the cockpit know no more than the instruments.
-      const r = this.instruments.readings;
-      shown = {
-        speedKt: r.airspeedKt,
-        altitudeFt: r.altitudeFt,
-        headingDeg: r.heading / DEG,
-        climbFpm: r.climbFpm,
-      };
-    }
+    const { at } = this.now;
     this.on.hud({
       windFrom: from - north,
       windKt: speed / KNOT,
       airFpm: this.view.air && !this.fixed ? this.world.flow.bent.up * 196.85 : null,
-      ...shown,
-      headingDeg: (shown.headingDeg + 720) % 360,
+      ...this.gauge(),
       power: this.wish.throttle,
       rpm: ((model.propeller?.speed ?? 0) * 30) / Math.PI,
       flapsDeg: model.flaps / DEG,
@@ -1940,10 +2009,14 @@ export class Simulator {
       stall: model.airspeed > 15 && model.wing.stallMargin < WARN && model.heightOverGround > 15,
       tooFast: model.calibrated > 0.97 * model.data.neverExceed,
       help: helpName(this.assist.help),
-      trim: this.assist.help.hold ? null : this.assist.controls.trim,
-      levers: this.assist.help.engine
-        ? null
-        : { propeller: this.wish.propeller, cowlFlaps: this.wish.cowlFlaps > 0.5 },
+      own: { trim: !this.assist.help.hold, engine: !this.assist.help.engine },
+      trim: this.assist.controls.trim,
+      propeller: this.assist.controls.propeller,
+      cowlFlaps: this.assist.controls.cowlFlaps > 0.5,
+      latDeg: at.lat / DEG,
+      lonDeg: at.lon / DEG,
+      northDeg: north,
+      dark: this.view.isDark,
       paused: this.paused,
       over: this.over,
       note: this.note && performance.now() < this.note.until ? this.note.text : null,

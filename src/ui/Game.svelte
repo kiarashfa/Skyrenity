@@ -1,0 +1,1128 @@
+<script lang="ts">
+  import { onMount, tick, untrack } from 'svelte';
+  import '../styles/game.css';
+  import type { BenchReport } from '../app/bench.ts';
+  import {
+    type FlightPlan,
+    minutesOf,
+    readPlan,
+    spotOf,
+    startOf,
+    wayBetween,
+    type Wind,
+    windOf,
+  } from '../app/flight-plan.ts';
+  import type { Gauge, Hint, HudState, Progress, Simulator } from '../app/simulator.ts';
+  import { loadSettings, type SoundSettings } from '../audio/settings.ts';
+  import { type Effects, effectsOf } from '../camera/effects.ts';
+  import {
+    loadView,
+    prefersCalm,
+    readView,
+    saveView,
+    type ViewSettings,
+  } from '../camera/settings.ts';
+  import { CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
+  import { HOURS, NOW, timeOf } from '../data/hours.ts';
+  import { SKY_LIST } from '../data/skies.ts';
+  import { load, save } from '../platform/store.ts';
+  import { readSwitches, type Switches } from '../platform/switches.ts';
+  import { DEG } from '../sim/math/geo.ts';
+  import { askLive } from '../world/live-weather.ts';
+  import { fromOwn, readChoice, type WeatherChoice } from '../world/own-weather.ts';
+  import { SKIES, type Weather } from '../world/weather.ts';
+  import CheckPanel from './Checklist.svelte';
+  import FailurePanel from './Failures.svelte';
+  import Home from './Home.svelte';
+  import Loading from './Loading.svelte';
+  import { lightAt, MapStage } from './map-stage.ts';
+  import { navigate } from './nav.ts';
+  import Pause from './Pause.svelte';
+  import PicturePicker from './Picture.svelte';
+  import Pins from './Pins.svelte';
+  import { loadPrefs, type Prefs, readPrefs, savePrefs, STEPS, TEXT_SIZE } from './prefs.ts';
+  import Ring from './Ring.svelte';
+  import Settings from './Settings.svelte';
+  import Setup, { type SetupPart } from './Setup.svelte';
+  import StationPanel from './Stations.svelte';
+  import WeatherPicker from './Weather.svelte';
+
+  type Screen = 'home' | 'setup' | 'settings' | 'loading' | 'flight' | 'report' | 'message';
+
+  let { begin }: { begin: 'home' | 'setup' } = $props();
+
+  const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
+  const NOTHING: Progress = { loaded: 0, network: 0, total: 50, stage: 'files' };
+
+  let screen = $state<Screen>(untrack(() => begin));
+  /** The page can be seen before it can answer. */
+  let live = $state(false);
+  /** The camera is on its way from one page to another. */
+  let moving = $state(false);
+  let waiting = $state(false);
+
+  // What is chosen. The page is also built where there is no window to ask.
+  let prefs = $state<Prefs>(readPrefs(null, false));
+  let plan = $state<FlightPlan>(readPlan(null));
+  let hour = $state<number>(26.2);
+  let cold = $state(false);
+  let paint = $state<string>(CARDINAL_PAINT[0]!.id);
+  let weather = $state<WeatherChoice>(readChoice(null));
+  let view = $state<ViewSettings>(readView(null, false));
+  let sound = $state<SoundSettings>({ on: true, volume: 0.7 });
+  let part = $state<SetupPart>('from');
+  let over = $state<string | null>(null);
+
+  let root = $state<HTMLElement>();
+  let mapCanvas = $state<HTMLCanvasElement>();
+  let film = $state<HTMLVideoElement>();
+  let way = $state<HTMLVideoElement>();
+  let pins = $state<Pins>();
+  let stage: MapStage | undefined;
+  let share = $state(0);
+  let size = $state({ w: 1440, h: 900 });
+
+  // The flight.
+  let flight = $state(0);
+  let maps = $state(0);
+  let canvas = $state<HTMLCanvasElement>();
+  let simulator: Simulator | undefined;
+  let progress = $state<Progress>(NOTHING);
+  let hud = $state.raw<HudState | null>(null);
+  let hint = $state.raw<Hint | null>(null);
+  let ring = $state<Ring>();
+  let aim = $state<HTMLElement>();
+  let middle = $state<HTMLElement>();
+  let falling = $state(false);
+  let skip: (() => void) | null = null;
+  let report = $state.raw<BenchReport | null>(null);
+  let message = $state('');
+  let stats = $state(false);
+  /** The list of skies is open in flight, and what came of the last question for live weather. */
+  let changing = $state(false);
+  let tab = $state<'weather' | 'picture'>('weather');
+  let news = $state('');
+  let fresh = $state(false);
+  /** The sky of this flight came from the weather service. */
+  let credited = $state(false);
+  let effects = $state.raw<Effects | null>(null);
+  let map = $state<boolean | null>(null);
+  let levers = $state<boolean | null>(null);
+  let told = $state(false);
+  let telling = 0;
+
+  const paused = $derived(screen === 'flight' && !!hud?.paused && !hud.over);
+  const ended = $derived(screen === 'flight' && !!hud?.over);
+  const step = $derived(hud?.inside ? prefs.inside : prefs.outside);
+  const calm = () => prefs.moves === 'less';
+  /** The whole interface grows with the window. */
+  const scale = $derived(
+    (size.w < 720 ? 1 : Math.max(0.8, Math.min(size.w / 1440, size.h / 900, 2))) *
+      TEXT_SIZE[prefs.text],
+  );
+
+  const skyOfChoice = (c: WeatherChoice): Weather =>
+    c.source === 'own' ? fromOwn(c.own) : SKIES[c.id];
+  const wind = $derived<Wind>(windOf(skyOfChoice(weather)));
+  const route = $derived.by(() => {
+    const [a, b] = [spotOf(plan.from), spotOf(plan.to)];
+    if (!a || !b) return null;
+    const { nm, course } = wayBetween(a, b);
+    return {
+      minutes: `${minutesOf(a, b, wind)} min`,
+      more: `${nm.toFixed(0)} nm, course ${String(Math.round(course) % 360 || 360).padStart(3, '0')}°`,
+    };
+  });
+
+  // ---- The map ------------------------------------------------------------------------------------
+
+  function shine(atOnce = false) {
+    const w = skyOfChoice(weather);
+    const cloud = Math.max(w.cover, w.middle * 0.8, w.high * 0.3);
+    stage?.relief?.light(lightAt(timeOf(hour), cloud, w.fog), atOnce);
+  }
+
+  /** Shows what is planned: where it begins, the way, and the view of both. */
+  function chart(seconds: number) {
+    const r = stage?.relief;
+    if (!stage || !r?.ready) return Promise.resolve();
+    const a = spotOf(plan.from)!;
+    const b = spotOf(plan.to);
+    const from = r.at(a.lat, a.lon);
+    const start = startOf(plan, wind);
+    const h = start.at.height;
+    Object.assign(r.craft, {
+      ...from,
+      ...r.at(start.at.lat / DEG, start.at.lon / DEG),
+      ...{ h, turn: start.heading / DEG, show: 1 },
+    });
+    void r.near(0, a.airport ? a.id.toLowerCase() : near(a.id), nearAt(a.id));
+    if (b) void r.near(1, b.id.toLowerCase(), r.at(b.lat, b.lon));
+    r.route(b ? { ...from, h } : null, b ? r.at(b.lat, b.lon) : null);
+    const left = size.w > 720 ? 480 * scale : 0;
+    return stage.travel(stage.sightOf(plan.from, plan.to, { left, bottom: 90 * scale }), seconds);
+  }
+  /** Places in the air share the sharper picture of what lies below them. */
+  const near = (id: string) => ({ final: 'ksfo', coast: 'khaf' })[id] ?? id;
+  function nearAt(id: string) {
+    const s = spotOf({ final: 'KSFO', coast: 'KHAF' }[id] ?? id)!;
+    return stage!.relief!.at(s.lat, s.lon);
+  }
+
+  /** Mouse on the map: dragging moves it, the wheel comes closer. */
+  let grab: { u: number; v: number } | null = null;
+  function seize(e: PointerEvent) {
+    const r = stage?.relief;
+    if (screen !== 'setup' || moving || !r?.ready) return;
+    stage!.stop();
+    stage!.swing = false;
+    grab = r.under(e.clientX, e.clientY);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function drag(e: PointerEvent) {
+    const r = stage?.relief;
+    const now = grab && r?.under(e.clientX, e.clientY);
+    if (!grab || !r || !now) return;
+    const inside = (v: number) => Math.min(1, Math.max(0, v));
+    r.pose.u = inside(r.pose.u + grab.u - now.u);
+    r.pose.v = inside(r.pose.v + grab.v - now.v);
+  }
+  function zoom(e: WheelEvent) {
+    const r = stage?.relief;
+    if (screen !== 'setup' || moving || !r?.ready) return;
+    stage!.swing = false;
+    const dist = Math.min(150_000, Math.max(4000, r.pose.dist * Math.exp(e.deltaY * 0.0022)));
+    const tall = 1.6 + 1.7 * Math.min(1, dist / 26_000);
+    void stage!.travel({ dist }, 0.35, { air: 0, dim: 0, tall });
+  }
+
+  async function mapReady() {
+    if (!stage || stage.ready || stage.failed) return;
+    waiting = true;
+    while (stage && !stage.ready && !stage.failed) await new Promise((ok) => setTimeout(ok, 50));
+    waiting = false;
+  }
+
+  // ---- From page to page --------------------------------------------------------------------------
+
+  const ADDRESS = { home: base, setup: `${base}fly/` };
+  const TITLE = { home: 'Skyrenity', setup: 'Fly · Skyrenity' };
+  function address(to: 'home' | 'setup', push: boolean) {
+    document.title = TITLE[to];
+    if (push && location.pathname !== ADDRESS[to]) history.pushState(null, '', ADDRESS[to]);
+  }
+
+  async function show(next: Screen) {
+    screen = next;
+    await tick();
+    // Whoever uses keys or a controller goes on from the main button.
+    if (root?.dataset['hands'] !== 'mouse') {
+      root?.querySelector<HTMLElement>('[data-first]')?.focus({ preventScroll: true });
+    }
+  }
+
+  async function toSetup(push = true) {
+    if (moving) return;
+    if (screen === 'home') await mapReady();
+    moving = true;
+    address('setup', push);
+    shine(true);
+    if (screen === 'home') {
+      await stage?.rise(() => film?.style.setProperty('opacity', '0'));
+      film?.pause();
+      shine();
+    }
+    stage?.run(true);
+    moving = false;
+    await show('setup');
+    if (stage) stage.swing = true;
+    void chart(1.9);
+  }
+
+  async function toHome(push = true) {
+    if (moving) return;
+    address('home', push);
+    if (screen === 'settings') return show('home');
+    moving = true;
+    if (stage) stage.swing = false;
+    await stage?.sink();
+    if (film) {
+      film.style.opacity = '1';
+      playFilm();
+    }
+    await new Promise((ok) => setTimeout(ok, 350));
+    if (way) way.style.opacity = '0';
+    stage?.run(false);
+    moving = false;
+    await show('home');
+  }
+
+  function playFilm() {
+    if (film && !calm() && !document.hidden) void film.play().catch(() => {});
+  }
+
+  function back() {
+    if (falling) return skip?.();
+    if (moving) return stage?.stop();
+    if (screen === 'setup') void toHome();
+    else if (screen === 'settings') leaveSettings();
+    else if (paused) simulator?.pause(false);
+  }
+
+  let settingsFrom: 'home' | 'flight' = 'home';
+  function openSettings() {
+    settingsFrom = screen === 'flight' ? 'flight' : 'home';
+    sound = loadSettings();
+    void show('settings');
+  }
+  function leaveSettings() {
+    void show(settingsFrom);
+  }
+
+  // ---- Choices ------------------------------------------------------------------------------------
+
+  const keepPlan = () => save('flight', { ...$state.snapshot(plan), hour, cold, paint });
+  function setPlan(change: Partial<FlightPlan>) {
+    plan = { ...plan, ...change };
+    keepPlan();
+    if (stage) stage.swing = true;
+    void chart(1.6);
+  }
+  function setPrefs(change: Partial<Prefs>) {
+    prefs = { ...prefs, ...change };
+    savePrefs($state.snapshot(prefs));
+    if (!simulator) return;
+    if (change.help) simulator.setHelp($state.snapshot(prefs.help));
+    if (change.mouse !== undefined) simulator.setMouse(prefs.mouse);
+  }
+  function setView(v: ViewSettings) {
+    view = v;
+    showPicture();
+    simulator?.setHead(v.head);
+  }
+  function pickLook(look: ViewSettings['look']) {
+    saveView({ ...$state.snapshot(view), look });
+    setView({ ...view, look });
+  }
+  function setHour(h: number) {
+    hour = h;
+    keepPlan();
+    if (simulator) simulator.setTime(timeOf(h));
+    else shine();
+  }
+  function setWeather(c: WeatherChoice) {
+    weather = c;
+    save('weather', $state.snapshot(c));
+    if (simulator) void change(c);
+    else shine();
+  }
+
+  const nameOf = (c: WeatherChoice) => SKY_LIST.find((s) => s.id === c.id)?.name ?? c.id;
+  /** The sky that was picked. Without an answer from outside it is the last one from the list. */
+  async function skyOf(c: WeatherChoice, latDeg: number, lonDeg: number): Promise<Weather> {
+    news = '';
+    if (c.source === 'live') {
+      try {
+        const w = await askLive(latDeg, lonDeg);
+        credited = true;
+        news = `Live weather: wind ${Math.round(windOf(w).kt)} kt, ${Math.round((15 + w.warmK) * 1.8 + 32)} °F`;
+        return w;
+      } catch {
+        news = `Live weather is out of reach, so the sky stays "${nameOf(c)}"`;
+        return SKIES[c.id];
+      }
+    }
+    return skyOfChoice(c);
+  }
+  /** Picked in flight: the sky changes over the next half minute. */
+  async function change(c: WeatherChoice) {
+    const s = simulator;
+    if (!s) return;
+    const w = await skyOf(c, s.place.latDeg, s.place.lonDeg);
+    // Somebody may have picked another one while the answer was on its way.
+    if (s !== simulator || weather.source !== c.source || weather.id !== c.id) return;
+    if (c.source === 'live' && news.startsWith('Live weather is')) return;
+    s.setWeather(w, c.source === 'live');
+  }
+  /** Hands look and effects to the flight. */
+  function showPicture() {
+    const v = $state.snapshot(view);
+    effects = effectsOf(v.look, v.effects, prefersCalm());
+    simulator?.setPicture(v.look, effects);
+  }
+
+  // ---- The flight ---------------------------------------------------------------------------------
+
+  async function fly(switches: Switches) {
+    // Measured flights and fixed views come from an address that asks for them.
+    const plain = !!switches.bench || !!switches.at;
+    if (moving || (screen !== 'setup' && !plain)) return;
+    progress = NOTHING;
+    share = 0;
+    hud = null;
+    credited = changing = false;
+    map = levers = null;
+    stats = switches.stats;
+    flight++;
+    void show('loading');
+    if (stage) stage.swing = false;
+    const settled = plain ? Promise.resolve() : closeUp();
+    await tick();
+    const number = flight;
+    try {
+      const [{ Simulator }, sky] = await Promise.all([
+        import('../app/simulator.ts'),
+        // An address that names a sky, and a measured flight, ask nobody.
+        switches.sky || switches.bench
+          ? SKIES.fair
+          : skyOf($state.snapshot(weather), spotOf(plan.from)!.lat, spotOf(plan.from)!.lon),
+      ]);
+      if (number !== flight || !canvas) return;
+      const start = startOf(plan, windOf(sky));
+      const from = spotOf(plan.from)!;
+      const down = !plain && !calm() && !!stage?.ready;
+      const ready = new Promise<void>((ok) => {
+        simulator = new Simulator(
+          canvas!,
+          switches,
+          {
+            ...{ start, name: from.id, fall: down },
+            timeUtc: timeOf(hour),
+            mouse: prefs.mouse,
+            help: { ...$state.snapshot(prefs.help) },
+            ...{ weather: sky, live: weather.source === 'live' },
+            cold: cold && start.flying === null,
+          },
+          {
+            hud: (h) => (hud = h),
+            // These two are moved directly: this happens for every picture.
+            gauge: (g: Gauge) => ring?.move(g),
+            aim: (at, yoke) => {
+              if (!aim || !middle) return;
+              middle.style.opacity = at && yoke ? '1' : '0';
+              aim.style.opacity = at ? '1' : '0';
+              if (at) aim.style.translate = `${at.x * 100}cqw ${at.y * 100}cqh`;
+            },
+            hint: (h) => (hint = h),
+            progress: (p) => {
+              progress = p;
+              // Never goes back, even when more turns out to be needed.
+              share = Math.max(share, Math.min(1, p.loaded / Math.max(1, p.total)));
+              if (stage?.ready && !falling) stage.relief!.reveal(0.3 + share * 5.4);
+            },
+            ready: ok,
+            report: (r) => {
+              report = r;
+              screen = 'report';
+            },
+            lost: () =>
+              tellOff('The graphics chip stopped responding. Reload the page to fly again.'),
+          },
+        );
+      });
+      const mine = simulator!;
+      if (import.meta.env.DEV) Object.assign(window, { simulator });
+      await mine.start();
+      await ready;
+      if (mine !== simulator) return;
+      await settled;
+      if (mine !== simulator) return;
+      if (down) await fall(mine, start);
+      if (mine !== simulator) return;
+      aloft(mine, cold && start.flying === null);
+    } catch (e) {
+      if (number !== flight) return;
+      drop();
+      tellOff(
+        e instanceof Error && e.message === 'WebGL2 is not available'
+          ? 'This browser cannot draw the world: WebGL2 is missing or switched off. A current version of Chrome or Edge on a computer should work.'
+          : 'The flight could not start. Check the connection, then reload the page.',
+      );
+      if (import.meta.env.DEV) console.warn(e);
+    }
+  }
+
+  /** While files arrive, the map comes closer and lights up around the start. */
+  function closeUp() {
+    const r = stage?.relief;
+    if (!stage || !r?.ready) return Promise.resolve();
+    r.route(null, null);
+    const at = { u: r.craft.u, v: r.craft.v };
+    r.reveal(0.3, at);
+    const left = size.w > 720 ? 460 * scale : 0;
+    return stage.travel(
+      { ...at, h: 0, dist: 86_000, turn: 8, tilt: 60, sx: -left / 2, sy: 0 },
+      1.7,
+    );
+  }
+
+  async function fall(s: Simulator, start: ReturnType<typeof startOf>) {
+    const r = stage!.relief!;
+    falling = true;
+    const { lat, lon, height } = start.at;
+    const at = { ...r.at(lat / DEG, lon / DEG), h: height };
+    let done = false;
+    skip = () => {
+      done = true;
+      stage?.stop();
+    };
+    await stage!.fall(at, start.heading / DEG, (t, part) => {
+      if (done) return;
+      mapCanvas!.style.opacity = part.toFixed(3);
+      // A little earlier than it is seen, so that its first pictures are finished.
+      if (part < 1 || t > 2.6) s.fall(t);
+    });
+    skip = null;
+    s.fall(null);
+    falling = false;
+  }
+
+  function aloft(s: Simulator, dark: boolean) {
+    stage?.close();
+    if (mapCanvas) mapCanvas.style.opacity = '';
+    screen = 'flight';
+    (document.activeElement as HTMLElement | null)?.blur();
+    effects = effectsOf(view.look, $state.snapshot(view.effects), prefersCalm());
+    if (dark) {
+      s.showChecklist(true);
+      s.tell('Follow the checklist, or press 3 to start the engine');
+    }
+    // What the live weather is shows for a moment at the beginning.
+    fresh = true;
+    setTimeout(() => (fresh = false), 8000);
+  }
+
+  function tellOff(text: string) {
+    message = text;
+    void show('message');
+  }
+
+  function drop() {
+    simulator?.dispose();
+    simulator = undefined;
+    hud = null;
+    hint = null;
+    changing = false;
+  }
+
+  /** The flight is over: back to the map. */
+  async function end() {
+    drop();
+    flight++;
+    maps++;
+    await show('setup');
+    openMap(true);
+  }
+
+  function openMap(shown: boolean) {
+    if (!mapCanvas || !way) return;
+    stage?.close();
+    stage = new MapStage(
+      mapCanvas,
+      way,
+      base,
+      () => {
+        if (screen === 'setup' && stage?.relief) pins?.place(stage.relief, size.w, size.h);
+      },
+      calm,
+    );
+    const mine = stage;
+    void mine.open().then(() => {
+      if (mine !== stage || mine.failed) return;
+      shine(true);
+      if (!shown || screen !== 'setup') return;
+      mine.swing = true;
+      Object.assign(mine.relief!.pose, { dist: 125_000, tilt: 58 });
+      mine.run(true);
+      void chart(1.6);
+    });
+  }
+
+  function start() {
+    const s = readSwitches(location.search);
+    if (prefs.rich) s.mode = 'rich';
+    if (prefs.seat || (cold && spotOf(plan.from)?.airport)) s.view ??= 'cockpit';
+    s.paint ??= paint;
+    void fly(s);
+  }
+
+  function openWeather(on: boolean) {
+    changing = on;
+    // The mouse may belong to the aircraft; it is needed here now.
+    if (on) document.exitPointerLock?.();
+    else (document.activeElement as HTMLElement | null)?.blur();
+  }
+
+  function tellStep(d: number) {
+    const now = (step + d + STEPS.length) % STEPS.length;
+    setPrefs(hud?.inside ? { inside: now } : { outside: now });
+    map = levers = null;
+    told = true;
+    clearTimeout(telling);
+    telling = window.setTimeout(() => (told = false), 1700);
+  }
+
+  const typing = (e: Event) => e.target instanceof HTMLInputElement && e.target.type === 'text';
+  function keys(e: KeyboardEvent) {
+    if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (falling && ['Enter', 'Space', 'Escape'].includes(e.code)) {
+      e.preventDefault();
+      return skip?.();
+    }
+    if (e.code === 'KeyI') stats = !stats;
+    if (screen !== 'flight' || ended) return;
+    if (e.code === 'Escape' && changing) openWeather(false);
+    else if (e.code === 'Escape' && !paused && !simulator?.leaning) {
+      document.exitPointerLock?.();
+      simulator?.pause(true);
+      // The menu must not hear the same key.
+      e.stopImmediatePropagation();
+    }
+    if (paused) return;
+    if (e.code === 'KeyJ') openWeather(!changing);
+    if (e.code === 'KeyU') {
+      pickLook(view.look === 'cinematic' ? 'natural' : 'cinematic');
+      simulator?.tell(view.look === 'cinematic' ? 'Cinematic look' : 'Natural look');
+    }
+    if (e.code === 'KeyZ') map = !(map ?? (step > 3 && !hud?.inside));
+    if (e.code === 'KeyY') levers = !(levers ?? (step > 3 && !hud?.inside));
+    if (e.code === 'Tab' && !changing) {
+      e.preventDefault();
+      tellStep(e.shiftKey ? -1 : 1);
+    }
+  }
+
+  // The menu opens with what the keys have changed in flight.
+  $effect(() => {
+    if (!paused) return;
+    untrack(() => {
+      const s = simulator;
+      if (s) prefs = { ...prefs, help: { ...s.help }, mouse: s.mouse };
+      document.exitPointerLock?.();
+      void tick().then(() => root?.querySelector<HTMLElement>('[data-first]')?.focus());
+    });
+  });
+  $effect(() => {
+    if (ended) void tick().then(() => root?.querySelector<HTMLElement>('[data-first]')?.focus());
+  });
+
+  onMount(() => {
+    prefs = loadPrefs(prefersCalm());
+    view = loadView();
+    sound = loadSettings();
+    weather = readChoice(load('weather'));
+    const kept = (load('flight') ?? {}) as Record<string, unknown>;
+    plan = readPlan(kept);
+    hour = HOURS.find((h) => h.id === kept['hour'])?.id ?? 26.2;
+    cold = kept['cold'] === true;
+    paint = CARDINAL_PAINT.find((p) => p.id === kept['paint'])?.id ?? paint;
+
+    const measure = () => {
+      size = { w: root!.clientWidth, h: root!.clientHeight };
+      stage?.resize();
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    window.addEventListener('keydown', keys);
+    const leave = navigate({
+      root: () => root,
+      on: () => !falling && (screen === 'flight' ? paused || ended : screen !== 'loading'),
+      back,
+    });
+    const walk = () => {
+      const to = location.pathname.endsWith('/fly/') ? 'setup' : 'home';
+      if (screen === 'loading' || screen === 'flight') return location.reload();
+      if (to === 'setup') void toSetup(false);
+      else void toHome(false);
+    };
+    window.addEventListener('popstate', walk);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && screen === 'home') playFilm();
+    });
+
+    const s = readSwitches(location.search);
+    live = true;
+    if (begin === 'setup' && (s.bench || s.at)) {
+      if (s.hour === null) hour = 19.7;
+      void fly(s);
+    } else {
+      openMap(begin === 'setup');
+      if (begin === 'home') playFilm();
+      const look = setInterval(() => {
+        if (screen === 'loading') return;
+        share = stage?.share ?? 0;
+        if (share >= 1) clearInterval(look);
+      }, 120);
+    }
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('keydown', keys);
+      window.removeEventListener('popstate', walk);
+      leave();
+      stage?.close();
+      simulator?.dispose();
+    };
+  });
+</script>
+
+<main
+  class="game"
+  data-screen={screen}
+  bind:this={root}
+  style:--scale={scale}
+  style:--ring={Math.min(size.h / 900, size.w / 1200)}
+>
+  {#key flight}
+    <canvas
+      bind:this={canvas}
+      class="world"
+      class:unseen={screen !== 'flight' &&
+        screen !== 'report' &&
+        !falling &&
+        !(screen === 'settings' && hud)}
+    ></canvas>
+  {/key}
+  <!-- A canvas whose drawing was given back cannot be used again. -->
+  {#key maps}
+    <canvas
+      bind:this={mapCanvas}
+      class="map"
+      onpointerdown={seize}
+      onpointermove={drag}
+      onpointerup={() => (grab = null)}
+      onwheel={zoom}
+    ></canvas>
+  {/key}
+  {#if screen === 'home' || (screen === 'settings' && !hud) || moving || begin === 'home'}
+    <video
+      bind:this={film}
+      class="film"
+      class:away={screen !== 'home' && !(screen === 'settings' && !hud) && !moving}
+      src={`${base}home/bay.mp4`}
+      poster={`${base}home/bay.avif`}
+      preload={begin === 'home' ? 'auto' : 'none'}
+      muted
+      loop
+      playsinline
+      aria-hidden="true"
+      tabindex="-1"
+    ></video>
+  {/if}
+  <video
+    bind:this={way}
+    class="film"
+    style:opacity="0"
+    muted
+    playsinline
+    preload="none"
+    aria-hidden="true"
+    tabindex="-1"
+  ></video>
+
+  {#if screen === 'setup' && !moving}
+    <Pins
+      bind:this={pins}
+      from={plan.from}
+      to={plan.to}
+      {over}
+      way={route}
+      onpick={(id) => {
+        const airport = !!spotOf(id)?.airport;
+        if (part === 'to' && id !== plan.from && airport) setPlan({ to: id });
+        else if (part !== 'to') {
+          setPlan({ from: id, runway: null, to: plan.to === id ? null : plan.to });
+        }
+      }}
+    />
+  {/if}
+
+  <div class="ui" class:moving inert={!live && begin !== 'home'}>
+    {#if screen === 'home'}
+      <Home
+        {base}
+        {live}
+        {share}
+        {waiting}
+        onfly={() => void toSetup()}
+        onsettings={openSettings}
+      />
+    {:else if screen === 'setup'}
+      <Setup
+        {plan}
+        {part}
+        {wind}
+        {hour}
+        {weather}
+        {cold}
+        {paint}
+        help={prefs.help}
+        onpart={(id) => (part = id)}
+        onplan={setPlan}
+        onhour={setHour}
+        onweather={setWeather}
+        onhelp={(help) => setPrefs({ help })}
+        oncold={(v) => {
+          cold = v;
+          keepPlan();
+        }}
+        onpaint={(id) => {
+          paint = id;
+          keepPlan();
+        }}
+        onover={(id) => (over = id)}
+        onfly={start}
+      />
+    {:else if screen === 'settings'}
+      <div class="veil"></div>
+      <Settings
+        {prefs}
+        {view}
+        {sound}
+        flying={!!hud}
+        onprefs={setPrefs}
+        onview={setView}
+        onsound={(s) => {
+          sound = s;
+          simulator?.setSound(s);
+        }}
+        ondone={leaveSettings}
+      />
+    {:else if screen === 'loading'}
+      <Loading
+        from={spotOf(plan.from)!.name}
+        to={spotOf(plan.to)?.name ?? null}
+        {progress}
+        {share}
+        gone={falling}
+      />
+    {:else if screen === 'message'}
+      <div class="box panel" role="alert">
+        <h2>No flight right now</h2>
+        <p>{message}</p>
+        <p><a href={base}>Back to the start</a></p>
+      </div>
+    {/if}
+  </div>
+
+  {#if screen === 'flight' && effects?.bars}
+    <div class="bars" aria-hidden="true"></div>
+  {/if}
+  <div class="glass" aria-hidden="true">
+    <div class="aim" bind:this={aim} hidden={screen !== 'flight'}></div>
+    <div class="middle" bind:this={middle} hidden={screen !== 'flight'}></div>
+  </div>
+
+  {#if screen === 'flight' && hud}
+    {#if !paused && !ended}
+      <Ring
+        bind:this={ring}
+        {hud}
+        {step}
+        to={plan.to}
+        units={prefs.units}
+        {map}
+        {levers}
+        {told}
+        {base}
+      />
+      {#if hint}
+        <p
+          class={['hint panel', hint.x > 0.7 && 'left', hint.y > 0.8 && 'above']}
+          style:left={`${hint.x * 100}%`}
+          style:top={`${hint.y * 100}%`}
+        >
+          <b>{hint.name}</b> <span>{hint.state}</span>
+        </p>
+      {/if}
+    {/if}
+    <div class="ui">
+      {#if hud.check}
+        <CheckPanel
+          check={hud.check}
+          onstep={(step) => simulator?.showChecklist(true, step)}
+          onswitch={(emergency) => simulator?.switchChecklist(emergency)}
+          onshow={(part) => simulator?.show(part)}
+          onclose={() => simulator?.showChecklist(false)}
+        />
+      {/if}
+      {#if hud.stations}
+        <StationPanel
+          lines={hud.stations}
+          ontune={(key) => simulator?.tune(key)}
+          onclose={() => simulator?.showStations(false)}
+        />
+      {/if}
+      {#if hud.failures}
+        <FailurePanel
+          view={hud.failures}
+          onrate={(rate) => simulator?.failBy(rate)}
+          onset={(name, on) => simulator?.fail(name, on)}
+          onshow={() => simulator?.showChance()}
+          onrepair={() => simulator?.repair()}
+          onclose={() => simulator?.showFailures(false)}
+        />
+      {/if}
+      {#if !paused && !ended}
+        <div class="notes" role="status">
+          {#if hud.stall}<p class="warn">Stall horn: nose down, more power</p>{/if}
+          {#if hud.tooFast}<p class="warn">Too fast: less power, nose up gently</p>{/if}
+          {#if hud.brake}<p>{hud.parked ? 'Parking brake' : 'Brakes'}</p>{/if}
+          {#if hud.click}<p>Click to steer with the mouse</p>{/if}
+          {#if hud.note}<p>{hud.note}</p>{/if}
+          {#if news && (changing || fresh)}<p>{news}</p>{/if}
+        </div>
+      {/if}
+      {#if changing && !paused}
+        <div class="quick panel scrolls" data-layer>
+          <div class="tabs" role="group" aria-label="What to change">
+            {#each ['weather', 'picture'] as const as t (t)}
+              <button type="button" class="item" aria-pressed={tab === t} onclick={() => (tab = t)}>
+                {t === 'weather' ? 'Weather' : 'Picture'}
+              </button>
+            {/each}
+          </div>
+          {#if tab === 'weather'}
+            <WeatherPicker choice={weather} onpick={setWeather} />
+          {:else}
+            <PicturePicker {view} onpick={setView} />
+          {/if}
+          <button type="button" class="plain" onclick={() => openWeather(false)}>Close (J)</button>
+        </div>
+      {/if}
+      {#if paused}
+        <Pause
+          {hour}
+          {weather}
+          help={prefs.help}
+          {news}
+          onresume={() => simulator?.pause(false)}
+          onagain={() => simulator?.again()}
+          onsettings={openSettings}
+          onend={end}
+          onhour={setHour}
+          onweather={setWeather}
+          onhelp={(help) => setPrefs({ help })}
+        />
+      {:else if ended}
+        <div class="box panel" role="alert">
+          <h2>The flight is over</h2>
+          <p>{hud.over}</p>
+          <button type="button" class="go" data-first onclick={() => simulator?.again()}>
+            Start again
+          </button>
+          <button type="button" class="plain" onclick={end}>Back to the map</button>
+        </div>
+      {/if}
+    </div>
+    <p class="credit">
+      Map: U.S. Geological Survey, USDA, © OpenStreetMap contributors{credited &&
+      weather.source === 'live'
+        ? ' · Weather: Open-Meteo.com'
+        : ''}
+    </p>
+    {#if stats}
+      <div class="stats">
+        <p>
+          {hud.fps.toFixed(0)} fps · graphics {hud.gpuMs.toFixed(1)} ms · main {hud.mainMs.toFixed(
+            1,
+          )} ms · level {hud.level} · {hud.help}
+        </p>
+        <p>{hud.line}</p>
+        {#each hud.parts as [name, ms] (name)}
+          <p>{name}: {ms.toFixed(2)} ms</p>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+
+  {#if screen === 'report' && report}
+    <pre class="stats" id="report">{JSON.stringify(report, null, 1)}</pre>
+  {/if}
+</main>
+
+<style>
+  .world {
+    touch-action: none;
+  }
+  .unseen,
+  .away {
+    visibility: hidden;
+  }
+  .map {
+    touch-action: none;
+    visibility: hidden;
+  }
+  .film {
+    transition: opacity 0.35s;
+  }
+  .ui {
+    transition: opacity 0.2s;
+  }
+  .ui.moving {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .veil {
+    position: absolute;
+    inset: 0;
+    background: #0b11144d;
+  }
+  .box {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: min(440px, 100% - 28px);
+    padding: 26px 28px 28px;
+    translate: -50% -50%;
+  }
+  .box p {
+    margin: 9px 0 18px;
+  }
+  .box p:last-child {
+    margin-bottom: 0;
+  }
+  .box .go {
+    padding: 9px 20px 11px;
+    margin-right: 10px;
+    font-size: 18px;
+  }
+  .box .plain {
+    padding: 9px 16px 11px;
+    font-size: 17px;
+  }
+  .glass {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    container-type: size;
+    pointer-events: none;
+  }
+  .aim {
+    position: absolute;
+    top: -16px;
+    left: -16px;
+    width: 32px;
+    height: 32px;
+    border: 3px solid #fff;
+    border-radius: 50%;
+    box-shadow:
+      0 0 0 1px #0008,
+      inset 0 0 0 1px #0008;
+    opacity: 0;
+  }
+  .middle {
+    position: absolute;
+    top: calc(50% - 3px);
+    left: calc(50% - 3px);
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 0 0 1px #0008;
+    opacity: 0;
+  }
+  .hint {
+    position: absolute;
+    width: max-content;
+    max-width: 18rem;
+    padding: 0.2rem 0.7rem 0.3rem;
+    border-radius: var(--r-item);
+    pointer-events: none;
+    translate: 1.1rem 1.1rem;
+  }
+  .hint.left {
+    translate: calc(-100% - 0.8rem) 1.1rem;
+  }
+  .hint.above {
+    translate: 1.1rem calc(-100% - 0.6rem);
+  }
+  .hint.left.above {
+    translate: calc(-100% - 0.8rem) calc(-100% - 0.6rem);
+  }
+  .hint b {
+    display: block;
+    font-weight: 600;
+  }
+  .hint span {
+    font-variant-numeric: tabular-nums;
+  }
+  .notes {
+    position: absolute;
+    top: 176px;
+    left: 50%;
+    display: grid;
+    gap: 8px;
+    justify-items: center;
+    pointer-events: none;
+    translate: -50% 0;
+  }
+  .notes p {
+    padding: 7px 18px 9px;
+    border-radius: var(--r-button);
+    background: var(--panel);
+    font-size: 18px;
+    font-weight: 600;
+    text-align: center;
+  }
+  .notes .warn {
+    background: var(--bad);
+    color: #fff;
+    font-size: 21px;
+  }
+  .quick {
+    position: absolute;
+    top: 40px;
+    right: 40px;
+    width: 380px;
+    max-width: calc(100% - 28px);
+    max-height: calc(100% - 80px);
+    padding: 12px 14px 16px;
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+  .tabs .item {
+    display: block;
+    font-weight: 600;
+    text-align: center;
+  }
+  .quick > .plain {
+    margin: 12px 11px 0;
+  }
+  /* Two black bars that leave a picture 2.39 times as wide as high. */
+  .bars {
+    --bar: max(0px, (100dvh - 100vw / 2.39) / 2);
+    position: absolute;
+    inset: 0;
+    border: solid #000;
+    border-width: var(--bar) 0;
+    pointer-events: none;
+  }
+  .credit,
+  .stats {
+    position: absolute;
+    text-shadow: 0 1px 2px #000a;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .credit {
+    bottom: 5px;
+    left: 50%;
+    font-size: 11.5px;
+    white-space: nowrap;
+    translate: -50% 0;
+  }
+  .stats {
+    top: 0.5rem;
+    left: 0.5rem;
+    max-height: 95vh;
+    overflow: auto;
+    padding: 0.5rem 0.75rem;
+    background: #0a0c10cc;
+    font-size: 0.8rem;
+    line-height: 1.35;
+  }
+</style>

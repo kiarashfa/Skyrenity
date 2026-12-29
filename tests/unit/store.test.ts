@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { STARTS } from '../../src/app/start-places.ts';
-import { KNOWLEDGE, PLACES } from '../../src/data/places.ts';
+import { KNOWLEDGE } from '../../src/data/knowledge.ts';
 import { allowance, leaving, type StoredPack } from '../../src/platform/data-store.ts';
 import { packOf, PACKS } from '../../src/platform/packs.ts';
 
@@ -52,16 +51,8 @@ describe('store of world data', () => {
   });
 });
 
-describe('start places', () => {
-  it('have a start for each choice on the page', () => {
-    expect(PLACES.map((p) => p.id).sort()).toEqual(Object.keys(STARTS).sort());
-    for (const p of PLACES) {
-      const onGround = STARTS[p.id].flying === null;
-      expect(/In the air|ahead/.test(p.facts.join(' '))).toBe(!onGround);
-    }
-  });
-
-  it('come with short pieces of knowledge, each only once', () => {
+describe('the loading screen', () => {
+  it('has short pieces of knowledge, each only once', () => {
     expect(new Set(KNOWLEDGE).size).toBe(KNOWLEDGE.length);
     for (const k of KNOWLEDGE) expect(k.length).toBeLessThan(160);
   });

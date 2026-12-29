@@ -20,6 +20,9 @@ export class Keyboard {
       'keydown',
       (e) => {
         if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || e.altKey) return;
+        // Space presses the button that has the focus.
+        const on = e.target instanceof Element && e.target.closest('button, a, select, summary');
+        if (on && e.code === 'Space') return;
         if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
         if (!e.repeat) this.onKey(e.code);
         this.down.add(e.code);

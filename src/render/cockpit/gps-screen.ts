@@ -32,7 +32,7 @@ export interface MapPlace {
   /** Degrees. */
   lat: number;
   lon: number;
-  kind: 'airport' | 'vor';
+  kind: 'airport' | 'vor' | 'point';
 }
 
 /** Something to touch. */
@@ -76,7 +76,7 @@ export interface GpsView {
     places: readonly MapPlace[];
     runways: readonly (readonly [number, number, number, number])[];
     /** The plan; the leg to `next` is flown now. */
-    plan: readonly { lat: number; lon: number }[];
+    plan: readonly { id: string; lat: number; lon: number; kind: MapPlace['kind'] }[];
     next: number;
     from: { lat: number; lon: number } | null;
   };
@@ -256,11 +256,36 @@ export class GpsScreen {
     c.lineCap = 'round';
     m.plan.forEach((p, k) => {
       const before = k === m.next ? m.from : k > m.next ? m.plan[k - 1] : null;
+      if (p.kind === 'point' && k >= m.next) this.drawPoint(p.id, at(p.lat, p.lon));
       if (!before) return;
       const ends = [at(before.lat, before.lon), at(p.lat, p.lon)] as const;
       line(...ends, 'rgba(0, 0, 0, 0.55)', k === m.next ? 8 : 6);
       line(...ends, k === m.next ? WAY : '#f0f2f4', k === m.next ? 5 : 2.5);
     });
+  }
+
+  /** A point that is on no other map: a small star with its name. */
+  private drawPoint(id: string, [x, y]: [number, number]): void {
+    const c = this.pen;
+    c.save();
+    c.fillStyle = INK;
+    c.strokeStyle = 'rgba(8, 11, 15, 0.8)';
+    c.lineWidth = 3;
+    c.beginPath();
+    for (let k = 0; k < 8; k++) {
+      const [a, r] = [(k * Math.PI) / 4, k % 2 ? 3.4 : 9];
+      c.lineTo(x + Math.sin(a) * r, y - Math.cos(a) * r);
+    }
+    c.closePath();
+    c.stroke();
+    c.fill();
+    c.font = `bold 17px ${FONT}`;
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.lineWidth = 4;
+    c.strokeText(id, x + 13, y);
+    c.fillText(id, x + 13, y);
+    c.restore();
   }
 
   private drawPlaces(m: GpsView['map'], at: (lat: number, lon: number) => [number, number]): void {

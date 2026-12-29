@@ -5,11 +5,13 @@
   import {
     type FlightPlan,
     minutesOf,
+    MOST_VIA,
     readPlan,
     runwayOf,
     SPOTS,
     spotOf,
     startOf,
+    type Via,
     wayBetween,
     type Wind,
     windOf,
@@ -37,6 +39,24 @@
     readGhost,
   } from '../app/flight-link.ts';
   import { saveFile } from '../app/save-file.ts';
+  import {
+    type Band,
+    bandsOf,
+    bestPlace,
+    goodHeight,
+    legsOf,
+    ownPoint,
+    PASSED,
+    type Profile as WayProfile,
+    profileOf,
+    type Slice,
+    SPACE_INK,
+    stopsOf,
+    totalsOf,
+  } from '../app/route.ts';
+  import { AIRSPACE } from '../data/map/airspace.ts';
+  import { STATIONS } from '../data/stations/index.ts';
+  import { windAt } from '../world/air-flow.ts';
   import { hourOf, HOURS, NOW, timeOf } from '../data/hours.ts';
   import { SKY_LIST } from '../data/skies.ts';
   import { load, save } from '../platform/store.ts';
@@ -80,6 +100,7 @@
   import Replay from './Replay.svelte';
   import PicturePicker from './Picture.svelte';
   import Pins from './Pins.svelte';
+  import Profile from './Profile.svelte';
   import { loadPrefs, type Prefs, readPrefs, savePrefs, STEPS, TEXT_SIZE } from './prefs.ts';
   import Result from './Result.svelte';
   import Ring from './Ring.svelte';
@@ -88,6 +109,7 @@
   import School from './School.svelte';
   import Share, { type Sharing } from './Share.svelte';
   import Keys from './parts/Keys.svelte';
+  import Tablet from './Tablet.svelte';
   import Task from './Task.svelte';
   import Teacher from './Teacher.svelte';
   import Tries from './Tries.svelte';
@@ -161,6 +183,9 @@
   let finished = $state.raw<Finished | null>(null);
   let bestTask = $state.raw<{ points: number; ghost: Ghost | null } | null>(null);
   let rivalFar = $state<HTMLElement>();
+  /** The tablet lies over the picture. */
+  let tabletOn = $state(false);
+  let tablet = $state<Tablet>();
 
   let root = $state<HTMLElement>();
   let mapCanvas = $state<HTMLCanvasElement>();
@@ -238,13 +263,116 @@
   const wind = $derived<Wind>(windOf(skyOfChoice(weather)));
   const route = $derived.by(() => {
     const [a, b] = [spotOf(plan.from), spotOf(plan.to)];
-    if (!a || !b) return null;
+    // The route drawer says it leg by leg.
+    if (!a || !b || part === 'route' || plan.via?.length) return null;
     const { nm, course } = wayBetween(a, b);
     return {
       minutes: `${minutesOf(a, b, wind)} min`,
       more: `${nm.toFixed(0)} nm, course ${String(Math.round(course) % 360 || 360).padStart(3, '0')}°`,
     };
   });
+
+  // ---- The way ------------------------------------------------------------------------------------
+
+  /** The map knows its heights. */
+  let known = $state(false);
+  let spaces = $state(true);
+  /** Radio beacons that lie on the map. */
+  let beacons = $state.raw<Via[]>([]);
+  const groundAt = (lat: number, lon: number) => {
+    const r = stage?.relief;
+    if (!r) return 0;
+    const { u, v } = r.at(lat, lon);
+    return r.ground(u, v);
+  };
+  const stops = $derived(stopsOf(plan));
+  /** The way is looked at on the map only while one plans. */
+  const planning = $derived(screen === 'setup' && known && stops.length > 1);
+  const cruise = $derived(plan.cruiseFt ?? (planning ? goodHeight(stops, groundAt) : 2500));
+  const legs = $derived(legsOf(stops, skyOfChoice(weather), cruise));
+  const totals = $derived(totalsOf(legs));
+  const profile = $derived<WayProfile | null>(planning ? profileOf(stops, cruise, groundAt) : null);
+  const bands = $derived<Band[]>(profile ? bandsOf(profile, AIRSPACE) : []);
+
+  async function readBeacons() {
+    if (beacons.length) return;
+    const { vors } = (await STATIONS['bay']?.()) ?? { vors: [] };
+    const all = vors.map((v): Via => ({
+      ...{ id: v.id, name: `${v.name} VOR`, kind: 'vor' },
+      ...{ lat: v.at[0]!, lon: v.at[1]! },
+    }));
+    // Those outside of the map cannot be flown over.
+    beacons = all.filter((v) => !!readPlan({ from: 'gate', via: [v] }).via);
+  }
+  const reachable = $derived([...PASSED, ...beacons]);
+
+  /** Draws the way, the airspace around it and the wind at its height. */
+  function drawWay() {
+    const r = stage?.relief;
+    if (!r?.ready) return;
+    const open = screen === 'setup' && part === 'route';
+    const shown = screen === 'setup' && !!profile && (open || !!plan.via?.length);
+    if (shown) r.route(null, null);
+    r.plan(
+      shown
+        ? profile!.slices.map((s) => ({
+            ...r.at(s.lat, s.lon),
+            ...{ h: Math.max(s.flownFt, s.groundFt + 60) * 0.3048, low: s.low },
+          }))
+        : null,
+    );
+    const met = new Set(bands.filter((b) => b.through).map((b) => b.space));
+    r.airspace(
+      open && spaces
+        ? AIRSPACE.map((a) => ({
+            ...{ color: SPACE_INK[a.kind], ring: a.ring, met: met.has(a) },
+            ...{ low: a.lowFt * 0.3048, high: a.highFt * 0.3048 },
+          }))
+        : null,
+    );
+    const air = { x: 0, z: 0 };
+    windAt(skyOfChoice(weather), cruise * 0.3048, air);
+    r.wind(screen === 'setup' && ['route', 'sky'].includes(part) ? air : null, cruise * 0.3048);
+  }
+  $effect(() => {
+    // Whatever changes the way draws it anew.
+    void [profile, bands, spaces, part, weather, screen, known];
+    untrack(drawWay);
+  });
+  $effect(() => {
+    if (screen === 'setup' && part === 'route') void readBeacons();
+  });
+
+  function setVia(via: Via[], look = true) {
+    setPlan({ via }, look);
+  }
+  function addVia(v: Via, find = false) {
+    const via = plan.via ?? [];
+    if (via.length >= MOST_VIA || via.some((x) => x.id === v.id)) return;
+    const { id, name, lat, lon, kind } = v;
+    const k = bestPlace(stops, !!plan.to, v);
+    setVia(via.toSpliced(k, 0, { id, name, lat, lon, ...(kind && { kind }) }), find);
+  }
+  function moveVia(k: number, x: number, y: number) {
+    const [r, via] = [stage?.relief, plan.via ?? []];
+    const at = r?.under(x, y);
+    const old = via[k];
+    if (!at || !old || at.u < 0.01 || at.v < 0.01 || at.u > 0.99 || at.v > 0.99) return;
+    const { lat, lon } = r!.degrees(at);
+    // A place with a name does not move: one's own point takes over.
+    const own = /^PT\d+$/.test(old.id) ? old : ownPoint(lat, lon, via);
+    setVia(via.with(k, { ...own, lat, lon }), false);
+  }
+  /** Shows a place of the profile on the map. */
+  function standAt(s: Slice | null) {
+    const r = stage?.relief;
+    if (!r?.ready || !profile) return;
+    const at = s ?? profile.slices[0]!;
+    const next =
+      profile.slices[Math.min(profile.slices.length - 1, profile.slices.indexOf(at) + 1)]!;
+    const turn = next === at ? r.craft.turn : wayBetween(at, next).course;
+    Object.assign(r.craft, { ...r.at(at.lat, at.lon), h: at.flownFt * 0.3048, turn, show: 1 });
+  }
 
   // ---- The map ------------------------------------------------------------------------------------
 
@@ -275,9 +403,14 @@
     });
     void r.near(0, a.airport ? a.id.toLowerCase() : near(a.id), nearAt(a.id));
     if (b) void r.near(1, b.id.toLowerCase(), r.at(b.lat, b.lon));
-    r.route(b ? { ...from, h } : null, b ? r.at(b.lat, b.lon) : null);
+    const open = screen === 'setup' && part === 'route';
+    const bow = b && !open && !plan.via?.length;
+    r.route(bow ? { ...from, h } : null, bow ? r.at(b.lat, b.lon) : null);
     const left = size.w > 720 ? 480 * scale : 0;
-    const sight = stage.sightOf(plan.from, plan.to, { left, bottom: 90 * scale });
+    const whole = screen === 'setup' && (open || !!plan.via?.length);
+    const sight = whole
+      ? stage.sightOver(stops, { left, bottom: (open ? 250 : 90) * scale })
+      : stage.sightOf(plan.from, plan.to, { left, bottom: 90 * scale });
     if (screen !== 'setup') {
       // A lesson begins somewhere of its own, and a card stands at the right.
       const right = size.w > 1000 ? 390 * scale : 0;
@@ -293,23 +426,48 @@
     return stage!.relief!.at(s.lat, s.lon);
   }
 
+  function openPart(next: SetupPart) {
+    const before = part;
+    part = next;
+    // The route is looked at from above, everything else from the side.
+    if (next !== before && [next, before].includes('route')) {
+      if (stage) stage.swing = next !== 'route';
+      void chart(1.4);
+    }
+  }
+
   /** Mouse on the map: dragging moves it, the wheel comes closer. */
   let grab: { u: number; v: number } | null = null;
+  /** Where the button went down, until the hand has moved. */
+  let pressed: { x: number; y: number } | null = null;
   function seize(e: PointerEvent) {
     const r = stage?.relief;
     if (!mapped || moving || !r?.ready) return;
     stage!.stop();
     stage!.swing = false;
     grab = r.under(e.clientX, e.clientY);
+    pressed = { x: e.clientX, y: e.clientY };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
   function drag(e: PointerEvent) {
     const r = stage?.relief;
-    const now = grab && r?.under(e.clientX, e.clientY);
+    if (pressed && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > 5) pressed = null;
+    const now = grab && !pressed && r?.under(e.clientX, e.clientY);
     if (!grab || !r || !now) return;
     const inside = (v: number) => Math.min(1, Math.max(0, v));
     r.pose.u = inside(r.pose.u + grab.u - now.u);
     r.pose.v = inside(r.pose.v + grab.v - now.v);
+  }
+  /** A click beside all places puts one of one's own on the way. */
+  function release() {
+    const [at, r] = [grab, stage?.relief];
+    if (pressed && at && r && screen === 'setup' && part === 'route') {
+      const { lat, lon } = r.degrees(at);
+      if (at.u > 0.01 && at.v > 0.01 && at.u < 0.99 && at.v < 0.99) {
+        addVia(ownPoint(lat, lon, plan.via ?? []));
+      }
+    }
+    grab = pressed = null;
   }
   function zoom(e: WheelEvent) {
     const r = stage?.relief;
@@ -854,17 +1012,19 @@
     tasked ||
     screen === 'challenges' ||
     save('flight', { ...$state.snapshot(plan), hour, cold, paint });
-  function setPlan(change: Partial<FlightPlan>) {
+  function setPlan(change: Partial<FlightPlan>, look = true) {
     // Another start is another flight, and the ghost does not belong to it.
     if (change.from || change.runway || change.final !== undefined) {
       change.final ??= null;
       forgetShared();
     }
-    if (change.final) change.to = null;
-    else if (change.to) change.final = null;
-    plan = { ...plan, ...change };
+    if (change.final) Object.assign(change, { to: null, via: [] });
+    else if (change.to || change.via?.length) change.final = null;
+    // What makes no sense together sorts itself out as it does for a plan from outside.
+    plan = readPlan({ ...$state.snapshot(plan), ...change });
     keepPlan();
-    if (stage) stage.swing = true;
+    if (!look) return;
+    if (stage) stage.swing = part !== 'route';
     void chart(1.6);
   }
   function setPrefs(change: Partial<Prefs>) {
@@ -983,6 +1143,8 @@
               runway: runwayOf(plan, windOf(sky))?.name ?? null,
               to: plan.to,
               final: plan.final,
+              ...(plan.via && { via: $state.snapshot(plan.via) }),
+              ...(plan.cruiseFt && { cruiseFt: plan.cruiseFt }),
             },
             ghost: task
               ? (task.leader ?? bestTask?.ghost ?? null)
@@ -1008,6 +1170,12 @@
             gauge: (g: Gauge) => ring?.move(g),
             ghost: showRival,
             sign: showSign,
+            tablet: (picture) => {
+              if (!picture) return void (tabletOn = false);
+              if (!tabletOn) document.exitPointerLock?.();
+              tabletOn = true;
+              void tick().then(() => tablet?.show(picture));
+            },
             finished: (r) => void hasFinished(r),
             passed: (id) => (passed = new Set([...passed, id])),
             aim: (at, yoke) => {
@@ -1092,6 +1260,16 @@
     falling = false;
   }
 
+  /** The next place of the plan, while nothing else leads the way. */
+  const nextPlace = $derived.by(() => {
+    const r = hud?.route;
+    if (!r || hud?.lesson || hud?.task) return null;
+    return r.next === null ? null : r.places[r.next]!;
+  });
+  const signOver = $derived(
+    hud?.lesson?.sign ?? hud?.task?.sign ?? (step > 1 && !hud?.inside ? nextPlace : null),
+  );
+
   function showSign(at: { x: number; y: number; meters: number } | null) {
     if (!sign) return;
     sign.style.opacity = at && at.meters > 60 ? '1' : '0';
@@ -1143,7 +1321,7 @@
     simulator = undefined;
     hud = null;
     hint = null;
-    changing = false;
+    changing = tabletOn = false;
   }
 
   /** From the pause: first what the last landing was like, then back to the map. */
@@ -1169,6 +1347,7 @@
   function openMap(shown: boolean) {
     if (!mapCanvas || !way) return;
     stage?.close();
+    known = false;
     stage = new MapStage(
       mapCanvas,
       way,
@@ -1186,6 +1365,7 @@
     void mine.open(shown && !landed ? first : undefined).then(() => {
       if (mine !== stage || mine.failed) return;
       shine(true);
+      known = true;
       if (shown && screen === 'debrief') {
         mine.run(true);
         return showLanding();
@@ -1241,6 +1421,7 @@
     }
     if (screen !== 'flight' || ended) return;
     if (e.code === 'Escape' && changing) openWeather(false);
+    else if (e.code === 'Escape' && tabletOn && !paused) simulator?.showTabletOutside(false);
     else if (e.code === 'Escape' && !paused && !simulator?.leaning) {
       document.exitPointerLock?.();
       simulator?.pause(true);
@@ -1407,7 +1588,7 @@
       class="map"
       onpointerdown={seize}
       onpointermove={drag}
-      onpointerup={() => (grab = null)}
+      onpointerup={release}
       onwheel={zoom}
     ></canvas>
   {/key}
@@ -1443,8 +1624,16 @@
       to={plan.to}
       {over}
       way={route}
+      more={part === 'route' ? reachable : null}
+      via={plan.via ?? []}
+      onmove={moveVia}
       onpick={(id) => {
         const airport = !!spotOf(id)?.airport;
+        if (part === 'route') {
+          const v = reachable.find((x) => x.id === id);
+          if (v && id !== plan.from && id !== plan.to) addVia(v);
+          return;
+        }
         if (part === 'to' && id !== plan.from && airport) setPlan({ to: id });
         else if (part !== 'to') {
           setPlan({ from: id, runway: null, to: plan.to === id ? null : plan.to });
@@ -1477,8 +1666,22 @@
         {cold}
         {paint}
         {shared}
+        {totals}
+        route={{
+          ...{ stops, legs, totals, beacons, spaces, ends: !!plan.to },
+          onadd: addVia,
+          onremove: (k) => setVia((plan.via ?? []).toSpliced(k, 1), false),
+          onearlier: (k) => {
+            const via = [...(plan.via ?? [])];
+            via.splice(k - 1, 0, ...via.splice(k, 1));
+            setVia(via, false);
+          },
+          onspaces: (on) => (spaces = on),
+          onover: (id) => (over = id),
+          onto: () => openPart('to'),
+        }}
         help={givenHelp ?? prefs.help}
-        onpart={(id) => (part = id)}
+        onpart={openPart}
         onplan={setPlan}
         onhour={setHour}
         onweather={setWeather}
@@ -1497,6 +1700,18 @@
         ondrop={dropShared}
         onfly={start}
       />
+      {#if part === 'route' && profile}
+        <Profile
+          {profile}
+          {legs}
+          {totals}
+          bands={spaces ? bands : []}
+          {cruise}
+          chosen={!!plan.cruiseFt}
+          onheight={(ft) => setPlan({ cruiseFt: ft ?? undefined }, false)}
+          onat={standAt}
+        />
+      {/if}
     {:else if screen === 'school'}
       {#if briefing}
         <Briefing
@@ -1631,9 +1846,9 @@
     <div
       class="rival sign"
       bind:this={sign}
-      hidden={!(screen === 'flight' && !paused && !ended && (hud?.lesson?.sign ?? hud?.task?.sign))}
+      hidden={!(screen === 'flight' && !paused && !ended && signOver)}
     >
-      <i></i><span>{hud?.lesson?.sign?.name ?? hud?.task?.sign?.name}</span>
+      <i></i><span>{signOver?.name}</span>
       <b bind:this={signFar}></b>
     </div>
     <div class="aim" bind:this={aim} hidden={screen !== 'flight'}></div>
@@ -1646,7 +1861,7 @@
         bind:this={ring}
         {hud}
         {step}
-        to={hud.lesson ? hud.lesson.sign : hud.task ? hud.task.sign : spotOf(plan.to)}
+        to={hud.lesson ? hud.lesson.sign : hud.task ? hud.task.sign : nextPlace}
         {units}
         always={hud.lesson?.show}
         {map}
@@ -1738,6 +1953,16 @@
             ongo={() => simulator?.goTask()}
           />
         {/if}
+      {/if}
+      {#if tabletOn && !paused && !ended && !hud.inside}
+        <Tablet
+          bind:this={tablet}
+          label={nextPlace ? `Map. Next is ${nextPlace.name}.` : 'Map around the aircraft.'}
+          ontouch={(x, y) => simulator?.touchTablet(x, y)}
+          onpush={(x, y) => simulator?.pushTablet(x, y)}
+          onzoom={(by) => simulator?.zoomTablet(by)}
+          onclose={() => simulator?.showTabletOutside(false)}
+        />
       {/if}
       {#if training && newLanding && landed && !landed.landing.go && !paused && !ended && !changing}
         <Tries

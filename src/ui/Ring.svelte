@@ -221,6 +221,14 @@
     {#if step > 1 && goal && !hud.lesson && !hud.task}<p class="goal">{goal.name}</p>
       <p>{goal.way}</p>{/if}
     {#if step > 0 && hud.pilot}<p>Autopilot: <b>{hud.pilot}</b></p>{/if}
+    {#if hud.wing}
+      {@const { angleDeg, leftDeg, load } = hud.wing}
+      <p>Angle to the air <b>{angleDeg.toFixed(0)}°</b></p>
+      <p class={leftDeg < 1 ? 'torn' : leftDeg < 5 ? 'rising' : ''}>
+        {#if leftDeg < 0.3}<b>Stalled</b>{:else}<b>{leftDeg.toFixed(0)}°</b> left to the stall{/if}
+      </p>
+      <p>Lift <b>{load.toFixed(1)}</b> times the weight</p>
+    {/if}
     {#if hud.airFpm !== null}
       <p class={hud.airFpm > 60 ? 'rising' : hud.airFpm < -60 ? 'sinking' : ''}>
         Air <b>{hud.airFpm >= 10 ? '+' : ''}{Math.round(hud.airFpm / 20) * 20 || 0}</b> ft/min
@@ -356,6 +364,9 @@
   }
   .rising {
     color: #ffb27a;
+  }
+  .torn {
+    color: #ff8a70;
   }
   .sinking {
     color: #9cc6ff;

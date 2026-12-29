@@ -33,8 +33,13 @@ import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
 import { loadExterior } from '../render/aircraft/load.ts';
 import type { CockpitPose } from '../render/cockpit/cockpit.ts';
-import { GpsMap } from '../render/cockpit/gps-map.ts';
+import { GpsMap, PAPER_INKS } from '../render/cockpit/gps-map.ts';
 import { GpsScreen } from '../render/cockpit/gps-screen.ts';
+import type { WingAir } from '../render/weather/wing.ts';
+import { TabletScreen } from '../render/cockpit/tablet-screen.ts';
+import { AIRSPACE } from '../data/map/airspace.ts';
+import { SIGHTS } from '../data/map/sights.ts';
+import { Tablet } from './tablet.ts';
 import {
   CONTROL_PARTS,
   type ControlPart,
@@ -72,7 +77,7 @@ import { History, Memory } from '../sim/memory.ts';
 import { FlightLog } from './flight-log.ts';
 import { makerOf, type PadMaker } from '../data/pad-names.ts';
 import { faultOf } from '../game/fault.ts';
-import { approachTo, type FlightPlan, STRIPS } from './flight-plan.ts';
+import { approachTo, type FlightPlan, STRIPS, windOf } from './flight-plan.ts';
 import { Avionics } from '../sim/nav/avionics.ts';
 import type { Ils, Vor } from '../sim/nav/stations.ts';
 import { geoOf, NM, wayTo } from '../sim/nav/waves.ts';
@@ -111,6 +116,8 @@ import { GALLON, LessonWatch, type Watched } from './lesson-watch.ts';
 import { type ReadyTask, turnedWeather } from './task.ts';
 import type { Ready } from './school.ts';
 import { windAt, windFrom } from '../world/air-flow.ts';
+import { placesOn } from './route.ts';
+import type { Place } from '../sim/nav/gps.ts';
 import { askLive } from '../world/live-weather.ts';
 import { KNOT, SKIES, type Weather } from '../world/weather.ts';
 import { saveFlight } from './save-flight.ts';
@@ -135,6 +142,8 @@ export interface HudState {
   windKt: number;
   /** How fast the air rises here apart from gusts, ft/min, while it is shown; otherwise null. */
   airFpm: number | null;
+  /** Angle of the wing to the air and what is left of it before the stall, degrees, and lift against weight. */
+  wing: { angleDeg: number; leftDeg: number; load: number } | null;
   /** Position of the power lever, 0 to 1. */
   power: number;
   rpm: number;
@@ -172,6 +181,8 @@ export interface HudState {
   lesson: (LessonView & { sign: { name: string; lat: number; lon: number } | null }) | null;
   /** The challenge that goes on, and the place its sign or next ring stands over, degrees. */
   task: (TaskView & { sign: { name: string; lat: number; lon: number } | null }) | null;
+  /** The places still to come and those behind, degrees, or null without a plan. */
+  route: RouteState | null;
   /** What flies now: keys, or a controller and its maker. */
   hands: 'keys' | PadMaker;
   /** The camera of the photo mode, and how far the aircraft is, or null. */
@@ -194,6 +205,14 @@ export interface HudState {
   level: number;
   parts: [string, number][];
   line: string;
+}
+
+/** The plan of the GPS for the display. */
+export interface RouteState {
+  from: { lat: number; lon: number } | null;
+  places: { name: string; lat: number; lon: number }[];
+  /** Number of the place that is flown to, or null when the last one lies behind. */
+  next: number | null;
 }
 
 /** One line in the list of stations. */
@@ -292,6 +311,7 @@ type OwnAction =
       | 'pilot'
       | 'stations'
       | 'gps'
+      | 'tablet'
       | 'failures'
     );
 
@@ -365,6 +385,13 @@ export class Simulator {
   private readonly trouble = new Trouble(this.systems);
   private readonly gps: GpsUnit;
   private screen: GpsScreen | null = null;
+  private readonly tablet: Tablet;
+  private tabletScreen: TabletScreen | null = null;
+  /** The tablet lies over the picture, outside of the cockpit. */
+  private tabletOut = false;
+  private readonly tabletAge = { drawn: 9, looked: 0 };
+  /** The finger pushes the map of the tablet. */
+  private pushing = false;
   /** Seconds since the map was drawn, and since the ground was looked at for it. */
   private readonly mapAge = { drawn: 9, looked: 0 };
   private readonly assist = new Assist();
@@ -507,6 +534,8 @@ export class Simulator {
       ghost: (at: { x: number; y: number; meters: number } | null) => void;
       /** The same for the sign of a lesson, or its next ring. */
       sign: (at: { x: number; y: number; meters: number } | null) => void;
+      /** The tablet over the picture has been drawn anew, or is closed. */
+      tablet: (picture: OffscreenCanvas | null) => void;
       /** A challenge is over. */
       finished: (r: Finished) => void;
       /** A lesson was passed for the first time on this flight. */
@@ -522,6 +551,19 @@ export class Simulator {
       this.avionics,
       () => this.systems.gyros.field.declination,
       switches.gps ?? 'dash',
+    );
+    this.tablet = new Tablet(
+      this.avionics,
+      {
+        at: () => this.now.at,
+        velocity: () => this.model.velocity,
+        heading: () => quatToAttitude(this.now.attitude).heading,
+        north: () => this.systems.gyros.field.declination,
+        ground: (g) => this.world.groundHeight(g),
+        wind: () => windOf(this.view.weather),
+      },
+      SIGHTS,
+      AIRSPACE,
     );
     this.hands = this.handed();
     this.cabin = new CabinSounds({
@@ -582,6 +624,7 @@ export class Simulator {
     if (stations) {
       this.avionics.use(await stations);
       this.gps.use(this.avionics.stations);
+      this.tablet.use(this.avionics.stations);
     }
     const s = this.switches;
     const models = assets(`aircraft/${AIRCRAFT.id}`);
@@ -674,6 +717,8 @@ export class Simulator {
       this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));
       this.view.cockpit.screen.value = this.screen.texture;
     }
+    this.tabletScreen = new TabletScreen(new GpsMap(this.view.terrain.ground, PAPER_INKS, 480));
+    this.view.cockpit.tabletScreen.value = this.tabletScreen.texture;
     this.files = models;
     this.dress({ paint: s.paint, trim: s.trim, wear: s.wear, fittings: s.fit, crew: s.crew });
     this.canvas.addEventListener('webglcontextlost', (e) => {
@@ -872,6 +917,7 @@ export class Simulator {
     Digit6: 'stations',
     Digit7: 'gps',
     Digit8: 'failures',
+    Digit9: 'tablet',
     Escape: 'seat',
   };
 
@@ -888,6 +934,7 @@ export class Simulator {
     if (this.bench || this.replay || this.photo) return;
     const { wish, pointer } = this;
     if (action === 'view') {
+      this.showTabletOutside(false);
       this.inside = !this.inside;
       this.cut = true;
     } else if (action === 'pause') this.pause(!this.paused);
@@ -915,12 +962,12 @@ export class Simulator {
     else if (action === 'pilot') this.switchPilot();
     else if (action === 'stations') this.showStations(!this.listing);
     else if (action === 'gps') this.lookAtGps();
+    else if (action === 'tablet') this.lookAtTablet();
     else if (action === 'failures') {
       if (this.school.task) return this.tell('Not in a challenge');
       this.showFailures(!this.breaking);
     } else if (action === 'air') {
-      this.view.air = this.view.air ? null : this.world.flow;
-      this.tell(this.view.air ? 'Seeing the air: orange rises, blue sinks' : 'Air hidden');
+      this.seeAir(this.view.air ? 'wing' : this.view.wingAir ? null : 'air');
     } else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
     else if (this.fixed) return;
     else if (action === 'restart') this.restart();
@@ -949,6 +996,27 @@ export class Simulator {
       this.aimAhead();
       this.tell(pointer.flying ? 'Flying with the mouse' : 'Flying with keys');
     }
+  }
+
+  /** Shows the moving air around, the air at the wing, or neither. */
+  private seeAir(what: 'air' | 'wing' | null): void {
+    this.view.air = what === 'air' ? this.world.flow : null;
+    this.view.wingAir = what === 'wing' ? this.wingAir() : null;
+    const words = {
+      air: 'Seeing the air: orange rises, blue sinks. Again for the wing.',
+      wing: this.inside
+        ? 'Lift and flow at the wing. C looks from outside.'
+        : 'Lift and flow at the wing: green holds, red has let go',
+    };
+    this.tell(what ? words[what] : 'Air hidden', 3500);
+  }
+  /** What the flight model knows of the air at wing and tail. */
+  private wingAir(): WingAir {
+    const { wing, tailplane, mass, data } = this.model;
+    return {
+      ...{ sets: [wing, tailplane], cg: mass.cg, half: data.wing.halfSpan },
+      ...{ whirl: Math.max(0, ...wing.circulation), wind: this.world.flow.steady },
+    };
   }
 
   /** The head is close to the panel, and the key to go back is taken. */
@@ -1192,13 +1260,21 @@ export class Simulator {
     const rings = run?.rings ?? [];
     this.view.showRings(rings);
     const target = run === task ? (rings[0] ? null : task?.places.sign) : lesson?.target;
-    const at = run ? (target?.at ?? rings[0]?.at) : null;
+    const at = run ? (target?.at ?? rings[0]?.at) : this.nextPlace;
     const place = at ? this.view.locate(at) : null;
     if (!at || !place) return this.on.sign(null);
     const p = this.now.at;
     const north = (at.lat - p.lat) * EARTH_A;
     const east = (at.lon - p.lon) * EARTH_A * Math.cos(p.lat);
     this.on.sign({ ...place, meters: Math.hypot(north, east) });
+  }
+  /** Where the sign over the next place of the plan stands. */
+  private get nextPlace(): Geo | null {
+    const next = this.replay || this.over ? null : (this.routeState?.next ?? null);
+    const place = next === null ? null : this.avionics.gps.plan[next];
+    if (!place) return null;
+    const at = geoOf(place.at);
+    return { ...at, height: this.world.groundHeight(at) + (place.kind === 'airport' ? 40 : 150) };
   }
   private get lessonView(): HudState['lesson'] {
     const { run } = this.school;
@@ -1807,8 +1883,10 @@ export class Simulator {
     this.trouble.reset();
     this.avionics.reset(dark);
     this.gps.reset();
+    this.tablet.reset();
     this.avionics.step(model, this.systems, 0);
     if (!old) this.tuneFirst(heading);
+    this.loadRoute();
     this.instruments.update(model, this.systems, 0);
     this.ears.reset(model);
     this.head.reset();
@@ -2014,6 +2092,27 @@ export class Simulator {
     const second = near[ils ? 0 : 1];
     if (second) this.tuneVor(second.of, 1);
     avionics.step(model, this.systems, 0);
+  }
+
+  /** Puts the plan into the GPS. Lessons and challenges leave that to the pilot. */
+  private loadRoute(): void {
+    const { begin, avionics } = this;
+    if (this.fixed || begin.lesson || begin.challenge) return;
+    for (const p of placesOn(begin.plan)) avionics.gps.add(p);
+    // On an approach the landing system goes on to lead.
+    if (avionics.gps.plan.length && !begin.plan.final) avionics.source = 'gps';
+  }
+
+  private get routeState(): RouteState | null {
+    const { plan, index, leg, from } = this.avionics.gps;
+    if (!plan.length) return null;
+    const flat = ({ name, at }: Place) => ({ name, lat: at[0]!, lon: at[1]! });
+    const over = !!leg?.passed && index === plan.length - 1 && plan[index]!.kind !== 'airport';
+    return {
+      from: from && { lat: from.lat / DEG, lon: from.lon / DEG },
+      places: plan.map(flat),
+      next: over ? null : index,
+    };
   }
 
   private tuneVor(vor: Vor, k: 0 | 1): void {
@@ -2323,6 +2422,7 @@ export class Simulator {
     this.showInstruments(dt, still);
     if (this.photo) this.walk(dt);
     const shot = this.photoShot() ?? this.shot(flow, blend);
+    if (this.view.wingAir) this.view.wingAir = this.wingAir();
     this.view.draw(shot);
     this.listen(shot, dt, still);
     this.world.afterTiles(this.now.at, dt);
@@ -2407,6 +2507,7 @@ export class Simulator {
     pose.trim = controls.trim;
     this.showRadios(pose);
     this.showGps(dt);
+    this.showTablet(dt);
     this.moveParts(pose.controls);
     // One zone for every 15 degrees.
     const zone = Math.round(this.now.at.lon / DEG / 15);
@@ -2433,6 +2534,57 @@ export class Simulator {
     if (mapAge.drawn < 0.25) return;
     mapAge.drawn = 0;
     screen.draw(this.gps.view());
+  }
+
+  /** The tablet: often while somebody reads it, now and then while it is only seen. */
+  private showTablet(dt: number): void {
+    const { tabletScreen: screen, tabletAge: age } = this;
+    if (!screen || (!this.inside && !this.tabletOut)) return;
+    age.drawn += dt;
+    age.looked += dt;
+    if (age.looked > 15) {
+      age.looked = 0;
+      screen.map.again();
+    }
+    const { at, meters } = TabletScreen.reach(this.tablet.map);
+    screen.map.look(at, meters);
+    const read = this.tabletOut || this.lean.target === 'tablet';
+    // The one in the background is never drawn in the same picture as the GPS.
+    if (age.drawn < (read ? 0.2 : 1) || (!read && this.mapAge.drawn === 0)) return;
+    age.drawn = 0;
+    screen.draw(this.tablet.view());
+    if (this.tabletOut) this.on.tablet(screen.canvas);
+  }
+
+  /** Brings the tablet close in the cockpit; outside it lies over the picture. */
+  private lookAtTablet(): void {
+    if (this.fixed) return;
+    this.tabletAge.drawn = 9;
+    if (!this.inside) return this.showTabletOutside(!this.tabletOut);
+    if (this.lean.target === 'tablet') return this.lean.back();
+    const { at, size, turn, steep } = this.view.cockpit.tabletFace;
+    this.lookAt('tablet', at, size * 1.02, steep, turn);
+  }
+  /** Opens and closes the tablet over the picture. */
+  showTabletOutside(on: boolean): void {
+    if (on === this.tabletOut) return;
+    this.tabletOut = on;
+    this.tabletAge.drawn = 9;
+    if (!on) this.on.tablet(null);
+    this.publish();
+  }
+  /** A finger on the tablet over the picture, shares from its upper left corner. */
+  touchTablet(x: number, y: number): void {
+    this.tablet.touch(x, y);
+    this.tabletAge.drawn = 9;
+  }
+  pushTablet(x: number, y: number): void {
+    this.tablet.push(x, y);
+    this.tabletAge.drawn = 9;
+  }
+  zoomTablet(by: number): void {
+    this.tablet.step(by);
+    this.tabletAge.drawn = 9;
   }
 
   /** Needles, digits and lamps of the radios. */
@@ -2489,18 +2641,33 @@ export class Simulator {
   private readonly grip: Grip = {
     press: (x, y, back) => {
       const found = this.reachable ? this.view.pick(x, y) : null;
+      if (found?.kind === 'screen' && found.unit === 'tablet' && this.lean.target === 'tablet') {
+        this.pushing = true;
+        this.touching = { x: found.x, y: found.y };
+        return true;
+      }
       if (found?.kind !== 'control' || !this.view.cockpit.has(found.part)) return false;
       this.take(found.part, back);
       return true;
     },
     drag: (x, y) => {
       const tall = Math.max(1, this.canvas.clientHeight);
+      // The tablet fills this share of the picture's height while one leans toward it.
+      if (this.pushing) this.pushTablet(((x / tall) * 1.75 * 7) / 10, (y / tall) * 1.75);
       if (this.held) this.answer(this.hands.drag(this.held, x / tall, -y / tall));
     },
-    release: (still) => this.letGo(still),
+    release: (still) => {
+      if (this.pushing && still) this.touchTablet(this.touching.x, this.touching.y);
+      this.pushing = false;
+      this.letGo(still);
+    },
     tap: (x, y) => this.tapped(x, y),
     wheel: (x, y, notches) => {
       const found = this.reachable ? this.view.pick(x, y) : null;
+      if (found?.kind === 'screen' && found.unit === 'tablet') {
+        this.zoomTablet(-Math.sign(notches));
+        return true;
+      }
       if (found?.kind === 'screen') {
         this.gps.step(-Math.sign(notches));
         this.mapAge.drawn = 9;
@@ -2512,6 +2679,8 @@ export class Simulator {
       return true;
     },
   };
+
+  private touching = { x: 0, y: 0 };
 
   private get reachable(): boolean {
     return this.inside && !this.over && !this.bench && !this.replay;
@@ -2554,7 +2723,10 @@ export class Simulator {
 
   private tapped(x: number, y: number): void {
     const found = this.reachable ? this.view.pick(x, y) : null;
-    if (found?.kind === 'screen') {
+    if (found?.kind === 'screen' && found.unit === 'tablet') {
+      // Its touches are answered in `grip`.
+      if (this.lean.target !== 'tablet') this.lookAtTablet();
+    } else if (found?.kind === 'screen') {
       if (this.lean.target !== 'gps') return this.lookAtGps();
       this.gps.touch(found.x, found.y);
       this.mapAge.drawn = 9;
@@ -2576,11 +2748,12 @@ export class Simulator {
     size: number,
     // What lies on the floor is looked at from above.
     steep = at.y < -0.55 ? 1.5 : 0.16,
+    turn = 0,
   ): void {
     const { eye } = AIRCRAFT;
     const from = { x: -at.z - eye.x, y: at.x - eye.y, z: -at.y - eye.z };
     this.pointer.look.x = this.pointer.look.y = 0;
-    this.lean.toward(name, from, size, pictureAngle(true, this.wide, 1), SEAT_VIEW, steep);
+    this.lean.toward(name, from, size, pictureAngle(true, this.wide, 1), SEAT_VIEW, steep, turn);
   }
 
   /** Brings the moving map close, or goes back into the seat. */
@@ -2668,7 +2841,7 @@ export class Simulator {
       : part && real
         ? 'pointer'
         : under?.kind === 'screen'
-          ? this.lean.target === 'gps'
+          ? this.lean.target === under.unit
             ? 'pointer'
             : 'zoom-in'
           : under?.kind === 'gauge'
@@ -2679,8 +2852,9 @@ export class Simulator {
     if (part && real && at) this.giveHint({ ...at, ...this.hands.says(part) });
     else if (under?.kind === 'yoke' && at) {
       this.giveHint({ ...at, name: 'Yoke', state: 'click hides it' });
-    } else if (under?.kind === 'screen' && at && this.lean.target !== 'gps') {
-      this.giveHint({ ...at, name: 'GPS', state: 'click looks closer, wheel zooms' });
+    } else if (under?.kind === 'screen' && at && this.lean.target !== under.unit) {
+      const name = under.unit === 'gps' ? 'GPS' : 'Tablet';
+      this.giveHint({ ...at, name, state: 'click looks closer, wheel zooms' });
     } else this.giveHint(null);
   }
 
@@ -2873,6 +3047,11 @@ export class Simulator {
       windFrom: from - north,
       windKt: speed / KNOT,
       airFpm: this.view.air && !this.fixed ? this.world.flow.bent.up * 196.85 : null,
+      wing: this.view.wingAir && {
+        angleDeg: model.alpha / DEG,
+        leftDeg: model.wing.stallMargin / DEG,
+        load: model.loadFactor,
+      },
       ...this.gauge(),
       power: this.wish.throttle,
       rpm: ((model.propeller?.speed ?? 0) * 30) / Math.PI,
@@ -2901,6 +3080,7 @@ export class Simulator {
       },
       lesson: this.lessonView,
       task: this.taskView,
+      route: this.routeState,
       hands: this.flownBy,
       photo: this.photo && {
         ...this.photo.camera.state,
@@ -2933,6 +3113,7 @@ export class Simulator {
     // It may still be on its way when a flight cannot start.
     void this.sounding?.then((sound) => sound?.dispose());
     this.screen?.dispose();
+    this.tabletScreen?.dispose();
     this.view?.dispose();
     this.closeAirports?.();
   }

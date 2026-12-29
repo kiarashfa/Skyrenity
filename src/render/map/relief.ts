@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { forgetPixels } from '../forget.ts';
+import { Breeze, FlownWay, Volumes } from './route.ts';
 import {
   CLOUD_FRAGMENT,
   DOME_FRAGMENT,
@@ -52,6 +53,21 @@ export interface MapPose {
   fov: number;
   sx: number;
   sy: number;
+}
+
+/** A volume of air: outline as longitudes and latitudes in turn, floor and ceiling in m. */
+export interface MapVolume {
+  color: string;
+  ring: readonly number[];
+  low: number;
+  high: number;
+  met: boolean;
+}
+
+/** A place on the way of a flight, its height in m, and whether it is too close to the ground. */
+export interface WayPoint extends MapPoint {
+  h: number;
+  low: boolean;
 }
 
 export interface MapLight {
@@ -183,6 +199,15 @@ export class Relief {
     };
   }
 
+  /** The place in degrees of a point on the map. */
+  degrees({ u, v }: { u: number; v: number }): { lat: number; lon: number } {
+    const { west, east, south, north } = this.edges;
+    return {
+      lat: Math.atan(Math.sinh(north - v * (north - south))) / DEG,
+      lon: (west + u * (east - west)) / DEG,
+    };
+  }
+
   /** Length of a meter in the scene; the map stretches toward the pole. */
   unit(v: number): number {
     const { west, east, south, north } = this.edges;
@@ -310,7 +335,8 @@ export class Relief {
     const paint = (color: string) =>
       new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, ...soft });
     this.shade = add(new THREE.Mesh(flat, paint('#000')), 8);
-    this.craftMesh = add(new THREE.Mesh(flat, paint('#fff')), 9);
+    this.craftMesh = add(new THREE.Mesh(flat, paint('#fff')), 10);
+    this.scene.add(this.breeze.mesh);
   }
 
   /** Height of the ground, m. */
@@ -453,6 +479,57 @@ export class Relief {
     this.bow = { group, way: curve, flyer };
   }
 
+  private volumes: Volumes | null = null;
+  /** Airspace over the map, or none. */
+  airspace(list: readonly MapVolume[] | null): void {
+    const before = this.volumes;
+    if (before) this.scene.remove(before.group);
+    before?.dispose();
+    this.volumes = null;
+    if (!list?.length || !this.ready) return;
+    const scaled = list.map((v) => {
+      const ring: number[] = [];
+      for (let k = 0; k < v.ring.length; k += 2) {
+        const { u, v: down } = this.at(v.ring[k + 1]!, v.ring[k]!);
+        ring.push(u, down);
+      }
+      const m = this.unit(ring[1]!);
+      return { ...v, ring, low: v.low * m, high: v.high * m };
+    });
+    this.volumes = new Volumes(scaled, SIZE);
+    // A change of the plan is no reason to fade in again.
+    if (before) this.volumes.update(this.tall, 1);
+    this.scene.add(this.volumes.group);
+  }
+
+  private planned: { points: readonly WayPoint[]; tall: number; way: FlownWay } | null = null;
+  /** The way of a planned flight at its true height, or none. */
+  plan(points: readonly WayPoint[] | null): void {
+    if (this.planned) {
+      this.scene.remove(this.planned.way.group);
+      this.planned.way.dispose();
+      this.planned = null;
+    }
+    if (!points || points.length < 2 || !this.ready) return;
+    const thick = Math.min(320, Math.max(60, this.pose.dist * 0.0022)) * this.unit(points[0]!.v);
+    const way = new FlownWay(
+      points.map((p) => this.point(p)),
+      points.map(({ u, v }) => this.point({ u, v })),
+      points.map((p) => p.low),
+      thick,
+    );
+    this.planned = { points, tall: this.tall, way };
+    this.scene.add(way.group);
+  }
+
+  private readonly breeze = new Breeze(SIZE);
+  private breezeAt = 0;
+  /** Wind in m/s to the east and south at a height in m, or none. */
+  wind(way: { x: number; z: number } | null, height = 0): void {
+    this.breeze.blow(way, this.unit(0.5));
+    if (way) this.breezeAt = height;
+  }
+
   /** A flown way as a line with a curtain down to the ground, and the way it should have been. */
   trail(
     flown: readonly MapPoint[],
@@ -560,6 +637,12 @@ export class Relief {
     u.uFade.value = over > 0 ? Math.min(1, over / 0.55) : 0.8;
     this.rim.visible = u.uAir.value < 0.5;
 
+    this.volumes?.update(tall, dt);
+    // Heights are drawn larger from far away; the way has to follow.
+    if (this.planned && Math.abs(this.planned.tall - tall) > 0.02) this.plan(this.planned.points);
+    const m = this.unit(this.pose.v);
+    this.breeze.update(time, dt, this.breezeAt * m * tall, this.pose.dist * m);
+
     const shown = craft.show > 0.01;
     this.craftMesh.visible = this.shade.visible = shown;
     if (shown) {
@@ -622,6 +705,8 @@ export class Relief {
     this.disposed = true;
     this.ready = false;
     this.route(null, null);
+    this.plan(null);
+    this.airspace(null);
     this.clearTrail();
     this.scene.traverse((m) => {
       if (!(m instanceof THREE.Mesh)) return;

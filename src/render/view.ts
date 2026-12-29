@@ -35,6 +35,7 @@ import { Bolt } from './weather/bolt.ts';
 import { Front } from './weather/front.ts';
 import { Rain } from './weather/rain.ts';
 import { type AirField, Threads } from './weather/threads.ts';
+import { type WingAir, WingPicture } from './weather/wing.ts';
 import { Splashes } from './weather/splashes.ts';
 import { CELL, CloudVolume, WIDE } from './clouds/volume.ts';
 import { Cockpit } from './cockpit/cockpit.ts';
@@ -144,6 +145,12 @@ export class WorldView {
   private readonly threads: Threads;
   /** The air that is shown as threads, or null. */
   air: AirField | null = null;
+  private readonly wing: WingPicture;
+  /** The air at the aircraft itself, or null while it is not shown. */
+  wingAir: WingAir | null = null;
+  private wingShown = 0;
+  private airShown = 0;
+  private wingLast: WingAir | null = null;
   /** The look of the picture. It changes within half a second. */
   private look: Look = 'natural';
   private film = 0;
@@ -259,6 +266,7 @@ export class WorldView {
     this.sky = new Sky(this.shared, this.reversed);
     this.rain = new Rain(this.shared, this.front.depth);
     this.threads = new Threads(this.shared, this.front.depth);
+    this.wing = new WingPicture(this.shared, this.front.depth);
     this.splashes = new Splashes(this.shared, this.front.depth);
     this.bolt = new Bolt(this.shared, this.front.depth);
     this.stars = ground.stars && new Stars(this.shared, ground.stars);
@@ -397,7 +405,7 @@ export class WorldView {
         };
       }
     };
-    add('cockpit', first ? 0 : 90, [this.cockpit.solid], near);
+    add('cockpit', first ? 0 : 90, [this.cockpit.solid, this.cockpit.tablet], near);
     add('glass', 100, [this.cockpit.glass], near);
     let order = 10;
     // Near things first: what they hide is not shaded again.
@@ -463,6 +471,7 @@ export class WorldView {
     this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
     this.front.scene.add(
       this.threads.mesh,
+      this.wing.group,
       this.bolt.halo,
       this.splashes.mesh,
       this.rain.mesh,
@@ -615,6 +624,7 @@ export class WorldView {
       this.gusts.y += shift.z;
       this.lastEye.sub(new THREE.Vector3(shift.x, shift.y, shift.z));
       this.threads.shift(shift);
+      this.wing.shift(shift);
       this.shadow.cut();
       this.cars.cut();
     }
@@ -971,10 +981,14 @@ export class WorldView {
     }
     this.timers.part('rain');
     // Half a second to come, as long to go.
-    const to = this.air ? 1 : 0;
+    const to = this.air || this.wingAir ? 1 : 0;
     this.focus += Math.max(-2 * shot.dt, Math.min(2 * shot.dt, to - this.focus));
     const focus = this.focus * this.focus * (3 - 2 * this.focus);
     this.final.focus = focus;
+    this.airShown += Math.max(
+      -2 * shot.dt,
+      Math.min(2 * shot.dt, (this.air ? 1 : 0) - this.airShown),
+    );
     this.threads.update(
       this.air,
       this.frame,
@@ -984,7 +998,19 @@ export class WorldView {
       ({ lat, lon }) => this.terrain.ground.at(lon, latToV(lat)),
       shot.dt,
       (2 * Math.tan((camera.fov * Math.PI) / 360)) / target.height,
-      focus,
+      this.airShown * this.airShown * (3 - 2 * this.airShown),
+    );
+    const step = 2.5 * shot.dt;
+    this.wingShown += Math.max(-step, Math.min(step, (this.wingAir ? 1 : 0) - this.wingShown));
+    this.wingLast = this.wingAir ?? this.wingLast;
+    if (shot.cut) this.wing.cut();
+    this.wing.update(
+      this.wingLast,
+      aircraft.group.matrixWorld,
+      eye,
+      shot.dt,
+      (2 * Math.tan((camera.fov * Math.PI) / 360)) / target.height,
+      this.wingShown,
     );
     const front = this.front.draw(renderer, camera, target);
     this.timers.part('final');
@@ -1160,6 +1186,7 @@ export class WorldView {
     this.fog.dispose();
     this.rain.dispose();
     this.threads.dispose();
+    this.wing.dispose();
     this.splashes.dispose();
     this.front.dispose();
     this.bolt.dispose();

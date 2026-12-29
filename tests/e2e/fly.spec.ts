@@ -155,6 +155,36 @@ test('the challenges show today, this week and twelve more', async ({ page }) =>
   await expect(page.locator('.sum')).toContainText('Golden Gate');
 });
 
+test('a route leads over places, at a height that fits', async ({ page }) => {
+  await ready(page);
+  await page.getByRole('button', { name: /^Half Moon Bay/ }).click();
+  await button(page, 'To').click();
+  await page.getByRole('button', { name: /^Livermore/ }).click();
+  await button(page, 'Route').click();
+  const find = page.getByLabel('Find a place to fly over');
+  for (const name of ['golden', 'diablo']) {
+    await find.fill(name);
+    await find.press('Enter');
+  }
+  const stops = page.locator('.stops li');
+  await expect(stops).toHaveCount(4);
+  await expect(stops.nth(1)).toContainText('Golden Gate Bridge');
+  const height = page.getByRole('slider', { name: 'Height' });
+  await expect(height).toHaveValue('5500');
+  await expect(button(page, 'Best height')).toBeDisabled();
+  await height.fill('1500');
+  await expect(page.locator('.profile .words')).toContainText('Too close to the ground');
+  await button(page, 'Best height').click();
+  await expect(height).toHaveValue('5500');
+  await button(page, 'Fly over Mount Diablo earlier').click();
+  await expect(stops.nth(1)).toContainText('Mount Diablo');
+  await button(page, 'Leave out Mount Diablo').click();
+  await expect(stops).toHaveCount(3);
+  // The plan is still there after a new start of the page.
+  await ready(page);
+  await expect(page.locator('.sum')).toContainText('1 place on the way');
+});
+
 test('an approach can begin some miles before the runway', async ({ page }) => {
   await ready(page);
   const begin = page.getByRole('combobox', { name: 'Begin' });
@@ -368,7 +398,7 @@ test('every part of the menus can be read by everybody', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await ready(page);
   await page.getByRole('button', { name: /^San Carlos/ }).click();
-  for (const name of ['From', 'To', 'Aircraft', 'Weather', 'Co-pilot']) {
+  for (const name of ['From', 'To', 'Route', 'Aircraft', 'Weather', 'Co-pilot']) {
     await button(page, name).click();
     await check(name);
   }

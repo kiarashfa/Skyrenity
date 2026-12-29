@@ -34,6 +34,7 @@ import {
   PANE_VERTEX,
   PARTS,
 } from './shaders.ts';
+import { TABLET_FACE, tabletPlace, tabletShape } from './tablet.ts';
 import { type CabinTrim, TrimUniforms } from './trim.ts';
 
 /** What the pilot sees move. Angles in rad, right and nose up positive. */
@@ -325,6 +326,11 @@ export class Cockpit {
   private readonly lamp = { value: new THREE.Vector2(1, 1) };
   /** The picture of the moving map. */
   readonly screen = { value: null as THREE.Texture | null };
+  /** The picture of the tablet, and the tablet itself. */
+  readonly tabletScreen = { value: null as THREE.Texture | null };
+  readonly tablet: THREE.Mesh;
+  private readonly tabletAt;
+  private readonly tabletShade: THREE.Mesh;
   /** The moving map goes away together with the yokes. */
   private readonly onYoke: boolean;
   private readonly shadowScene = new THREE.Scene();
@@ -409,16 +415,19 @@ export class Cockpit {
       });
     const info = model.cabin.getAttribute('aInfo');
     // The first number of a point is its part; part 0 stands still.
-    this.picker = new Picker(
-      model.cabin,
-      model.parts,
-      model.pivots,
-      model.places,
-      model.screens[unit] ?? null,
-    );
+    this.picker = new Picker(model.cabin, model.parts, model.pivots, model.places, {
+      ...(model.screens[unit] && { gps: model.screens[unit] }),
+      tablet: (this.tabletAt = tabletPlace(model.parts[0]!)),
+    });
     this.blocks = new Blocks(model.cabin, eye, (k) => info.getX(k) > 0);
     // Only a list of materials makes the blocks of a shape count.
     this.solid = new THREE.Mesh(model.cabin, [material(CABIN_VERTEX, CABIN_FRAGMENT)]);
+    this.tablet = new THREE.Mesh(
+      tabletShape(model.cabin),
+      material(CABIN_VERTEX, CABIN_FRAGMENT, {
+        uniforms: { ...uniforms, uScreen: this.tabletScreen },
+      }),
+    );
     this.glass = new THREE.Mesh(
       model.glass,
       material(PANE_VERTEX, PANE_FRAGMENT, {
@@ -444,14 +453,15 @@ export class Cockpit {
     this.drops.matrixAutoUpdate = false;
     const inner = new THREE.Group();
     inner.position.copy(center).negate();
-    inner.add(this.solid, this.glass);
+    inner.add(this.solid, this.tablet, this.glass);
     this.group.add(inner);
     const caster = new THREE.Mesh(
       model.cabin,
       material(CABIN_DEPTH, 'void main() {}', { colorWrite: false }),
     );
-    for (const m of [this.solid, this.glass, caster]) m.frustumCulled = false;
-    this.shadowScene.add(caster, skin);
+    this.tabletShade = new THREE.Mesh(this.tablet.geometry, caster.material);
+    for (const m of [this.solid, this.glass, caster, this.tabletShade]) m.frustumCulled = false;
+    this.shadowScene.add(caster, this.tabletShade, skin);
   }
 
   /** The cabin uses its own near plane when depth is not reversed. */
@@ -595,6 +605,12 @@ export class Cockpit {
     return { at: new THREE.Vector3(...s.at).applyMatrix4(m), size: s.size[1]! / 2 };
   }
 
+  /** Middle of the tablet, half of its height, and how it is turned. */
+  get tabletFace(): { at: THREE.Vector3; size: number; turn: number; steep: number } {
+    const { at, size } = this.tabletAt;
+    return { at: new THREE.Vector3(...at), size: size[1]! / 2, ...TABLET_FACE };
+  }
+
   /** What lies in a direction from the eye; both in the axes of the world around the camera. */
   pick(eye: THREE.Vector3, way: THREE.Vector3): Found | null {
     const m = this.solid.matrixWorld.clone().invert();
@@ -633,6 +649,7 @@ export class Cockpit {
     this.shadow.dispose();
     for (const t of this.textures) t.dispose();
     this.solid.geometry.dispose();
+    this.tablet.geometry.dispose();
     this.glass.geometry.dispose();
   }
 }

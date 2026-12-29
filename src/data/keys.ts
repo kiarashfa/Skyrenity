@@ -19,7 +19,8 @@ export const KEYS: Rows = [
   ['[, ]', 'Move the sun back, forward'],
   ['L', 'Relaxed, Assisted or Real'],
   ['H', 'Landing light'],
-  ['B', 'See the air: orange rises, blue sinks'],
+  ['B', 'See the air, the lift on the wing, neither'],
+  ['9', 'Tablet with map and route'],
   ['U', 'Natural or cinematic look'],
   ['O', 'Sound on, off'],
   ['M, K', 'Mark a moment, save the flight'],
@@ -40,7 +41,7 @@ export const KEYS_COCKPIT: Rows = [
   ['4', 'Hide the yokes'],
   ['5', 'Autopilot: hold heading and height'],
   ['6', 'Stations nearby, for NAV 1'],
-  ['7', 'GPS up close, and back'],
+  ['7, 9', 'GPS or tablet up close, and back'],
   ['8', 'Failures: break and repair things'],
 ];
 export const MOUSE: Rows = [

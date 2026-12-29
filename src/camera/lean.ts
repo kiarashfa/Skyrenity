@@ -11,19 +11,31 @@ export class Lean {
   private share = 0;
   private readonly offset: Vec3 = { x: 0, y: 0, z: 0 };
   private pitch = 0;
+  private turn = 0;
 
   /**
    * `at` is the middle of the part from the seat, in body axes; `size` half of its height. `angle` is
    * the height of the picture, `seat` how far the usual view looks down, both rad. `steep` is how much
-   * the head comes from above: the tangent of the angle.
+   * the head comes from above: the tangent of the angle. `turn` is how far the part itself is turned to
+   * the left, rad, negative.
    */
-  toward(name: string, at: Vec3, size: number, angle: number, seat: number, steep = 0.16): void {
+  toward(
+    name: string,
+    at: Vec3,
+    size: number,
+    angle: number,
+    seat: number,
+    steep = 0.16,
+    turn = 0,
+  ): void {
     // Close enough that the part fills a good half of the picture, but never with the nose on it.
     const away = Math.max(0.17, (size / Math.tan(angle / 2)) * 1.75);
     this.target = name;
     const down = Math.atan(steep);
-    this.offset.x = at.x - away * Math.cos(down);
-    this.offset.y = at.y;
+    this.offset.x = at.x - away * Math.cos(down) * Math.cos(turn);
+    this.offset.y = at.y + away * Math.cos(down) * Math.sin(turn);
+    // Looking to the left counts as positive.
+    this.turn = turn;
     this.offset.z = at.z - away * Math.sin(down);
     this.pitch = seat - down;
   }
@@ -49,7 +61,10 @@ export class Lean {
     const { x, y, z } = this.offset;
     return {
       seat: { x: seat.x + x * k, y: seat.y + y * k, z: seat.z + z * k },
-      look: { x: look.x, y: look.y * (1 - k * 0.5) + this.pitch * k },
+      look: {
+        x: look.x * (1 - k * 0.5) + this.turn * k,
+        y: look.y * (1 - k * 0.5) + this.pitch * k,
+      },
     };
   }
 }

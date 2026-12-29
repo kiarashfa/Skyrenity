@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { type Spot, SPOTS } from '../app/flight-plan.ts';
+  import { type Spot, SPOTS, type Via } from '../app/flight-plan.ts';
   import type { Relief } from '../render/map/relief.ts';
 
   interface Props {
@@ -9,23 +9,66 @@
     over: string | null;
     /** Words on the middle of the way. */
     way: { minutes: string; more: string } | null;
+    /** Places that can be flown over, while the route is planned; otherwise null. */
+    more: readonly Via[] | null;
+    /** The places between start and end. */
+    via: readonly Via[];
     onpick: (id: string) => void;
+    /** A place on the way is dragged to another spot on the screen. */
+    onmove: (k: number, x: number, y: number) => void;
   }
-  let { from, to, over, way, onpick }: Props = $props();
+  let { from, to, over, way, more, via, onpick, onmove }: Props = $props();
+
+  interface Pin extends Pick<Spot, 'id' | 'name' | 'lat' | 'lon' | 'airport'> {
+    kind: 'spot' | 'sight' | 'beacon';
+    /** Its place among those between start and end, counted from 1. */
+    turn: number;
+  }
+  const turnOf = (id: string) => via.findIndex((v) => v.id === id) + 1;
+  const all = $derived.by((): Pin[] => {
+    // Starts in the air are no places to fly over.
+    const spots = SPOTS.filter((s) => !more || s.airport || s.id === from);
+    const known = new Set(spots.map((s) => s.id));
+    const others = [...(more ?? []), ...via].filter((v) => !known.has(v.id) && known.add(v.id));
+    return [
+      ...spots.map((s): Pin => ({ ...s, kind: 'spot', turn: turnOf(s.id) })),
+      ...others.map((v): Pin => {
+        const kind = v.kind === 'vor' ? 'beacon' : 'sight';
+        return { ...v, airport: null, kind, turn: turnOf(v.id) };
+      }),
+    ];
+  });
+
+  let held: { k: number; x: number; y: number; moved: boolean } | null = null;
+  function take(e: PointerEvent, turn: number) {
+    if (!more || !turn) return;
+    held = { k: turn - 1, x: e.clientX, y: e.clientY, moved: false };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function drag(e: PointerEvent) {
+    if (!held) return;
+    held.moved ||= Math.hypot(e.clientX - held.x, e.clientY - held.y) > 5;
+    if (held.moved) onmove(held.k, e.clientX, e.clientY);
+  }
+  let dragged = false;
+  function drop() {
+    dragged = !!held?.moved;
+    held = null;
+  }
 
   const pins = $state<Record<string, HTMLElement>>({});
   let tag = $state<HTMLElement>();
   let named = $state.raw(new Set<string>());
   let next = 0;
 
-  const weight = (s: Spot) =>
-    (s.id === from || s.id === to || s.id === over ? 1e6 : 0) +
-    (s.airport?.runways[0]?.lengthFt ?? 2600);
+  const weight = (s: Pin) =>
+    (s.id === from || s.id === to || s.id === over || s.turn ? 1e6 : 0) +
+    (s.airport?.runways[0]?.lengthFt ?? { spot: 2600, sight: 2800, beacon: 900 }[s.kind]);
 
   /** Puts the places where the map shows them. Names give way to larger ones; none lies over another. */
   export function place(r: Relief, width: number, height: number): void {
     const now = performance.now();
-    const at = SPOTS.map((s) => ({ s, ...r.project(r.at(s.lat, s.lon)) }));
+    const at = all.map((s) => ({ s, ...r.project(r.at(s.lat, s.lon)) }));
     for (const { s, x, y } of at) {
       const e = pins[s.id];
       if (!e) continue;
@@ -62,20 +105,31 @@
 
 <!-- The lists beside the map hold the same places for keys and screen readers. -->
 <div class="pins" aria-hidden="true">
-  {#each SPOTS as s (s.id)}
+  {#each all as s (s.id)}
     <button
       type="button"
       tabindex="-1"
       class={[
         'pin',
-        !s.airport && 'air',
+        !s.airport && s.kind === 'spot' && 'air',
+        s.kind !== 'spot' && !s.turn && s.kind,
+        s.turn && 'via',
         named.has(s.id) && 'named',
         (s.id === from || s.id === to) && 'on',
         s.id === over && 'over',
       ]}
       bind:this={pins[s.id]}
-      onclick={() => onpick(s.id)}><i></i><span>{s.name}</span></button
+      onpointerdown={(e) => take(e, s.turn)}
+      onpointermove={drag}
+      onpointerup={drop}
+      onpointercancel={drop}
+      onclick={() => {
+        if (!dragged) onpick(s.id);
+        dragged = false;
+      }}
     >
+      <i>{s.turn || ''}</i><span>{s.name}</span>
+    </button>
   {/each}
   <p class="tag panel" bind:this={tag}><b>{way?.minutes}</b>{way?.more}</p>
 </div>
@@ -141,6 +195,43 @@
   .named span,
   .pin:hover span {
     display: block;
+  }
+  .sight i::before,
+  .beacon i::before {
+    top: 9px;
+    left: 9px;
+    width: 8px;
+    height: 8px;
+    background: var(--cream);
+    rotate: 45deg;
+  }
+  .beacon i::before {
+    border: 2px solid var(--cream);
+    border-radius: 3px;
+    background: none;
+    rotate: none;
+  }
+  .via {
+    z-index: 2;
+    cursor: grab;
+    touch-action: none;
+  }
+  .via i {
+    border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 1px 6px #000a;
+    color: var(--on-amber);
+    font-size: 14px;
+    font-style: normal;
+    font-weight: 700;
+    line-height: 26px;
+    text-align: center;
+  }
+  .via i::before {
+    display: none;
+  }
+  .via span {
+    left: 18px;
   }
   .on {
     z-index: 1;

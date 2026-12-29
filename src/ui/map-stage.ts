@@ -346,6 +346,29 @@ export class MapStage {
     return { ...base, ...middle, tilt: 47, dist: Math.min(150_000, (18_000 + way * 2.3) * wide) };
   }
 
+  /** The whole way of a flight in the part of the window that is left of the panels, pixels. */
+  sightOver(
+    places: readonly { lat: number; lon: number }[],
+    room: { left: number; bottom: number },
+  ) {
+    const r = this.relief!;
+    const at = places.map((p) => r.at(p.lat, p.lon));
+    const [us, vs] = [at.map((p) => p.u), at.map((p) => p.v)];
+    const [w, e, n, s] = [Math.min(...us), Math.max(...us), Math.min(...vs), Math.max(...vs)];
+    const middle = { u: (w + e) / 2, v: (n + s) / 2 };
+    const { clientWidth: wide, clientHeight: high } = this.canvas;
+    const m = 10 / r.unit(middle.v);
+    // Meters that have to fit beside the drawer and above the profile.
+    const across = ((e - w) * m + 16_000) / Math.max(0.2, 1 - room.left / wide);
+    const deep = ((s - n) * m * 1.12 + 20_000) / Math.max(0.2, 1 - room.bottom / high);
+    const dist = Math.max(deep, (across * high) / wide) * 1.75;
+    return {
+      ...{ ...middle, h: 0, turn: 0, tilt: 54, fov: 32 },
+      ...{ sx: -room.left / 2, sy: room.bottom / 2 },
+      dist: Math.min(210_000, Math.max(38_000, dist)),
+    };
+  }
+
   close(): void {
     this.run(false);
     this.finish();

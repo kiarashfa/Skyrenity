@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type SetupPart = 'from' | 'to' | 'craft' | 'sky' | 'help';
+  export type SetupPart = 'from' | 'to' | 'route' | 'craft' | 'sky' | 'help';
 </script>
 
 <script lang="ts">
@@ -21,14 +21,20 @@
   import { CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
   import type { Help } from '../sim/flight/help.ts';
   import type { WeatherChoice } from '../world/own-weather.ts';
+  import type { ComponentProps } from 'svelte';
+  import type { Totals } from '../app/route.ts';
   import HelpRows from './HelpRows.svelte';
   import Icon from './parts/Icon.svelte';
   import Pick from './parts/Pick.svelte';
   import Rail from './parts/Rail.svelte';
+  import Route from './Route.svelte';
   import Sun from './Sun.svelte';
   import Weather from './Weather.svelte';
 
   interface Props {
+    /** What the drawer of the route needs. */
+    route: ComponentProps<typeof Route>;
+    totals: Totals;
     plan: FlightPlan;
     part: SetupPart;
     wind: Wind;
@@ -60,6 +66,7 @@
   const PARTS = [
     { id: 'from', name: 'From', icon: 'from', title: 'Where from?' },
     { id: 'to', name: 'To', icon: 'to', title: 'Where to?' },
+    { id: 'route', name: 'Route', icon: 'route', title: 'Which way?' },
     { id: 'craft', name: 'Aircraft', icon: 'craft', title: 'Which paint?' },
     { id: 'sky', name: 'Weather', icon: 'sky', title: 'What weather?' },
     { id: 'help', name: 'Co-pilot', icon: 'help', title: 'How much help?' },
@@ -107,14 +114,17 @@
     const { ahead } = windOn(p.wind, course);
     return `${Math.abs(Math.round(ahead))} kt ${ahead < -0.5 ? 'tail' : 'head'}wind`;
   };
+  const over = $derived(p.plan.via?.length ?? 0);
   const summary = $derived(
-    to
-      ? `${wayBetween(from, to).nm.toFixed(0)} nautical miles, about ${minutesOf(from, to, p.wind)} minutes`
-      : runway && p.plan.final
-        ? `Runway ${runway.name}, ${+(p.plan.final / 1852).toFixed(1)} miles before it`
-        : runway
-          ? `Runway ${runway.name}, ${nice(runway.lengthFt)} ft`
-          : from.text,
+    over
+      ? `${over} ${over > 1 ? 'places' : 'place'} on the way, ${p.totals.nm.toFixed(0)} nautical miles, about ${p.totals.minutes} minutes`
+      : to
+        ? `${wayBetween(from, to).nm.toFixed(0)} nautical miles, about ${minutesOf(from, to, p.wind)} minutes`
+        : runway && p.plan.final
+          ? `Runway ${runway.name}, ${+(p.plan.final / 1852).toFixed(1)} miles before it`
+          : runway
+            ? `Runway ${runway.name}, ${nice(runway.lengthFt)} ft`
+            : from.text,
   );
   const title = $derived(
     p.plan.final ? `Approach to ${from.name}` : `${from.name}${to ? ` to ${to.name}` : ''}`,
@@ -217,6 +227,8 @@
         />
       {/if}
     {/if}
+  {:else if p.part === 'route'}
+    <Route {...p.route} />
   {:else if p.part === 'craft'}
     {#each CARDINAL_PAINT as c (c.id)}
       <button
@@ -247,7 +259,7 @@
     <div class="long scrolls"><HelpRows help={p.help} onchange={p.onhelp} /></div>
   {/if}
 </section>
-<div class="sum">
+<div class={['sum', p.part === 'route' && 'only']}>
   <button type="button" class="go" data-first onclick={p.onfly}>Fly</button>
   <div class="panel what">
     <p><b>{title}</b>{summary}</p>
@@ -268,12 +280,14 @@
   </div>
 </div>
 {#if p.shared}
-  <div class="shared panel" role="status">
+  <div class={['shared panel', p.part === 'route' && 'busy']} role="status">
     <p><b>Shared with you</b>{p.shared.text}</p>
     <button type="button" class="plain" onclick={p.ondrop}>Your own plan</button>
   </div>
 {/if}
-<div class="sundial panel"><Sun hour={p.hour} onpick={p.onhour} /></div>
+<div class={['sundial panel', p.part === 'route' && 'away']}>
+  <Sun hour={p.hour} onpick={p.onhour} />
+</div>
 
 <style>
   .find {
@@ -363,6 +377,11 @@
     display: flex;
     gap: 9px;
     align-items: stretch;
+  }
+  /* The profile of the way needs the room beside the button. */
+  .only .what,
+  .away {
+    display: none;
   }
   .go {
     flex: none;
@@ -471,6 +490,9 @@
       left: 14px;
       justify-content: space-between;
       translate: none;
+    }
+    .busy {
+      display: none;
     }
     .sundial {
       right: 14px;

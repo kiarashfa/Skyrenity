@@ -115,6 +115,11 @@ export async function writeFlight(
   if (plan.runway) q.set('runway', plan.runway);
   if (plan.final) q.set('final', String(Math.round(plan.final)));
   if (plan.to) q.set('to', plan.to);
+  for (const v of plan.via ?? []) {
+    const at = [v.lat, v.lon].map((d) => d.toFixed(5));
+    q.append('via', [v.id, ...at, v.kind ?? '', v.name].join(','));
+  }
+  if (plan.cruiseFt) q.set('high', String(plan.cruiseFt));
   q.set('hour', hour === NOW ? 'now' : String(hour));
   q.set('sky', skyText(weather));
   q.set('help', helpText(help));
@@ -147,6 +152,12 @@ export async function readFlight(text: string): Promise<SharedFlight | 'newer' |
         runway: q.get('runway'),
         to: q.get('to'),
         final: number('final', 1, 1e6),
+        via: q.getAll('via').map((t) => {
+          const [id = '', lat, lon, kind, ...name] = t.split(',');
+          const at = { lat: Number(lat), lon: Number(lon) };
+          return { id, name: name.join(','), ...at, ...(kind === 'vor' && { kind }) };
+        }),
+        ...(q.has('high') && { cruiseFt: Number(q.get('high')) }),
       }),
       hour: q.get('hour') === 'now' ? NOW : (number('hour', 0, HOURS) ?? 26.2),
       weather: readSky(q.get('sky')),

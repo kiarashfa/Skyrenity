@@ -262,7 +262,7 @@ export class GpsUnit {
         range: this.range,
         places: this.marks,
         runways: this.runways,
-        plan: gps.plan.map(({ at }) => ({ lat: at[0]!, lon: at[1]! })),
+        plan: gps.plan.map(({ id, at, kind }) => ({ id, kind, lat: at[0]!, lon: at[1]! })),
         next: gps.index,
         from: from && { lat: from.lat / DEG, lon: from.lon / DEG },
       },

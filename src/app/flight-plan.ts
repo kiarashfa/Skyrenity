@@ -61,6 +61,17 @@ export const SPOTS: readonly Spot[] = [
 
 export const spotOf = (id: string | null): Spot | null => SPOTS.find((s) => s.id === id) ?? null;
 
+/** A place that a flight leads over; degrees. */
+export interface Via {
+  /** Short, for the screens of the cockpit. */
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  /** A radio beacon. */
+  kind?: 'vor';
+}
+
 export interface FlightPlan {
   from: string;
   /** Name of a runway, or null for the one into the wind. */
@@ -68,6 +79,9 @@ export interface FlightPlan {
   to: string | null;
   /** The flight begins on the way down to that runway, so many meters before its threshold. */
   final: number | null;
+  /** Places on the way, and the height above the sea for it, ft; without one a good height is found. */
+  via?: Via[];
+  cruiseFt?: number;
 }
 
 /** Wind along a direction and across it, kt; along is positive from ahead. */
@@ -156,13 +170,41 @@ export function readPlan(stored: unknown): FlightPlan {
   const to = spotOf(p.to ?? null);
   const runway = ends.find((n) => n === p.runway) ?? null;
   const far = runway && typeof p.final === 'number' && Number.isFinite(p.final) ? p.final : null;
+  const via = far ? [] : readVia(p.via);
+  const { cruiseFt } = p;
+  const high = typeof cruiseFt === 'number' && cruiseFt >= 500 && cruiseFt <= 12_000;
   return {
     from,
     runway,
-    to: to?.airport && to.id !== from ? to.id : null,
+    // Whoever flies over other places first may come back to where the flight began.
+    to: to?.airport && (to.id !== from || via.length) ? to.id : null,
     final: far && Math.max(NEAREST, Math.min(FARTHEST, far)),
+    ...(via.length && { via }),
+    ...(high && { cruiseFt: Math.round(cruiseFt) }),
   };
 }
+
+/** Points on the way as they were stored or came with a link. */
+function readVia(stored: unknown): Via[] {
+  if (!Array.isArray(stored)) return [];
+  const [w, e] = [REGION.west / DEG, REGION.east / DEG];
+  const [s, n] = [REGION.south, REGION.north].map((v) => Math.atan(Math.sinh(v)) / DEG) as [
+    number,
+    number,
+  ];
+  return stored
+    .flatMap((v: Partial<Via> | null): Via[] => {
+      const { id, name, lat, lon, kind } = v ?? {};
+      const words = [id, name].every((t) => typeof t === 'string' && t.trim());
+      const here = typeof lat === 'number' && typeof lon === 'number';
+      if (!words || !here || !(lat > s && lat < n && lon > w && lon < e)) return [];
+      const short = { id: id!.slice(0, 5), name: name!.slice(0, 40) };
+      return [{ ...short, lat, lon, ...(kind === 'vor' && { kind }) }];
+    })
+    .slice(0, MOST_VIA);
+}
+/** Points on the way, at most. */
+export const MOST_VIA = 12;
 
 /** Every direction of landing in the region, from the threshold on. */
 export const STRIPS: readonly Strip[] = REGION.airports.flatMap((a) =>

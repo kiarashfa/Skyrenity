@@ -36,6 +36,34 @@
     pen.rotate(-(g.headingDeg + hud.northDeg) * DEG);
     pen.scale(k / ZOOM, k / ZOOM);
     pen.drawImage(land, -u * SIDE, -v * SIDE);
+    drawWay(pen, u, v);
+  }
+
+  /** The plan as a line; what is flown now stands out. */
+  function drawWay(pen: CanvasRenderingContext2D, u: number, v: number) {
+    const { route } = hud;
+    if (!route || route.next === null) return;
+    const at = (p: { lat: number; lon: number }): [number, number] => [
+      ((p.lon * DEG - REGION.west) / (REGION.east - REGION.west) - u) * SIDE,
+      ((REGION.north - latToV(p.lat * DEG)) / (REGION.north - REGION.south) - v) * SIDE,
+    ];
+    pen.lineJoin = 'round';
+    pen.lineCap = 'round';
+    for (let k = route.places.length - 1; k >= route.next; k--) {
+      const before = k === route.next ? route.from : route.places[k - 1];
+      if (!before) continue;
+      for (const [ink, wide] of [
+        ['#1c1508', 5.5],
+        [k === route.next ? '#ffcf87' : '#fff8ec', 3],
+      ] as const) {
+        pen.strokeStyle = ink;
+        pen.lineWidth = wide * ZOOM;
+        pen.beginPath();
+        pen.moveTo(...at(before));
+        pen.lineTo(...at(route.places[k]!));
+        pen.stroke();
+      }
+    }
   }
 
   onMount(() => {

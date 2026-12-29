@@ -53,6 +53,12 @@ The map on which flights are planned belongs to the site. Make it when the regio
 python scripts/pipeline/relief.py --region <region>.json --raw <raw> --pack <built>/<region> --out public/map/<region> --list src/data/map/<region>.json
 ```
 
+The airspace over that map comes from one file for the whole country; its head says where to get it:
+
+```sh
+python scripts/pipeline/airspace.py --list src/data/map/<region>.json --airspace <file> --out src/data/map/<region>-airspace.json
+```
+
 After a change only the parts from there on have to run: `--from roads`, for example. Single squares and airports can be done alone with `--only` of `trees.py` and `airfield.py`.
 
 ### Memory

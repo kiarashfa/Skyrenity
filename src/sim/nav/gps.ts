@@ -7,7 +7,8 @@ export interface Place {
   id: string;
   name: string;
   at: Spot;
-  kind: 'airport' | 'vor';
+  /** A point is only a spot on the map. */
+  kind: 'airport' | 'vor' | 'point';
 }
 
 /** How the flight stands against the leg that is flown now. Directions are true, rad. */

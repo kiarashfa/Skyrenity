@@ -4,7 +4,7 @@ import { GLSL_PANEL_LIGHT } from './panel-light.ts';
 import { GLSL_TRIM } from './trim.ts';
 
 /** Number of parts that can move on their own. */
-export const PARTS = 112;
+export const PARTS = 128;
 
 /** What surfaces are made of, in the order of the model file. */
 const KINDS = [

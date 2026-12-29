@@ -1,5 +1,6 @@
 import { RHO0 } from '../flight/air.ts';
 import type { SystemsData } from './data.ts';
+import type { Failures } from './failures.ts';
 
 const near = (dt: number, seconds: number) => 1 - Math.exp(-dt / seconds);
 
@@ -14,7 +15,10 @@ export class Pressures {
   pitotIce = 0;
   staticIce = 0;
 
-  constructor(readonly cabinSuction: SystemsData['cabinSuction']) {}
+  constructor(
+    readonly cabinSuction: SystemsData['cabinSuction'],
+    private readonly failures: Failures,
+  ) {}
 
   reset(outsidePa: number, calibrated: number): void {
     this.pitotIce = this.staticIce = 0;
@@ -27,10 +31,12 @@ export class Pressures {
     if (alternateStatic) {
       const cabin = outsidePa - onrush * this.cabinSuction;
       this.staticPa += (cabin - this.staticPa) * near(dt, 0.3);
-    } else if (this.staticIce < 1) {
+    } else if (this.staticIce < 1 && !this.failures.has('static')) {
       this.staticPa += (outsidePa - this.staticPa) * near(dt, 0.05);
     }
-    // Its drain stays open: with the front closed the tube empties to the pressure outside.
+    // Dirt closes the tube and its drain: the pressure of that moment stays in there.
+    if (this.failures.has('pitot')) return;
+    // With ice its drain stays open: with the front closed the tube empties to the pressure outside.
     const goal = this.pitotIce < 1 ? outsidePa + onrush : outsidePa;
     this.pitotPa += (goal - this.pitotPa) * near(dt, this.pitotIce < 1 ? 0.05 : 2.5);
   }

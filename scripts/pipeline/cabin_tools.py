@@ -76,13 +76,20 @@ _row(
     0, 1536, 512, 80, 4,
 )  # fmt: skip
 _row(("DEFROST", "CABIN HEAT", "WING FLAPS", "MAP", "COWL FLAPS", "RUDDER TRIM", "LIGHTER", "CIRCUIT BREAKERS"), 1024, 2880, 512, 64, 2)
+# Breakers and the circuits behind them, after the wiring picture of the handbook (7-26).
 BREAKERS = (
-    ("FLAP", "INST", "NAV", "INT LT", "BCN", "PITOT", "TURN C", "STALL", "AUTO P"),
-    ("ALT", "AVN 1", "AVN 2", "FUEL P", "RAD 1", "RAD 2", "RAD 3", "XPDR", "ADF", "LDG", "TAXI", "LTR"),
+    (("ALT", "Alternator"), ("ALT FLD", "Field"), ("FUEL P", "FuelPump"), ("FLAP", "Flaps"), ("BCN", "Beacon"),
+     ("INST", "Instruments"), ("NAV", "NavLights"), ("LAND", "Landing"), ("STROBE", "Strobes")),
+    (("TURN C", "Turn"), ("PITOT", "PitotHeat"), ("LTR", "Lighter"), ("AUDIO", "Audio"), ("AUTO P", "Autopilot"),
+     ("RAD 1", "Radio1"), ("RAD 2", "Radio2"), ("RAD 3", "Radio3"), ("RAD 4", "Radio4"), ("RAD 5", "Radio5")),
 )
+PARTS += [f"breaker{part}" for row in BREAKERS for _, part in row]
+P.update({n: k for k, n in enumerate(PARTS)})
+_small = [(f"breaker {n}", n) for row in BREAKERS for n, _ in row] + [(f"flaps {n}", n) for n in ("0", "10", "20", "30")]
+_small += [("open", "OPEN"), ("closed", "CLSD")]
+# The flags are red and would shine into a label above or beside them.
 _row(
-    [(f"breaker {n}", n) for row in BREAKERS for n in row]
-    + [("flaps 0", "0"), ("flaps 10", "10"), ("flaps 20", "20"), ("flaps 30", "30"), ("open", "OPEN"), ("closed", "CLSD"), ("flag NAV", "NAV"), ("flag GS", "GS")],
+    [*_small[:14], ("blank 1", ""), ("blank 2", ""), *_small[14:], *((f"blank {k}", "") for k in (3, 4, 5)), ("flag NAV", "NAV"), ("flag GS", "GS")],
     0, 3144, 128, 40, 16,
 )  # fmt: skip
 

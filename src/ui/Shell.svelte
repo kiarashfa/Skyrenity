@@ -16,6 +16,7 @@
   } from '../camera/settings.ts';
   import { loadSettings, saveSettings } from '../audio/settings.ts';
   import CheckPanel from './Checklist.svelte';
+  import FailurePanel from './Failures.svelte';
   import StationPanel from './Stations.svelte';
   import Devices from './Devices.svelte';
   import Loading from './Loading.svelte';
@@ -59,6 +60,7 @@
     ['5', 'Autopilot: hold heading and height'],
     ['6', 'Stations nearby, for NAV 1'],
     ['7', 'GPS up close, and back'],
+    ['8', 'Failures: break and repair things'],
   ];
   const aimHelp = [['Move', 'Point where you want to fly']];
   const mouseHelp = [
@@ -522,6 +524,7 @@
     <CheckPanel
       check={hud.check}
       onstep={(step) => simulator?.showChecklist(true, step)}
+      onswitch={(emergency) => simulator?.switchChecklist(emergency)}
       onshow={(part) => simulator?.show(part)}
       onclose={() => simulator?.showChecklist(false)}
     />
@@ -531,6 +534,16 @@
       lines={hud.stations}
       ontune={(key) => simulator?.tune(key)}
       onclose={() => simulator?.showStations(false)}
+    />
+  {/if}
+  {#if phase === 'flying' && hud?.failures}
+    <FailurePanel
+      view={hud.failures}
+      onrate={(rate) => simulator?.failBy(rate)}
+      onset={(name, on) => simulator?.fail(name, on)}
+      onshow={() => simulator?.showChance()}
+      onrepair={() => simulator?.repair()}
+      onclose={() => simulator?.showFailures(false)}
     />
   {/if}
   {#if phase === 'flying' && hud}
@@ -796,6 +809,7 @@
   }
   .hint {
     position: absolute;
+    width: max-content;
     max-width: 18rem;
     padding: 0.2rem 0.7rem 0.3rem;
     border-radius: 0.3rem;

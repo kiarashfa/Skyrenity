@@ -781,7 +781,7 @@ CONTROLS = (
     "rudderTrim throttle propeller cowlLever flapLever trimWheel fuelSelector "
     "courseKnob1 courseKnob2 markKnob com1Mhz com1Khz nav1Mhz nav1Khz com2Mhz com2Khz nav2Mhz nav2Khz dmeSwitch codeMode "
     "code1 code2 code3 code4 codeIdent pilotOn pilotHeading pilotNav pilotApproach pilotBack pilotAltitude pilotTurn pilotNose"
-).split()
+).split() + [p for p in PARTS if p.startswith("breaker")]
 EYE = Vector((-0.259, 0.400, 2.590))
 
 
@@ -1093,6 +1093,7 @@ def places():
     # The flap scale and the strip of switches glow too.
     boxes["flaps"] = [0.186, -0.109, 0.057, 0.105]
     boxes["switches"] = [0.0, -0.2085, 1.09, 0.066]
+    boxes["breakers"] = [0.3765, -0.2085, 0.297, 0.058]
     return {"gauges": gauges, "boxes": boxes}
 
 

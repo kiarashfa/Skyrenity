@@ -71,6 +71,8 @@ export class Gps {
   /** Where the leg that is flown now began. */
   from: Geo | null = null;
   alert: Alert | null = null;
+  /** Its antenna is broken: too few satellites are heard. */
+  deaf = false;
   /** Seconds that it has listened for satellites, and that it was off before. */
   private listened = Infinity;
   private asleep = 0;
@@ -158,6 +160,7 @@ export class Gps {
       return;
     }
     this.listened += dt * (this.asleep > BREAK ? 1 : FASTER);
+    if (this.deaf) this.listened = Math.min(this.listened, HEARD[1]);
     if (this.found) this.asleep = 0;
   }
 

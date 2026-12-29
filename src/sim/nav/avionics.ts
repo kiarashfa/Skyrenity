@@ -44,6 +44,8 @@ export class Avionics {
   private before: number | null = null;
   private heard = 0;
   private time = 0;
+  /** Current that the transponder gets, 0 to 1. */
+  private fed = 1;
 
   use(stations: StationList): void {
     this.stations = stations;
@@ -85,9 +87,11 @@ export class Avionics {
     const { autopilot } = this;
     if (!autopilot.on) return null;
     const stands = model.wheels.some((w) => w.onGround);
-    if (stands || systems.electrical.power < 0.5 || Math.abs(model.euler.bank) > 1.1) {
+    const dead = systems.electrical.at('autopilot') < 0.5;
+    if (stands || dead || Math.abs(model.euler.bank) > 1.1) {
       autopilot.off();
-      autopilot.news.push(stands ? 'Autopilot off' : 'Autopilot off: it cannot hold the aircraft');
+      const why = dead ? ': it has no current' : ': it cannot hold the aircraft';
+      autopilot.news.push(`Autopilot off${stands ? '' : why}`);
       return null;
     }
     const goal = autopilot.step(this.sensed(model, systems, altitudeFt), dt);
@@ -99,19 +103,23 @@ export class Avionics {
   /** The direction gyro is what everything on the panel steers by. */
   step(model: FlightModel, systems: Systems, dt: number): void {
     const { panel, electrical, gyros } = systems;
+    systems.piloted = this.autopilot.on;
     this.time += dt;
     // The starter takes the voltage away from the radios.
-    const power = panel.starter ? 0 : electrical.power;
+    const fed = (c: 'radio1' | 'radio2' | 'radio3' | 'radio4') =>
+      panel.starter ? 0 : electrical.at(c);
     const ground = (p: Geo) => model.world.groundHeight(p);
-    this.gpsOn = this.gpsOwnBattery || electrical.power > 0.4;
+    this.gpsOn = this.gpsOwnBattery || electrical.at('radio5') > 0.4;
+    this.gps.deaf = systems.failures.has('gps');
     this.gps.step(model.position, model.velocity, this.gpsOn, dt);
     this.nav.forEach((r, k) => {
-      r.update(model.position, ground, power, dt);
+      r.update(model.position, ground, fed(k ? 'radio2' : 'radio1'), dt);
       if (k === 0 && this.source === 'gps') this.lead(gyros.field.declination, dt);
       else this.indicators[k]!.update(r.signal, dt);
     });
     this.transponder.ident = Math.max(0, this.transponder.ident - dt);
-    this.measure(power, dt);
+    this.fed = fed('radio4');
+    this.measure(fed('radio3'), dt);
     const second = this.nav[1].signal;
     const { station } = second;
     let goal = Math.PI / 2;
@@ -154,7 +162,7 @@ export class Avionics {
   /** A question of the radar on the ground, every few seconds: the small lamp blinks. */
   get answers(): boolean {
     const { mode, ident } = this.transponder;
-    if (mode !== 'on' && mode !== 'altitude') return false;
+    if (this.fed < 0.4 || (mode !== 'on' && mode !== 'altitude')) return false;
     return ident > 0 || this.time % 4.8 < 0.18;
   }
 

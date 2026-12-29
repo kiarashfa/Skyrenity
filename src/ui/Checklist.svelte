@@ -5,12 +5,15 @@
   let {
     check,
     onstep,
+    onswitch,
     onshow,
     onclose,
   }: {
     check: CheckView;
     /** To the next list, or back. */
     onstep: (step: number) => void;
+    /** To the lists for trouble, or back to the normal ones. */
+    onswitch: (emergency: boolean) => void;
     /** Points at the control of a line. */
     onshow: (part: ControlPart) => void;
     onclose: () => void;
@@ -44,7 +47,12 @@
       </li>
     {/each}
   </ol>
-  <button class="close" onclick={onclose}>Close (2)</button>
+  <div class="row">
+    <button class="close" onclick={() => onswitch(!check.emergency)}>
+      {check.emergency ? 'Normal lists' : 'Emergency lists'}
+    </button>
+    <button class="close" onclick={onclose}>Close (2)</button>
+  </div>
 </section>
 
 <style>
@@ -124,6 +132,10 @@
   }
   .done .line {
     opacity: 0.55;
+  }
+  .row {
+    display: flex;
+    gap: 0.6rem;
   }
   .close {
     padding: 0.35rem 0.9rem;

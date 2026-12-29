@@ -5,6 +5,8 @@ export interface Cues {
   intake: number;
   /** The engine runs on its own (1) or is only turned by the propeller (0). */
   burning: number;
+  /** How unevenly its cylinders burn, 0 to 1. */
+  misfire: number;
   /** Speed of the blade tips against the speed of sound. */
   tipMach: number;
   /** Pull of the propeller against its pull at takeoff. */
@@ -59,6 +61,7 @@ export const restingCues = (): Cues => ({
   rpm: 0,
   intake: 1,
   burning: 0,
+  misfire: 0,
   tipMach: 0,
   thrust: 0,
   speed: 0,

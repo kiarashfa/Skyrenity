@@ -28,6 +28,8 @@ export class Wheel {
   onGround = false;
   /** Sliding speed of the patch, for sound and marks. */
   slide = 0;
+  /** The tire has lost its air. */
+  flat = false;
   /** Force on the aircraft in local axes. */
   readonly force: Vec3 = { x: 0, y: 0, z: 0 };
   private bendAlong = 0;
@@ -94,7 +96,9 @@ export class Wheel {
     }
     const along = v.x * ax + v.y * ay + v.z * az;
     const across = v.x * sx + v.y * sy + v.z * sz;
-    const { roll, grip } = GROUND[surface];
+    const ground = GROUND[surface];
+    const grip = ground.grip * (this.flat ? 0.7 : 1);
+    const roll = ground.roll + (this.flat ? 0.22 : 0);
     const stiff = 25 * load;
     const damp = 0.6 * Math.sqrt(stiff * (load / 9.81));
 

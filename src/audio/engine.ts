@@ -64,7 +64,7 @@ export class EngineVoice {
     this.strength = load * (0.12 + 0.88 * c.burning);
     // Little fresh gas among the old burns differently every time.
     const lean = Math.max(0, 0.62 - c.intake) / 0.3;
-    this.spread = (0.05 + 0.3 * Math.min(1, lean)) * tone.uneven * c.burning;
+    this.spread = ((0.05 + 0.3 * Math.min(1, lean)) * tone.uneven + 0.6 * c.misfire) * c.burning;
     this.uneven = tone.uneven;
     this.pipes = tone.pipes;
     this.muffler.set(this.data.mufflerHz * tone.muffler, 0.8);

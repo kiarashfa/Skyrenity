@@ -70,6 +70,7 @@ function parked(level: HelpLevel = 'real') {
       settingOff: 0,
       headingOff: ((read.heading - read.compass) * 180) / Math.PI,
       autopilot: avionics.autopilot.on,
+      warning: systems.electrical.warns(systems.panel) > 0.2,
     };
   };
   const byHand = !assist.help.engine;

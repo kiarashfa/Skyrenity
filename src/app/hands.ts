@@ -4,6 +4,7 @@ import type { Assist, Wishes } from '../sim/flight/assist.ts';
 import type { AutopilotButton, Sensed } from '../sim/nav/autopilot.ts';
 import { type Avionics, BANDS, type Transponder } from '../sim/nav/avionics.ts';
 import type { Instruments } from '../sim/systems/instruments.ts';
+import { type Circuit, CIRCUITS } from '../sim/systems/data.ts';
 import type { PanelState } from '../sim/systems/panel.ts';
 import type { Systems } from '../sim/systems/systems.ts';
 
@@ -42,6 +43,30 @@ const DEG = Math.PI / 180;
 /** Directions from 1 to 360. */
 const degrees = (a: number) => (Math.round(a / DEG) + 720) % 360 || 360;
 const three = (a: number) => String(degrees(a)).padStart(3, '0');
+
+type Breaker = `breaker${Capitalize<Circuit>}`;
+/** What hangs on each breaker. */
+const FEEDS: Record<Circuit, string> = {
+  alternator: 'alternator',
+  field: 'alternator control and warning light',
+  fuelPump: 'fuel pump and starter key',
+  flaps: 'wing flaps',
+  beacon: 'flashing beacon',
+  instruments: 'engine gauges and panel lights',
+  navLights: 'navigation lights',
+  landing: 'landing and taxi light',
+  strobes: 'strobe lights',
+  turn: 'turn coordinator',
+  pitotHeat: 'pitot heat',
+  lighter: 'cigarette lighter',
+  audio: 'speaker amplifier',
+  autopilot: 'autopilot',
+  radio1: 'NAV/COM 1',
+  radio2: 'NAV/COM 2',
+  radio3: 'distance reader',
+  radio4: 'transponder',
+  radio5: 'GPS on the panel',
+};
 
 /** Flap lever stops, as shares of full. */
 export const FLAP_STOPS = [0, 1 / 3, 2 / 3, 1];
@@ -277,6 +302,7 @@ export class Hands {
       ...this.radios(avionics),
       ...this.autopilot(avionics),
       ...this.mapKeys(of.gps),
+      ...this.breakers(),
     };
   }
 
@@ -404,6 +430,21 @@ export class Hands {
     return `${station.of.id}, runway ${station.of.runway}`;
   }
 
+  private breakers(): Record<Breaker, Control> {
+    const { breakers } = this.of.systems.electrical;
+    const one = (c: Circuit): [string, Control] => [
+      `breaker${c[0]!.toUpperCase()}${c.slice(1)}`,
+      {
+        name: `Breaker, ${FEEDS[c]}`,
+        kind: 'switch',
+        read: () => +breakers[c],
+        write: (v) => (breakers[c] = v > 0.5),
+        says: () => (breakers[c] ? 'in' : 'out, a click pushes it in'),
+      },
+    ];
+    return Object.fromEntries(CIRCUITS.map(one)) as Record<Breaker, Control>;
+  }
+
   /** Keys beside the screen of the portable map. */
   private mapKeys(gps: GpsUnit) {
     const button = (name: string, key: GpsButton): Control => ({
@@ -463,9 +504,11 @@ export class Hands {
         read: () => +pilot.on,
         write: (v) => {
           if (v < 0.5) pilot.off();
-          else if (!pilot.on) pilot.engage(this.of.sensed());
+          else if (!pilot.on && this.of.systems.electrical.at('autopilot') > 0.5)
+            pilot.engage(this.of.sensed());
         },
-        says: () => (pilot.on ? 'on' : 'off'),
+        says: () =>
+          pilot.on ? 'on' : this.of.systems.electrical.at('autopilot') > 0.5 ? 'off' : 'no current',
       },
       pilotHeading: button('heading', 'heading'),
       pilotNav: button('course of NAV 1', 'nav'),

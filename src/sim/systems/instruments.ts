@@ -100,21 +100,21 @@ export class Instruments {
     // The ball rolls to where the sum of weight and side force points.
     const slip = Math.max(-0.26, Math.min(0.26, -Math.atan2(sums.fy, Math.max(1, -sums.fz))));
     // These gauges get their pointer moved by current: without it they fall to the low end.
-    const live = electrical.power;
+    const live = electrical.at('instruments');
     const low = (v: number, least: number) => least + (v - least) * live;
     return {
       airspeedKt: indicated(model.data, pressures.calibrated) * 1.94384,
       altitudeFt,
       climbFpm,
       // Its gyro is tilted by 30 degrees, so it feels some of the roll as well.
-      turn: (rates.z * Math.cos(euler.bank) + rates.x * 0.5) * live,
+      turn: (rates.z * Math.cos(euler.bank) + rates.x * 0.5) * electrical.at('turn'),
       slip,
       manifoldInHg: model.engine?.intake ?? model.air.pressurePa / HG,
       rpm: ((model.propeller?.speed ?? 0) * 30) / Math.PI,
       exhaust: engine.exhaust,
       suctionInHg: gyros.suction,
       fuelPsi: fuel.psi,
-      oilPsi: low(engine.oilPsi, 0),
+      oilPsi: low(engine.gaugePsi, 0),
       oilF: low(engine.oilF, 40),
       headF: low(engine.headF, 60),
       amps: electrical.amps,

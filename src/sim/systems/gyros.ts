@@ -2,6 +2,7 @@ import type { Attitude } from '../math/frames.ts';
 import type { Vec3 } from '../math/geo.ts';
 import type { MagneticField } from '../nav/magnetic.ts';
 import type { SystemsData } from './data.ts';
+import type { Failures } from './failures.ts';
 
 const TURN = 2 * Math.PI;
 /** Turn of the earth, rad/s. */
@@ -26,7 +27,10 @@ export class Gyros {
   /** Down as the compass bowl feels it, in body axes. */
   private readonly down: Vec3 = { x: 0, y: 0, z: 1 };
 
-  constructor(readonly data: SystemsData['gyros']) {}
+  constructor(
+    readonly data: SystemsData['gyros'],
+    private readonly failures: Failures,
+  ) {}
 
   reset(now: Attitude): void {
     this.suction = this.data.suctionInHg;
@@ -49,7 +53,8 @@ export class Gyros {
   /** `force` is everything but weight that pushes on the aircraft, in body axes. */
   step(rpm: number, now: Attitude, force: Vec3, lat: number, dt: number): void {
     const { suctionInHg, fromRpm } = this.data;
-    const goal = suctionInHg * Math.min(1, rpm / fromRpm);
+    const pump = this.failures.has('vacuum') ? 0 : Math.min(1, rpm / fromRpm);
+    const goal = suctionInHg * pump;
     this.suction += (goal - this.suction) * near(dt, 0.8);
     const speed = Math.min(1, this.suction / (suctionInHg * 0.8)) ** 0.5;
     this.spin += (speed - this.spin) * near(dt, speed > this.spin ? 45 : 160);

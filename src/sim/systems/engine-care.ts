@@ -1,5 +1,6 @@
 import type { Moisture } from '../flight/air.ts';
 import type { SystemsData } from './data.ts';
+import type { Failures } from './failures.ts';
 
 const between = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const near = (dt: number, seconds: number) => 1 - Math.exp(-dt / seconds);
@@ -29,6 +30,10 @@ export function strength(rich: number): number {
   return Math.max(0, share) * smooth(0.6, 0.74, rich) * (1 - smooth(2.1, 2.6, rich));
 }
 
+/** Seconds until a leak has let all oil go, and how long a hard working engine bears that. */
+const DRAINED = 210;
+const BEARS = 70;
+
 /** Warmth of cylinders and oil, oil pressure, and ice in the carburetor. */
 export class EngineCare {
   headF = 60;
@@ -38,8 +43,15 @@ export class EngineCare {
   exhaust = 0;
   /** Ice in the throat of the carburetor, 0 to 1. */
   carbIce = 0;
+  /** How far bearings without oil are ruined; at 1 the engine is stuck. */
+  worn = 0;
+  /** What the gauge gets to feel of the pressure: its own thin line can leak as well. */
+  gaugePsi = 0;
 
-  constructor(readonly data: SystemsData['oil']) {}
+  constructor(
+    readonly data: SystemsData['oil'],
+    private readonly failures: Failures,
+  ) {}
 
   /** `dt` 0 puts everything where it settles. */
   step(
@@ -66,13 +78,21 @@ export class EngineCare {
     const lean = 1.04 - 0.3 * Math.max(0, now.rich - 1);
     const head = now.burning ? outF + (150 + 330 * share) * cool * lean : outF;
     this.headF += (head - this.headF) * go(now.burning ? 45 : 45 + 200 * (1 - wind));
-    const oil = now.burning ? 75 + 0.5 * outF + 130 * share * cool : outF;
+    const { failures } = this;
+    const lost = Math.min(1, failures.age('oilLeak') / DRAINED);
+    const dry = 70 * lost ** 2;
+    const oil = now.burning ? 75 + 0.5 * outF + 130 * share * cool + dry : outF;
     this.oilF += (oil - this.oilF) * go(now.burning ? 150 : 600);
 
     const { psi, fromRpm } = this.data;
     const thin = 1.15 - 0.0009 * (this.oilF - 100);
     const pressed = Math.min(psi, (now.rpm / fromRpm) * psi * 1.1) * between(thin, 0.6, 1.4);
-    this.oilPsi += (pressed - this.oilPsi) * go(0.8);
+    this.oilPsi += (pressed * (1 - lost ** 1.5) - this.oilPsi) * go(0.8);
+    this.gaugePsi = this.oilPsi * Math.max(0.08, 1 - failures.age('oilGauge') / 25);
+    if (!lost) this.worn = 0;
+    else if (now.burning && this.oilPsi < 15) {
+      this.worn += (dt / BEARS) * (now.rpm / 2400) ** 2 * (0.4 + share);
+    }
 
     const peak = 1 - 2.4 * (now.rich - 1) ** 2;
     const glow = now.burning ? between((0.42 + 0.5 * share) * peak, 0, 1) : 0;

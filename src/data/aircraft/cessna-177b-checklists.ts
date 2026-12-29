@@ -18,6 +18,8 @@ export interface CheckState {
   /** Difference between heading indicator and compass, degrees. */
   headingOff: number;
   autopilot: boolean;
+  /** The high voltage light is on. */
+  warning: boolean;
 }
 
 export interface CheckItem {
@@ -36,6 +38,8 @@ export interface CheckItem {
 
 export interface Checklist {
   name: string;
+  /** For trouble; these stand behind all others. */
+  emergency?: boolean;
   items: CheckItem[];
 }
 
@@ -85,6 +89,149 @@ const brakesSet: CheckItem = {
   part: 'parkingBrake',
   done: (s) => s.panel.parkingBrake,
 };
+
+const speed = (want: string, from: number, to: number): CheckItem => ({
+  what: 'Speed',
+  want,
+  done: (s) => s.read.airspeedKt > from && s.read.airspeedKt < to,
+});
+const master = (on: boolean): CheckItem => ({
+  what: 'Master switch, both halves',
+  want: on ? 'on' : 'off',
+  part: 'battery',
+  done: (s) => s.panel.battery === on && s.panel.alternator === on,
+});
+const heatOn: CheckItem = {
+  what: 'Carburetor heat',
+  want: 'on, pulled out',
+  part: 'carbHeat',
+  done: (s) => s.panel.carbHeat > 0.8,
+};
+
+/** Emergency procedures of the same handbook, section 3, as far as this simulator has them. */
+const EMERGENCIES: readonly Checklist[] = [
+  {
+    name: 'Engine stops in flight',
+    emergency: true,
+    items: [
+      speed('75 knots', 69, 82),
+      heatOn,
+      bothOn,
+      {
+        what: 'Fuel shutoff',
+        want: 'on, pushed in',
+        part: 'fuelShutoff',
+        done: (s) => s.panel.fuelOpen,
+      },
+      mixtureRich,
+      {
+        what: 'Fuel pump',
+        want: 'on, off again if pressure stays',
+        part: 'fuelPump',
+        once: true,
+        done: (s) => s.panel.fuelPump,
+      },
+      {
+        what: 'Ignition',
+        want: 'both, or start if the propeller stands',
+        part: 'ignition',
+        done: (s) => s.panel.magnetos === 'both' && s.running,
+      },
+    ],
+  },
+  {
+    name: 'Landing without power',
+    emergency: true,
+    items: [
+      speed('75 knots, 65 with flaps', 60, 82),
+      {
+        what: 'Mixture',
+        want: 'idle cut-off, pulled out',
+        part: 'mixtureLever',
+        done: (s) => s.panel.mixture < 0.03,
+      },
+      {
+        what: 'Fuel shutoff',
+        want: 'off, pulled out',
+        part: 'fuelShutoff',
+        done: (s) => !s.panel.fuelOpen,
+      },
+      {
+        what: 'Ignition',
+        want: 'off',
+        part: 'ignition',
+        done: (s) => s.panel.magnetos === 'off',
+      },
+      {
+        what: 'Wing flaps',
+        want: '30° when the field is reached',
+        part: 'flapLever',
+        done: (s) => s.levers.flaps > 0.95,
+      },
+      master(false),
+    ],
+  },
+  {
+    name: 'Engine runs rough',
+    emergency: true,
+    items: [
+      { ...heatOn, once: true },
+      mixtureRich,
+      {
+        what: 'Ignition',
+        want: 'try right, then left',
+        part: 'ignition',
+        once: true,
+        first: [(s) => s.panel.magnetos === 'right'],
+        done: (s) => s.panel.magnetos === 'left',
+      },
+      {
+        what: 'Ignition',
+        want: 'where it runs best',
+        part: 'ignition',
+        done: (s) => s.panel.magnetos !== 'off' && s.running,
+      },
+    ],
+  },
+  {
+    name: 'High voltage light',
+    emergency: true,
+    items: [
+      { ...master(false), once: true },
+      master(true),
+      {
+        what: 'Light',
+        want: 'out; if it comes back, land soon',
+        done: (s) => s.panel.battery && !s.warning,
+      },
+    ],
+  },
+  {
+    name: 'Ammeter shows a discharge',
+    emergency: true,
+    items: [
+      {
+        what: 'Master switch, alternator half',
+        want: 'off',
+        part: 'alternator',
+        done: (s) => !s.panel.alternator,
+      },
+      { what: 'Lights, pitot heat, fuel pump', want: 'off if not needed', done: allOff },
+    ],
+  },
+  {
+    name: 'Altimeter stands still',
+    emergency: true,
+    items: [
+      {
+        what: 'Alternate static source',
+        want: 'on, pulled out',
+        part: 'alternateStatic',
+        done: (s) => s.panel.alternateStatic,
+      },
+    ],
+  },
+];
 
 /**
  * Normal procedures of the 1977 handbook, section 4, in short words and without what this cabin does
@@ -357,4 +504,5 @@ export const CARDINAL_CHECKLISTS: readonly Checklist[] = [
       },
     ],
   },
+  ...EMERGENCIES,
 ];

@@ -13,6 +13,8 @@ export interface CheckView {
   name: string;
   index: number;
   count: number;
+  /** One of the lists for trouble. */
+  emergency: boolean;
   lines: CheckLine[];
 }
 
@@ -22,6 +24,7 @@ const PAUSE = 1.6;
 /** Goes through the lists of an aircraft and sees by itself what has been done. */
 export class Checklists {
   index = 0;
+  private normal = 0;
   /** How many of its first steps an item has seen, and which ones stay done. */
   private readonly seen = new Map<CheckItem, number>();
   private readonly kept = new Set<CheckItem>();
@@ -34,6 +37,31 @@ export class Checklists {
   /** `byHand`: the pilot works the levers of the engine. */
   items(byHand: boolean): CheckItem[] {
     return this.lists[this.index]!.items.filter((i) => byHand || !i.byHand);
+  }
+
+  /** Number of the first list for trouble; they stand behind all others. */
+  private get trouble(): number {
+    const first = this.lists.findIndex((l) => l.emergency);
+    return first < 0 ? this.lists.length : first;
+  }
+
+  /** First and last list of the kind that is open. */
+  private get kind(): [number, number] {
+    const { trouble } = this;
+    return this.index < trouble ? [0, trouble - 1] : [trouble, this.lists.length - 1];
+  }
+
+  /** One further or back, within the lists of its kind. */
+  turn(step: number): void {
+    const [first, last] = this.kind;
+    this.go(Math.max(first, Math.min(last, this.index + step)));
+  }
+
+  /** To the lists for trouble, or back to where the flight is. */
+  switch(emergency: boolean): void {
+    if (emergency === this.index >= this.trouble) return;
+    if (emergency) this.normal = this.index;
+    this.go(emergency ? this.trouble : this.normal);
   }
 
   go(index: number): void {
@@ -76,13 +104,19 @@ export class Checklists {
     }));
     if (lines.every((l) => l.done)) {
       this.finished += dt;
-      if (!this.stale && this.finished > PAUSE && this.index < this.lists.length - 1) {
-        this.go(this.index + 1);
-      }
+      const { emergency } = this.lists[this.index]!;
+      if (!this.stale && this.finished > PAUSE && !emergency) this.turn(1);
     } else {
       this.finished = 0;
       this.stale = false;
     }
-    return { name: list.name, index: this.index, count: this.lists.length, lines };
+    const [first, last] = this.kind;
+    return {
+      name: list.name,
+      index: this.index - first,
+      count: last - first + 1,
+      emergency: list.emergency === true,
+      lines,
+    };
   }
 }

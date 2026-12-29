@@ -17,6 +17,7 @@ const free: Move = { turn: (v) => v };
 /** A knob with a few places that lie around it like those printed on its face. */
 const places = (count: number): Move => ({ turn: (v) => (v / (count - 1) - 0.5) * 150 * DEG });
 const key = pull(-0.0014);
+const popper: Move = { out: (v) => (1 - v) * 0.0052 };
 /** Places of the key: off, right, left, both, start. */
 export const KEY_TURNS = [-60, -30, 0, 30, 58];
 
@@ -79,6 +80,26 @@ export const MOVES = {
   gpsKeyPlan: key,
   gpsKeyIn: key,
   gpsKeyOut: key,
+  // Pushed in they feed their circuit.
+  breakerAlternator: popper,
+  breakerField: popper,
+  breakerFuelPump: popper,
+  breakerFlaps: popper,
+  breakerBeacon: popper,
+  breakerInstruments: popper,
+  breakerNavLights: popper,
+  breakerLanding: popper,
+  breakerStrobes: popper,
+  breakerTurn: popper,
+  breakerPitotHeat: popper,
+  breakerLighter: popper,
+  breakerAudio: popper,
+  breakerAutopilot: popper,
+  breakerRadio1: popper,
+  breakerRadio2: popper,
+  breakerRadio3: popper,
+  breakerRadio4: popper,
+  breakerRadio5: popper,
 } satisfies Record<string, Move>;
 
 export type MovedPart = keyof typeof MOVES;
@@ -140,7 +161,9 @@ export class Picker {
     for (const [name, box] of this.boxes) {
       // Rods go on behind the panel, where no hand reaches.
       if (box.max.z > PANEL_Z) box.min.z = Math.max(box.min.z, PANEL_Z);
-      box.expandByScalar(name === 'trimWheel' || YOKES.includes(name) ? 0.001 : 0.0035);
+      // Breakers stand close together, and a click between them looks closer.
+      const tight = name === 'trimWheel' || YOKES.includes(name);
+      box.expandByScalar(tight ? 0.001 : name.startsWith('breaker') ? 0.0024 : 0.0035);
     }
   }
 

@@ -4,6 +4,7 @@ import type { FlightModel } from '../flight/model.ts';
 import type { Consumer, SystemsData } from './data.ts';
 import { Electrical } from './electrical.ts';
 import { BEST_POWER, EngineCare, leverFor, richness, strength } from './engine-care.ts';
+import { type FailureName, Failures } from './failures.ts';
 import { Fuel } from './fuel.ts';
 import { Gyros } from './gyros.ts';
 import { Ice } from './ice.ts';
@@ -25,6 +26,7 @@ const LINGER = 20;
  */
 export class Systems {
   panel: PanelState = flyingPanel();
+  readonly failures: Failures;
   readonly fuel: Fuel;
   readonly electrical: Electrical;
   readonly gyros: Gyros;
@@ -37,6 +39,10 @@ export class Systems {
   readonly mine = new Set<keyof PanelState>();
   /** Strokes of the primer that wait in the cylinders. */
   primed = 0;
+  /** The autopilot takes current while it works. */
+  piloted = false;
+  /** How unevenly the engine runs, 0 to 1. */
+  rough = 0;
   /** What the co-pilot has just done, to be shown. */
   readonly news: string[] = [];
   private readonly air: Moisture = { liquid: 0, spreadK: 15 };
@@ -54,11 +60,12 @@ export class Systems {
     readonly data: SystemsData,
     private readonly start: { leftKg: number; rightKg: number },
   ) {
-    this.fuel = new Fuel(data.fuel);
-    this.electrical = new Electrical(data.electrical);
-    this.gyros = new Gyros(data.gyros);
-    this.pressures = new Pressures(data.cabinSuction);
-    this.engine = new EngineCare(data.oil);
+    const broken = (this.failures = new Failures(data.failures));
+    this.fuel = new Fuel(data.fuel, broken);
+    this.electrical = new Electrical(data.electrical, broken);
+    this.gyros = new Gyros(data.gyros, broken);
+    this.pressures = new Pressures(data.cabinSuction, broken);
+    this.engine = new EngineCare(data.oil, broken);
     this.ice = new Ice(data.ice);
   }
 
@@ -67,6 +74,8 @@ export class Systems {
     const { torque, freeRpm } = this.data.starter;
     model.starter = { torque, free: (freeRpm * Math.PI) / 30 };
     this.panel = dark ? darkPanel() : flyingPanel();
+    this.failures.repair();
+    this.piloted = false;
     this.news.length = 0;
     this.mine.clear();
     this.primed = this.cranked = 0;
@@ -89,16 +98,51 @@ export class Systems {
     this.weigh(model);
   }
 
+  /** Repairs one failure, or all of them, also in the air: the engine runs again, breakers are in. */
+  mend(model: FlightModel, name?: FailureName): void {
+    const { failures, electrical, engine, gyros, panel } = this;
+    const down = failures.has('engine') || engine.worn >= 1;
+    const leaned = failures.has('vacuum');
+    if (name) failures.set(name, false);
+    else failures.repair();
+    electrical.pushAll();
+    if (!failures.has('voltage') && !failures.has('regulator')) electrical.tripped = false;
+    if (leaned && !failures.has('vacuum')) gyros.reset(model.euler);
+    if (!failures.has('oilLeak')) engine.worn = 0;
+    const flies = !model.wheels.some((w) => w.onGround);
+    if (!down || this.stopped || !flies || !model.propeller || !this.sparks) return;
+    if (panel.mixture < 0.2) return;
+    model.propeller.speed = Math.max(model.propeller.speed, 160);
+    this.burning = true;
+    this.caught = 0;
+  }
+
+  /** The engine is broken for good. */
+  private get stopped(): boolean {
+    return this.failures.has('engine') || this.engine.worn >= 1;
+  }
+
+  /** How well the plugs fire, 0 to 1. A magneto that fires at the wrong moment spoils both. */
+  private get sparks(): number {
+    const { magnetos } = this.panel;
+    const left = !this.failures.has('magnetoLeft');
+    const right = !this.failures.has('magnetoRight');
+    if (magnetos === 'off') return 0;
+    if (magnetos === 'both') return left && right ? 1 : left || right ? 0.86 : 0;
+    // Half of the plugs burn a little slower.
+    return (magnetos === 'left' ? left : right) ? 0.95 : 0;
+  }
+
   step(model: FlightModel, dt: number): void {
     if (dt <= 0) return;
-    const { panel, fuel, air } = this;
+    const { panel, fuel, air, electrical } = this;
     model.world.moisture(model.position, model.time, air);
     const { euler, sums, controls } = model;
     const rpm = this.rpm(model);
     if (this.coPilot) this.lookAfter(model, dt);
 
     const burned = (model.engine?.fuelKgS ?? 0) * this.thirst(model) * dt;
-    const { power } = this.electrical;
+    const power = electrical.at('fuelPump');
     const slip = Math.atan2(sums.fy, Math.max(1, -sums.fz));
     const { flaps } = model;
     fuel.step(panel, burned, { rpm, power, slip, pitch: euler.pitch, flaps }, dt);
@@ -114,7 +158,7 @@ export class Systems {
     const push = { x: sums.fx, y: sums.fy, z: sums.fz };
     this.gyros.step(rpm, euler, push, model.position.lat, dt);
 
-    const heat = panel.pitotHeat ? power : 0;
+    const heat = panel.pitotHeat ? electrical.at('pitotHeat') : 0;
     const flight = { airK: model.air.temperatureK, speed: model.airspeed, pitotHeat: heat };
     const more = this.ice.step({ ...flight, defrost: panel.defrost }, air, dt);
     const { pressures } = this;
@@ -125,6 +169,9 @@ export class Systems {
 
     this.care(model, dt);
     this.hand(model);
+    const { headF, oilF } = this.engine;
+    const hot = Math.max(0, headF - 500) / 25 + Math.max(0, oilF - 245) / 20;
+    if (this.burning) this.failures.step(1 + 8 * Math.min(5, hot), dt);
     this.weighed += dt;
     if (this.weighed > 1) this.weigh(model);
   }
@@ -143,7 +190,7 @@ export class Systems {
   /** The engine catches when starter, sparks, fuel and mixture come together. */
   private ignite(model: FlightModel, rpm: number, dt: number): void {
     const { panel, fuel } = this;
-    const ready = panel.magnetos !== 'off' && fuel.reachesEngine && this.strength(model) > 0;
+    const ready = !this.stopped && fuel.reachesEngine && this.strength(model) > 0;
     const turning = panel.starter && rpm > 60;
     // Full throttle and no fuel blow a flooded engine free.
     if (turning && panel.mixture < 0.05) this.primed = Math.max(0, this.primed - 1.2 * dt);
@@ -174,9 +221,8 @@ export class Systems {
   }
 
   private strength(model: FlightModel): number {
-    // Hot air is thin, and half of the ignition burns a little slower.
-    const one = this.panel.magnetos === 'both' ? 1 : 0.95;
-    return strength(this.rich(model)) * (1 - 0.13 * this.panel.carbHeat) * one;
+    // Hot air is thin.
+    return strength(this.rich(model)) * (1 - 0.13 * this.panel.carbHeat) * this.sparks;
   }
 
   /** Fuel taken against that of the handbook, which is flown at best power. */
@@ -186,7 +232,10 @@ export class Systems {
 
   private consumers(flapsMove: boolean): Set<Consumer> {
     const p = this.panel;
-    const on = new Set<Consumer>(['instruments', 'radios']);
+    const on = new Set<Consumer>(['instruments', 'turn', 'audio']);
+    for (const name of ['radio1', 'radio2', 'radio3', 'radio4', 'radio5'] as const) on.add(name);
+    // A short lies in its wires, which have current while it only waits.
+    if (this.piloted || this.failures.has('pilotShort')) on.add('autopilot');
     for (const name of ['navLights', 'beacon', 'strobes', 'taxiLight', 'landingLight'] as const) {
       if (p[name]) on.add(name);
     }
@@ -217,12 +266,19 @@ export class Systems {
   /** Tells the flight model what the systems leave of engine, wing and flap motor. */
   private hand(model: FlightModel): void {
     const { service } = model;
+    const { electrical, failures } = this;
+    const both = this.panel.magnetos === 'both';
+    const wrong = both && (failures.has('magnetoLeft') || failures.has('magnetoRight'));
+    this.rough = this.burning ? Math.max(wrong ? 0.8 : 0, Math.min(1, this.engine.worn * 1.2)) : 0;
+    service.stuck = this.engine.worn >= 1;
+    for (const w of model.wheels) w.flat = w.data.brake === 'left' && failures.has('tire');
     service.fire = this.burning;
     service.work = this.strength(model);
     service.breath = 1 - 0.8 * this.engine.carbIce ** 1.3;
-    service.flapPower = this.electrical.power;
+    service.flapPower = electrical.at('flaps');
     service.ice = this.ice.share;
-    service.starter = this.panel.starter ? this.electrical.power : 0;
+    // The key gets its current through the breaker of the fuel pump.
+    service.starter = this.panel.starter ? electrical.at('fuelPump') : 0;
   }
 
   private weigh(model: FlightModel): void {
@@ -271,7 +327,8 @@ export class Systems {
       panel.pitotHeat = false;
     }
     // The direction is set by the compass whenever the aircraft flies straight.
-    if (Math.abs(model.euler.bank) < 0.05) this.gyros.align(1 - Math.exp(-dt / 20));
+    if (Math.abs(model.euler.bank) < 0.05 && this.gyros.spin > 0.7)
+      this.gyros.align(1 - Math.exp(-dt / 20));
     if (mine.has('defrost')) return;
     if (ice.frost > 0.35) panel.defrost = 1;
     else if (ice.frost < 0.02) panel.defrost = 0;

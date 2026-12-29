@@ -363,11 +363,15 @@ def shelf_right(cabin, pivots):
         pivot(pivots, part, f, 0.2090, y)
         label(cabin, name, f, 0.1800, y, 0.029)
     for names, y in zip(BREAKERS, (-0.1985, -0.2255)):
-        for k, name in enumerate(names):
+        for k, (name, part) in enumerate(names):
             x = 0.2420 + k * 0.0236
             g = f @ Matrix.Translation((x, y, 0))
             ring(cabin, [(0.0058, 0), (0.0057, 0.0016), (0.0047, 0.0021), (0.0040, 0.0021), (0.0038, 0.0009)], g, STEEL, sides=6, wear=0.4, smooth=0.3)
-            ring(cabin, [(0.0035, 0.0005), (0.0035, 0.0046), (0.0030, 0.0053), (0.0001, 0.0054)], g, KNOB, sides=20, wear=0.8)
+            # Out, it shows a white band below its head.
+            part = f"breaker{part}"
+            ring(cabin, [(0.0035, 0.0012), (0.0035, 0.0046), (0.0030, 0.0053), (0.0001, 0.0054)], g, KNOB, part, 20, wear=0.8)
+            ring(cabin, [(0.0032, -0.0042), (0.0032, 0.0013)], g, WHITE, part, 20)
+            pivot(pivots, part, g)
             label(cabin, f"breaker {name}", f, x, y + 0.0098, 0.0205)
     label(cabin, "CIRCUIT BREAKERS", f, 0.4900, -0.1985, 0.062)
 

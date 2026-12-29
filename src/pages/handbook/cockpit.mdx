@@ -1,0 +1,68 @@
+---
+layout: ../../layouts/HandbookLayout.astro
+title: Cockpit and radios
+description: Start the engine, use the autopilot and the GPS, and land by instruments.
+---
+
+import Table from '../../components/Table.astro';
+import { FAILURE_GROUPS, FAILURE_WORDS } from '../../data/aircraft/cessna-177b-failures.ts';
+import { REGION } from '../../data/map/index.ts';
+import list from '../../data/stations/bay.json';
+
+export const landings = REGION.airports.flatMap((a) =>
+  list.ils
+    .filter((i) => i.airport === a.ident)
+    .map((i) => [a.name, i.runway, `${(i.khz / 1000).toFixed(2)} MHz`, i.glide ? 'Course and way down' : 'Course only']),
+);
+
+Press <kbd>C</kbd> to sit in the cockpit. Point at a switch or a dial to see its name and how it stands. Click it, turn it with the wheel, or pull it with the mouse. <kbd>1</kbd> lights up everything that can be moved, and a click on a dial brings you closer.
+
+## Start the engine yourself
+
+Choose an airport, and set **Engine** to **Off**. You sit in a dark aircraft, and the checklist is open. Follow it line by line, or press <kbd>3</kbd> and watch how it is done.
+
+## Autopilot
+
+Press <kbd>5</kbd> in the air. It holds heading and height, and nothing else: **power and speed stay yours.** If it gets too slow, give more power.
+
+The buttons on the panel let it do more:
+
+- **Heading:** follows the mark on the heading indicator. Turn the mark, and the aircraft follows.
+- **Course of NAV 1:** follows a station, or the plan of the GPS.
+- **Approach of NAV 1:** follows a landing system down to the runway.
+- **Height:** holds the height of this moment.
+
+It knows only what the instruments say. If one of them is wrong, so is the autopilot.
+
+## GPS
+
+Press <kbd>7</kbd> to look at it closely, and touch its screen with the mouse.
+
+- **Nearest airports** lists what is around you. Choose one, and the GPS leads you there.
+- **Direct to** does the same with every place it knows.
+- **Flight plan** joins several places. A warning comes before each turn.
+
+The first course indicator can follow the GPS or the radio, and the autopilot follows the course indicator.
+
+## Land by instruments
+
+When clouds hide the runway, a radio beam leads you to it.
+
+1. Press <kbd>6</kbd> and choose the landing system of your runway. That tunes NAV 1.
+2. Fly toward the beam at about 85 knots, some seven miles out, not higher than 2,000 ft.
+3. Press <kbd>5</kbd>, then the button for the **approach**. It waits for the needle, turns in by itself, and follows the way down.
+4. Mind the speed: flaps 10°, 75 to 85 knots, less power when it begins to sink.
+5. When you see the runway, or at 200 ft at the latest, press <kbd>5</kbd> again and land by hand. See no runway? Full power and climb away.
+
+<Table label="Landing systems" head={['Airport', 'Runway', 'Tune', 'Leads']} rows={landings} />
+
+## Failures
+
+Nothing breaks unless you ask for it. Press <kbd>8</kbd> to break something yourself, or let chance decide how often. The lists for trouble stand behind the normal checklists, and the circuit breakers on the panel work.
+
+{FAILURE_GROUPS.map((g) => (
+  <details>
+    <summary>{g.name}</summary>
+    <Table label={g.name} rows={g.items.map((k) => [FAILURE_WORDS[k].name, FAILURE_WORDS[k].sign])} />
+  </details>
+))}

@@ -9,12 +9,12 @@
 
 :root {
   color-scheme: dark;
-  --ground: #0a0c10;
-  --raised: #17212b;
-  --line: #35505f;
-  --ink: #e8f1f5;
-  --quiet: #a9bfca;
-  --accent: #ffc46b;
+  --ground: #0b1114;
+  --raised: #17222a;
+  --line: #34403f;
+  --ink: #fff8ec;
+  --quiet: #cdc8be;
+  --accent: #ffcf87;
 }
 
 html {

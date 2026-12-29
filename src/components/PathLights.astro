@@ -1,0 +1,35 @@
+---
+const STATES = [
+  [4, 'Much too high'],
+  [3, 'A little high'],
+  [2, 'Just right'],
+  [1, 'A little low'],
+  [0, 'Too low, climb'],
+] as const;
+---
+
+<figure>
+  <svg
+    viewBox="0 0 720 128"
+    role="img"
+    aria-label="Four lights beside the runway. Four white: much too high. Three white and one red: a little high. Two and two: just right. One white and three red: a little low. Four red: too low."
+  >
+    {STATES.map(([white, words], k) => (
+      <g transform={`translate(${72 + k * 144} 0)`} aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <circle cx={-39 + i * 26} cy="48" r="8.5" fill={i < white ? '#fffdf5' : '#ff4a33'} />
+        ))}
+        <text
+          y="94"
+          text-anchor="middle"
+          font-size="17"
+          font-weight={white === 2 ? 700 : 500}
+          fill={white === 2 ? '#ffcf87' : '#fff8ec'}
+        >
+          {words}
+        </text>
+      </g>
+    ))}
+  </svg>
+  <figcaption>The lights beside the runway, as you see them on the approach.</figcaption>
+</figure>

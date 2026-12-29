@@ -1,0 +1,52 @@
+---
+layout: ../../layouts/HandbookLayout.astro
+title: The Cardinal
+description: Speeds, numbers and checklists of the Cessna 177B Cardinal.
+---
+
+import Table from '../../components/Table.astro';
+import { CARDINAL_FIGURES, CARDINAL_SPEEDS } from '../../data/aircraft/cessna-177b-book.ts';
+import { CARDINAL_CHECKLISTS } from '../../data/aircraft/cessna-177b-checklists.ts';
+
+The Cessna 177B Cardinal of 1977 is a light aircraft with four seats, wide doors, and a wing without struts that leaves the view free. It is calm and honest: it wants to fly straight, and it tells you early when it gets too slow.
+
+## Speeds to know
+
+<Table label="Speeds" head={['For', 'Knots', 'Good to know']} rows={CARDINAL_SPEEDS} />
+
+## In numbers
+
+<Table label="Figures of the aircraft" rows={CARDINAL_FIGURES} />
+
+These are the figures of Cessna's own handbook, at full weight on a standard day at sea level. The aircraft here is tested against them: speeds within 5%, distances and climb within 10%. High up and in hot weather it needs more runway and climbs more slowly, as in truth.
+
+## Levers
+
+- **Throttle:** how much the engine breathes. <kbd>W</kbd> and <kbd>S</kbd>.
+- **Propeller:** works like a gear. High revolutions for takeoff, fewer for a quiet cruise.
+- **Mixture:** fuel against air. Rich near the ground, leaner in cruise.
+- **Cowl flaps:** open to cool the engine in a climb, closed in cruise.
+- **Flaps:** let the wing fly slower and make the way down steeper. <kbd>F</kbd> lowers them to 15° and then 30°.
+- **Trim:** takes the force out of the yoke. Set the speed first, then trim until the aircraft holds it by itself.
+
+With **Relaxed** and **Assisted** the co-pilot sets propeller, mixture, cowl flaps and trim.
+
+## Checklists
+
+The same lists are in the cockpit: press <kbd>2</kbd>. There they tick themselves as you go, and a click on a line shows you the control.
+
+{CARDINAL_CHECKLISTS.filter((c) => !c.emergency).map((c) => (
+  <details>
+    <summary>{c.name}</summary>
+    <Table label={c.name} rows={c.items.map((i) => [i.what, i.want])} />
+  </details>
+))}
+
+### For trouble
+
+{CARDINAL_CHECKLISTS.filter((c) => c.emergency).map((c) => (
+  <details>
+    <summary>{c.name}</summary>
+    <Table label={c.name} rows={c.items.map((i) => [i.what, i.want])} />
+  </details>
+))}

@@ -1,0 +1,66 @@
+---
+layout: ../../layouts/HandbookLayout.astro
+title: How things work
+description: The co-pilot, the air, the weather, the picture, and what is stored.
+---
+
+import Table from '../../components/Table.astro';
+
+## The co-pilot
+
+The aircraft always flies by the same physics. Help only moves the controls for you, or picks a gentler day.
+
+<Table
+  label="Levels of help"
+  head={['Help', 'Relaxed', 'Assisted', 'Real']}
+  rows={[
+    ['Works the pedals', 'yes', 'yes', 'no'],
+    ['Holds nose and bank', 'yes', 'yes', 'no'],
+    ['Levels the wings', 'always', 'with keys', 'never'],
+    ['Guards against stalls and too much speed', 'firmly', 'gently', 'not at all'],
+    ['No steep bank or nose', 'yes', 'no', 'no'],
+    ['Softer gusts, less wind', 'yes', 'no', 'no'],
+    ['Sets propeller and cowl flaps', 'yes', 'yes', 'no'],
+  ]}
+/>
+
+Each line can be switched by itself. In flight <kbd>L</kbd> goes to the next level.
+
+## Why it flies
+
+The wing is worked out in strips, many times a second: how fast the air meets each one and at what angle. Lift, drag, the stall and the turn all come from that, and so do the small things. A gust lifts one wing first. Close to the ground the wing carries more. At full power and low speed the nose pulls to the left.
+
+## Air that moves
+
+Press <kbd>B</kbd> to see it: orange threads rise, blue ones sink.
+
+- **Wind** is weak near the ground and stronger higher up. Take off and land against it: the map shows the headwind for each runway.
+- **Warm air** rises under growing clouds and sinks between them.
+- **Hills** push the air up on one side and leave it rough on the other.
+- **Showers and storms** bring hard gusts. Air rushes down below them and spreads over the ground.
+
+## Weather
+
+Twelve kinds of sky are ready, or you set wind, clouds and rain yourself. **Live weather** asks Open-Meteo for the weather at the place of the flight, and again every 15 minutes. Clouds are then as many and as high as outside, but stand in other places.
+
+Cold clouds can bring ice, on the wings and in the carburetor. With **Relaxed** and **Assisted** the co-pilot pulls the carburetor heat in time; with **Real** that is up to you.
+
+## Places
+
+The Bay has twelve airports with all their runways. The ground comes from aerial pictures and measured heights, and buildings, roads, bridges and trees stand where they stand in truth.
+
+<kbd>[</kbd> and <kbd>]</kbd> move the sun. At night the streets, windows and runways light up, and your landing light comes on by itself.
+
+## Smooth or rich
+
+The simulator watches how long each picture takes and lowers fine detail before the flight begins to stutter. **Rich, 30 fps** in the settings shows more at half the frame rate. <kbd>I</kbd> shows the measurements.
+
+## What is stored
+
+Maps you have flown over stay on your computer, so that they load faster and also work without a connection. **Settings, Saved data** shows how much it is and removes it. <kbd>K</kbd> saves the last 20 minutes of a flight to a file. Nothing of this is sent anywhere; the [privacy notes](../../about/#privacy) say it in detail.
+
+## If something does not work
+
+- **The picture is missing or very slow:** use a current version of Chrome or Edge on a computer, and close other heavy pages.
+- **No sound:** press <kbd>O</kbd>, and look at the volume in the settings.
+- **The mouse does not fly:** press <kbd>N</kbd>, then click once into the picture.

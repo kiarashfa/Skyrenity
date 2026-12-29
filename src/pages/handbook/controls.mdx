@@ -1,0 +1,44 @@
+---
+layout: ../../layouts/HandbookLayout.astro
+title: Controls
+description: Every key, the mouse, controllers and joysticks.
+---
+
+import Table from '../../components/Table.astro';
+import { KEYS, KEYS_COCKPIT, KEYS_REAL, MOUSE, MOUSE_AIM, MOUSE_YOKE, PAD } from '../../data/keys.ts';
+
+You can mix everything: keys, mouse, controller and joystick work side by side.
+
+## Keys
+
+<Table label="Keys" rows={KEYS} />
+
+Three more pairs work when the co-pilot leaves trim and engine to you, as with **Real**:
+
+<Table label="Keys for trim and engine" rows={KEYS_REAL} />
+
+## In the cockpit
+
+<Table label="Keys and mouse in the cockpit" rows={KEYS_COCKPIT} />
+
+## Mouse
+
+Choose **Fly with: Mouse** in the settings, or press <kbd>N</kbd> in flight. The aircraft then flies to where you point.
+
+<Table label="Mouse" rows={[...MOUSE_AIM, ...MOUSE]} />
+
+Without the help that holds nose and bank, the mouse is the yoke itself:
+
+<Table label="Mouse as a yoke" rows={MOUSE_YOKE} />
+
+## Controller
+
+A controller with the usual layout joins in as soon as you press one of its buttons. In the menus the left stick or the pad chooses, the bottom button opens, and the right one goes back.
+
+<Table label="Controller" rows={PAD} />
+
+## Joystick, yoke, throttle and pedals
+
+Open **Settings, Controls, Joystick, yoke, throttle and pedals**. Choose **Set** beside a control and move it the way the page asks. Each axis can be reversed, made calmer in the middle, and given a zone where nothing happens. The set-up can be saved to a file and loaded on another computer.
+
+So far this was tried with simulated devices only. If yours does not work, please [tell us](https://github.com/kiarashfa/Skyrenity/issues).

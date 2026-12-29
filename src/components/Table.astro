@@ -1,0 +1,34 @@
+---
+interface Props {
+  /** Names of the columns; without them the first column speaks for itself. */
+  head?: readonly string[];
+  rows: readonly (readonly string[])[];
+  /** What the table is about, for screen readers. */
+  label: string;
+}
+const { head, rows, label } = Astro.props;
+---
+
+<div class="wide" role="region" aria-label={label} tabindex="0">
+  <table>
+    {head && (
+      <thead>
+        <tr>
+          {head.map((h) => (
+            <th scope="col">{h}</th>
+          ))}
+        </tr>
+      </thead>
+    )}
+    <tbody>
+      {rows.map(([first, ...rest]) => (
+        <tr>
+          <th scope="row">{first}</th>
+          {rest.map((cell) => (
+            <td>{cell}</td>
+          ))}
+        </tr>
+      ))}
+    </tbody>
+  </table>
+</div>

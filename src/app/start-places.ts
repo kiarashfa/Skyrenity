@@ -27,7 +27,8 @@ export const STARTS: Record<StartPlace, Start> = {
     flying: { calibrated: 52, climb: 0, flaps: 0 },
   },
   final: {
-    at: geoDeg(37.594, -122.312, 230),
+    // On a path of three degrees that crosses the edge of the pavement at about 65 ft.
+    at: geoDeg(37.594, -122.312, 250),
     heading: 298 * DEG,
     flying: { calibrated: 36, climb: -1.9, flaps: 0.5 },
   },

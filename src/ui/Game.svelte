@@ -891,6 +891,7 @@
       {/if}
       {#if paused}
         <Pause
+          {base}
           {hour}
           {weather}
           help={prefs.help}

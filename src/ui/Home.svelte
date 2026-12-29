@@ -14,6 +14,7 @@
   const TEXTS = {
     fly: 'Anywhere around San Francisco Bay, any hour, any weather',
     settings: 'Picture, sound, controls and help from the co-pilot',
+    handbook: 'Your first flight, all controls, and how things work',
     about: 'Where the maps come from, and what is stored',
   };
   let over = $state<keyof typeof TEXTS>('fly');
@@ -49,6 +50,7 @@
     >
       Settings
     </button>
+    <a href={`${base}handbook/`} class:on={over === 'handbook'} {...pick('handbook')}>Handbook</a>
     <a href={`${base}about/`} class:on={over === 'about'} {...pick('about')}>About</a>
   </nav>
   <p class="text">{TEXTS[over]}</p>

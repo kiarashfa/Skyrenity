@@ -1,6 +1,6 @@
 # Skyrenity
 
-A free, non-commercial flight simulator that runs in a web browser. In this early version you take off, fly and land a Cessna 177B Cardinal over San Francisco Bay, at any hour and in any weather: real terrain, cities, twelve airports, volumetric clouds, wind and storms, a detailed cockpit and sound made live from the flight itself.
+A free, non-commercial flight simulator that runs in a web browser. In this early version you take off, fly and land a Cessna 177B Cardinal over San Francisco Bay, at any hour and in any weather: real terrain, cities, twelve airports, volumetric clouds, wind and storms, and sound made live from the flight itself. The cockpit works: cold start by checklist, radio navigation with real stations, autopilot, moving map and failures to practice.
 
 **Site:** https://kiarashfa.github.io/Skyrenity/
 

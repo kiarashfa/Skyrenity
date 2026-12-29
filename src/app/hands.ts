@@ -88,6 +88,8 @@ export class Hands {
   /** The plunger of the primer: out and on its way in again, seconds. */
   private stroke = 0;
   readonly controls: Record<ControlPart, Control>;
+  /** What a hand has just moved, for the sound; whoever listens takes it away. */
+  readonly touched: ControlPart[] = [];
 
   constructor(
     private readonly of: {
@@ -559,6 +561,7 @@ export class Hands {
     const c = this.controls[part];
     if (c.coPilot?.()) return Hands.TAKEN;
     c.write(v);
+    if (this.touched.length < 20) this.touched.push(part);
     return null;
   }
 

@@ -1,8 +1,17 @@
 import type { Cues, Tone, VoiceData } from './cues.ts';
+import type { Knock } from './knock.ts';
+import type { Note } from './speaker.ts';
 import { Synth } from './synth.ts';
 
 /** What the page sends to the audio thread. */
-export type SoundMessage = { cues?: Cues; tone?: Tone; volume?: number; end?: true };
+export interface SoundMessage {
+  cues?: Cues;
+  knocks?: Knock[];
+  notes?: Note[];
+  tone?: Tone;
+  volume?: number;
+  end?: true;
+}
 
 // The browser offers these only inside its audio thread, so the usual types do not know them.
 declare const sampleRate: number;
@@ -22,6 +31,8 @@ class AircraftSound extends AudioWorkletProcessor {
       if (data.volume !== undefined) this.synth.volume = data.volume;
       if (data.tone) this.synth.tone = data.tone;
       if (data.cues) this.synth.cue(data.cues);
+      if (data.knocks) this.synth.knock(data.knocks);
+      if (data.notes) this.synth.play(data.notes);
       if (data.end) this.alive = false;
     };
   }

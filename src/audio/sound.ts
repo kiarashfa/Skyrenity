@@ -1,4 +1,6 @@
 import type { Cues, Tone, VoiceData } from './cues.ts';
+import type { Knock } from './knock.ts';
+import type { Note } from './speaker.ts';
 import type { SoundMessage } from './worklet.ts';
 import workletAddress from './worklet.ts?worker&url';
 
@@ -65,6 +67,16 @@ export class Sound {
   /** While the browser holds the sound back, nothing is sent that would pile up. */
   cue(cues: Cues): void {
     if (this.context.state === 'running') this.send({ cues });
+  }
+
+  /** Controls that have just moved. */
+  knock(knocks: Knock[]): void {
+    if (knocks.length && this.context.state === 'running') this.send({ knocks });
+  }
+
+  /** Tones for the speaker in the roof; an empty list silences it. */
+  play(notes: Note[]): void {
+    if (this.context.state === 'running') this.send({ notes });
   }
 
   setTone(tone: Tone): void {

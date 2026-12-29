@@ -62,7 +62,8 @@ describe('the sound itself', () => {
         const x = play(at, s.seconds ? s.seconds / 8 : 0.2, undefined, 0.4);
         expect(x.every(Number.isFinite), s.id).toBe(true);
         expect(Math.max(...x.map(Math.abs)), s.id).toBeLessThan(0.97);
-        expect(loudness(x), s.id).toBeGreaterThan(-52);
+        // Nothing of a dark cockpit is heard outside.
+        if (s.id !== 'dark') expect(loudness(x), s.id).toBeGreaterThan(-52);
       }
     }
   });

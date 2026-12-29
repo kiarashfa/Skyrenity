@@ -1,4 +1,5 @@
 import { type Cues, restingCues } from './cues.ts';
+import type { KnockName } from './knock.ts';
 
 /** A flight in a few numbers, for listening without flying. */
 export interface Sounding {
@@ -15,6 +16,11 @@ export interface Sounding {
   weight: number;
   rough: number;
   rain: number;
+  starter: number;
+  flapMotor: number;
+  pump: number;
+  gyros: number;
+  turnGyro: number;
 }
 
 const still: Sounding = {
@@ -29,6 +35,11 @@ const still: Sounding = {
   weight: 0,
   rough: 0,
   rain: 0,
+  starter: 0,
+  flapMotor: 0,
+  pump: 0,
+  gyros: 1,
+  turnGyro: 1,
 };
 
 /** Pull and slipstream follow roughly from engine and speed. */
@@ -64,6 +75,31 @@ const ramp = (t: number, from: number, to: number) =>
   Math.max(0, Math.min(1, (t - from) / (to - from)));
 
 export const SCENES: Scene[] = [
+  {
+    id: 'start',
+    name: 'Starting the engine',
+    text: 'Master switch, pump, primer, key',
+    at: { ...still, rpm: 0, intake: 1, weight: 1, gyros: 0, turnGyro: 0 },
+    seconds: 19,
+    change(t, c) {
+      c.turnGyro = 1 - Math.exp(-Math.max(0, t - 1) / 2.5);
+      c.pump = t > 3 && t < 5 ? 1 : 0;
+      c.starter = t > 9 && t < 11.4 ? 0.9 : 0;
+      const turns = 150 * ramp(t, 9, 9.4);
+      c.rpm = t < 11.2 ? turns : turns + 950 * ramp(t, 11.2, 12) - 350 * ramp(t, 12.5, 14.5);
+      c.burning = t > 11.2 ? 1 : 0;
+      c.intake = t > 11.2 ? 0.4 : 1;
+      c.gyros = 0.8 * ramp(t, 11.2, 19);
+      c.tipMach = (c.rpm * Math.PI * 1.93) / 60 / 340;
+      c.wash = 6 * ramp(t, 11.2, 12);
+    },
+  },
+  {
+    id: 'dark',
+    name: 'Cockpit without engine',
+    text: 'For switches, pump and gyros',
+    at: { ...still, rpm: 0, intake: 1, weight: 1, gyros: 0, turnGyro: 1 },
+  },
   { id: 'idle', name: 'Idle', text: 'Standing, 700 rpm', at: { ...still, weight: 1 } },
   {
     id: 'taxi',
@@ -162,6 +198,24 @@ export const SCENES: Scene[] = [
     },
   },
 ];
+
+/** Controls that move in a scene: seconds from the start. */
+export const MOVES: Record<string, [number, KnockName][]> = {
+  start: [
+    [1, 'master'],
+    [1.02, 'relay'],
+    [1.5, 'master'],
+    [3, 'rocker'],
+    [5, 'rocker'],
+    [6, 'primer'],
+    [7, 'primer'],
+    [8.2, 'key'],
+    [8.5, 'key'],
+    [8.8, 'key'],
+    [9, 'pinion'],
+    [11.4, 'key'],
+  ],
+};
 
 /** Blows in the moving scenes: seconds from the start, and sink speed in m/s. */
 export const BLOWS: Record<string, [number, number][]> = {

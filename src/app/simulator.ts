@@ -84,6 +84,7 @@ import { type FailureView, Trouble } from './trouble.ts';
 import type { FailureRate } from '../data/aircraft/cessna-177b-failures.ts';
 import type { Circuit } from '../sim/systems/data.ts';
 import type { FailureName } from '../sim/systems/failures.ts';
+import { CabinSounds } from './cabin-sounds.ts';
 import { GpsUnit } from './gps-unit.ts';
 import { Hands } from './hands.ts';
 import { StartUp } from './start-up.ts';
@@ -312,6 +313,7 @@ export class Simulator {
   private readonly ears = new Ears();
   private readonly hearing = loadSettings();
   private sound: Sound | null = null;
+  private readonly cabin: CabinSounds;
   private sounding: Promise<Sound | null> | null = null;
   private now: Moment;
   private before: Moment;
@@ -381,6 +383,15 @@ export class Simulator {
       switches.gps ?? 'dash',
     );
     this.hands = this.handed();
+    this.cabin = new CabinSounds({
+      hands: this.hands,
+      systems: this.systems,
+      avionics: this.avionics,
+      side: (part) => {
+        const at = this.view.cockpit.middle(part);
+        return at ? limit((at.x - AIRCRAFT.eye.y) / 0.55, 1) : 0;
+      },
+    });
     const scene = switches.bench ? SCENES[switches.bench] : undefined;
     const start = STARTS[begin.place];
     this.now = scene
@@ -925,6 +936,7 @@ export class Simulator {
     this.handLevers();
     if (!flying) wish.propeller = wish.cowlFlaps = 1;
     this.aimAhead();
+    this.cabin.reset(model);
     this.recorder.note('start', `${this.begin.place}, ${helpName(assist.help)}`);
   }
 
@@ -1394,6 +1406,11 @@ export class Simulator {
       const right = rotate(look, { x: 1, y: 0, z: 0 });
       cues.side = (thunder.x * right.x + thunder.z * right.z) / thunder.way;
     }
+    this.cabin.update(this.model, cues, still ? 0 : dt);
+    this.sound.knock(this.cabin.knocks.splice(0));
+    const { notes } = this.cabin;
+    if (notes) this.sound.play(notes);
+    this.cabin.notes = null;
     this.sound.cue(cues);
   }
 

@@ -2,8 +2,11 @@ import { AirVoice } from './air.ts';
 import { type Cues, plainTone, restingCues, type Tone, type VoiceData } from './cues.ts';
 import { EngineVoice } from './engine.ts';
 import { GroundVoice } from './ground.ts';
+import { type Knock, KnockVoice } from './knock.ts';
+import { MotorVoice } from './motors.ts';
 import { Noise, Resonance, Soft, Way } from './parts.ts';
 import { PropellerVoice } from './propeller.ts';
+import { type Note, SpeakerVoice } from './speaker.ts';
 import { WeatherVoice } from './weather.ts';
 
 const SOUND_SPEED = 340;
@@ -42,6 +45,9 @@ export class Synth {
   private readonly air: AirVoice;
   private readonly ground: GroundVoice;
   private readonly weather: WeatherVoice;
+  private readonly knocks: KnockVoice;
+  private readonly motors: MotorVoice;
+  private readonly speaker: SpeakerVoice;
   private readonly room: Resonance[];
   private readonly wall: Soft[];
   private readonly boom: Resonance;
@@ -69,6 +75,9 @@ export class Synth {
     this.air = new AirVoice(rate, data, noise);
     this.ground = new GroundVoice(rate, noise);
     this.weather = new WeatherVoice(rate, noise);
+    this.knocks = new KnockVoice(rate, noise);
+    this.motors = new MotorVoice(rate, noise);
+    this.speaker = new SpeakerVoice(rate);
     this.room = data.cabin.map(([hz, sharp]) => new Resonance(rate).set(hz, sharp));
     this.wall = [new Soft(rate), new Soft(rate)];
     this.boom = new Resonance(rate).set(85, 0.75);
@@ -84,6 +93,14 @@ export class Synth {
     if (next.impact > 0) this.ground.strike(next.impact);
     if (next.thunder > 0) this.weather.thunder.strike(next.thunder, next.flash, next.side);
     this.goal = next;
+  }
+
+  knock(knocks: Knock[]): void {
+    for (const k of knocks) this.knocks.strike(k, this.tone.clickPitch);
+  }
+
+  play(notes: Note[]): void {
+    this.speaker.play(notes);
   }
 
   private heard(back: number): number {
@@ -121,6 +138,11 @@ export class Synth {
     const steady = 1 / (1 + 0.8 * tone.calm * this.used);
     // Never brought up with the quiet moments: soft at idle, and still heard at full power.
     const hornLoud = (0.13 * tone.warning) / this.lift;
+    // Clicks and tones are as loud with the engine running; in a quiet cabin they grow only a little.
+    const near = 1 / this.lift ** 0.75;
+    const clickLoud = 0.65 * tone.clicks * near;
+    const motorLoud = 0.12 * tone.motors * near;
+    const signalLoud = 0.075 * tone.signals * near;
     const loudAtEnd = this.volume * now.awake * this.lift;
     if (loudAtEnd < 1e-5 && this.loud < 1e-5) {
       this.loud = 0;
@@ -132,8 +154,9 @@ export class Synth {
     propeller.set(now);
     air.set(now, tone);
     ground.set(now, tone);
-    const { weather } = this;
+    const { weather, knocks, motors, speaker } = this;
     weather.set(now, tone);
+    motors.set(now);
     for (const w of this.wall) w.set(1250 * tone.cabin);
     if (this.ways?.block !== n) {
       const way = () => new Way(this.rate, n, SOUND_SPEED, FARTHEST);
@@ -174,6 +197,9 @@ export class Synth {
       air.run();
       ground.run();
       weather.run();
+      knocks.run();
+      motors.run(engine.crank);
+      speaker.run();
       const thump = ground.thump * tone.thump;
       const squeal = ground.squeal * tone.squeal;
 
@@ -184,6 +210,8 @@ export class Synth {
         0.45 * air.outside * tone.wind +
         0.1 * air.shaking * tone.buffet +
         0.05 * air.horn * tone.warning +
+        0.08 * motors.starter * tone.starter +
+        0.03 * motors.motors * tone.motors +
         0.3 * ground.roll +
         0.3 * squeal +
         0.35 * thump;
@@ -209,6 +237,8 @@ export class Synth {
       const dull =
         (sung + 0.09 * propeller.rush * tone.propeller) * steady +
         0.5 * ground.roll +
+        0.075 * motors.starter * tone.starter +
+        motorLoud * motors.motors +
         0.3 * air.shaking * tone.buffet;
       const wallLeft = this.wall[0]!.run(dull + 0.3 * steady * aside);
       const wallRight = this.wall[1]!.run(dull - 0.3 * steady * aside);
@@ -216,18 +246,33 @@ export class Synth {
       const middle = boom + 0.02 * engine.clatter * tone.machinery + 0.6 * thump + 0.3 * squeal;
       const wind = 0.3 * tone.wind * steady;
       const horn = hornLoud * air.horn;
+      const extra = 0.0042 * motors.gyros * tone.gyros * steady + signalLoud * speaker.out;
 
       const cabin = CABIN * inside;
       // Heard where the listener is, not where the aircraft is. The cabin keeps half of it out.
       const roll = tone.thunder * (0.75 - 0.35 * inside);
       const around = weather.outside * (1 - inside);
       const l =
-        (wallLeft + middle + wind * air.left + weather.left + horn) * cabin +
+        (wallLeft +
+          middle +
+          wind * air.left +
+          weather.left +
+          horn +
+          extra +
+          clickLoud * knocks.left) *
+          cabin +
         there * (1 - 0.65 * Math.max(0, pan)) +
         weather.thunder.left * roll +
         around;
       const r =
-        (wallRight + middle + wind * air.right + weather.right + 0.45 * horn) * cabin +
+        (wallRight +
+          middle +
+          wind * air.right +
+          weather.right +
+          0.45 * horn +
+          extra +
+          clickLoud * knocks.right) *
+          cabin +
         there * (1 + 0.65 * Math.min(0, pan)) +
         weather.thunder.right * roll +
         around;

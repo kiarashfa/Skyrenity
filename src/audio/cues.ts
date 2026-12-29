@@ -37,6 +37,14 @@ export interface Cues {
   slide: number;
   /** Sink speed of a wheel that has just met the ground, m/s; 0 at all other times. */
   impact: number;
+  /** How hard the starter turns the engine, 0 to 1. */
+  starter: number;
+  /** Speed of the flap motor and of the electric fuel pump, 0 to 1. */
+  flapMotor: number;
+  pump: number;
+  /** Speed of the gyros that air drives and of the electric one, 0 to 1. */
+  gyros: number;
+  turnGyro: number;
   /** The listener sits in the cabin (1) or stands outside (0). */
   inside: number;
   /** Way of the sound to a listener outside, straight and by way of the ground, m. */
@@ -77,6 +85,11 @@ export const restingCues = (): Cues => ({
   brake: 0,
   slide: 0,
   impact: 0,
+  starter: 0,
+  flapMotor: 0,
+  pump: 0,
+  gyros: 0,
+  turnGyro: 0,
   inside: 0,
   distance: 12,
   echo: 14,
@@ -132,6 +145,15 @@ export interface Tone {
   lift: number;
   /** How much a steady noise in the cabin fades, as it does once one is used to it. */
   calm: number;
+  /** Switches and levers: loudness, and dull or bright. */
+  clicks: number;
+  clickPitch: number;
+  starter: number;
+  /** Flap motor and fuel pump. */
+  motors: number;
+  gyros: number;
+  /** Tones of stations and of the moving map. */
+  signals: number;
   warningPitch: number;
 }
 
@@ -158,6 +180,12 @@ export const plainTone = (): Tone => ({
   windPitch: 1,
   lift: 1,
   calm: 1,
+  clicks: 1,
+  clickPitch: 1,
+  starter: 1,
+  motors: 1,
+  gyros: 1,
+  signals: 1,
   warningPitch: 1,
 });
 

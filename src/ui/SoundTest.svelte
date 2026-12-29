@@ -1,7 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { plainTone, readTone, type Tone } from '../audio/cues.ts';
-  import { BLOWS, type Scene, SCENES, type Sounding, soundingCues } from '../audio/scenes.ts';
+  import type { Knock, KnockName } from '../audio/knock.ts';
+  import { morse, type Note } from '../audio/speaker.ts';
+  import {
+    BLOWS,
+    MOVES,
+    type Scene,
+    SCENES,
+    type Sounding,
+    soundingCues,
+  } from '../audio/scenes.ts';
   import { loadSettings, loadTone, saveSettings, saveTone } from '../audio/settings.ts';
   import { Sound } from '../audio/sound.ts';
   import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
@@ -65,6 +74,35 @@
         { id: 'thump', name: 'Landing blow', ask: 'Wheels meeting the ground' },
       ],
     },
+    {
+      name: 'Cockpit',
+      rows: [
+        { id: 'clicks', name: 'Switches and levers', ask: 'Loudness of everything a hand moves' },
+        { id: 'clickPitch', name: 'Color of the switches', ask: 'Left dull, right bright' },
+        { id: 'starter', name: 'Starter', ask: 'Electric motor that turns the engine' },
+        { id: 'motors', name: 'Small motors', ask: 'Flaps and fuel pump' },
+        { id: 'gyros', name: 'Gyros', ask: 'Fine whine, heard with the engine off' },
+        { id: 'signals', name: 'Signals', ask: 'Morse code of stations, tones of the GPS' },
+      ],
+    },
+  ];
+  const switches: { id: KnockName; name: string; side: number }[] = [
+    { id: 'rocker', name: 'Switch', side: -0.1 },
+    { id: 'master', name: 'Master switch', side: -0.2 },
+    { id: 'key', name: 'Ignition key', side: -0.2 },
+    { id: 'toggle', name: 'Autopilot switch', side: 0.5 },
+    { id: 'button', name: 'Push button', side: 0.5 },
+    { id: 'detent', name: 'Radio knob', side: 0.5 },
+    { id: 'soft', name: 'Smooth knob', side: 0 },
+    { id: 'pop', name: 'Breaker pops out', side: 1 },
+    { id: 'push', name: 'Breaker goes in', side: 1 },
+    { id: 'pull', name: 'Pull knob', side: 0.4 },
+    { id: 'notch', name: 'Flap lever', side: 0.8 },
+    { id: 'valve', name: 'Fuel selector', side: 0.5 },
+    { id: 'primer', name: 'Primer', side: -0.4 },
+    { id: 'ratchet', name: 'Parking brake', side: -0.2 },
+    { id: 'relay', name: 'Battery relay', side: 0.4 },
+    { id: 'pinion', name: 'Starter engages', side: 0 },
   ];
   type Part = Row<keyof Sounding> & { most: number; least?: number; show: (v: number) => string };
   const percent = (v: number) => `${(v * 100).toFixed(0)}%`;
@@ -99,6 +137,11 @@
     },
     { id: 'rough', name: 'Grass', ask: '', most: 1, show: percent },
     { id: 'rain', name: 'Rain', ask: '', most: 1, show: percent },
+    { id: 'starter', name: 'Starter', ask: '', most: 1, show: percent },
+    { id: 'flapMotor', name: 'Flap motor', ask: '', most: 1, show: percent },
+    { id: 'pump', name: 'Fuel pump', ask: '', most: 1, show: percent },
+    { id: 'gyros', name: 'Vacuum gyros', ask: '', most: 1, show: percent },
+    { id: 'turnGyro', name: 'Electric gyro', ask: '', most: 1, show: percent },
   ];
 
   let playing = $state(false);
@@ -114,6 +157,9 @@
   let blow = 0;
   /** Distance of the next thunder, m. */
   let flash = 0;
+  /** Controls that move, and tones, with the next picture. */
+  let knocks: Knock[] = [];
+  let notes: Note[] | null = null;
   let begun = 0;
   let frame = 0;
   const changed = $derived(
@@ -155,12 +201,19 @@
       const t = ((now - begun) / 1000) % scene.seconds;
       scene.change(t, cues);
       for (const [at, sink] of BLOWS[scene.id] ?? []) if (last < at && t >= at) cues.impact = sink;
+      for (const [at, name] of MOVES[scene.id] ?? []) {
+        if (last < at && t >= at) knocks.push({ name, loud: 1, side: 0 });
+      }
       last = t;
     }
     if (blow) cues.impact = blow;
     blow = 0;
     if (flash) Object.assign(cues, { thunder: 1, flash, side: Math.random() * 1.6 - 0.8 });
     flash = 0;
+    sound.knock(knocks);
+    knocks = [];
+    if (notes) sound.play(notes);
+    notes = null;
     sound.cue(cues);
     draw();
   }
@@ -316,6 +369,37 @@
   >
 </div>
 
+<p>Switches and levers, as heard in the cabin:</p>
+<div class="bar tight">
+  {#each switches as s (s.id)}
+    <button
+      type="button"
+      class="plain"
+      disabled={!playing || !inside}
+      onclick={() => knocks.push({ name: s.id, loud: 1, side: s.side })}>{s.name}</button
+    >
+  {/each}
+</div>
+<div class="bar">
+  <span>Signals:</span>
+  <button
+    type="button"
+    class="plain"
+    disabled={!playing || !inside}
+    onclick={() => (notes = morse('SFO'))}>SFO in Morse code</button
+  >
+  <button
+    type="button"
+    class="plain"
+    disabled={!playing || !inside}
+    onclick={() =>
+      (notes = [
+        [0, 0.07, 2050, 0.7],
+        [0.14, 0.07, 2050, 0.7],
+      ])}>GPS, turn ahead</button
+  >
+</div>
+
 <h2>Shape the sound</h2>
 <p class="quiet">
   100% is the sound as it was built. Your changes also count for flights in this browser.
@@ -376,6 +460,9 @@
     gap: 0.6rem 1.5rem;
     align-items: center;
     margin: 1rem 0;
+  }
+  .tight {
+    gap: 0.5rem;
   }
   canvas {
     width: 100%;

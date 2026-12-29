@@ -13,6 +13,19 @@ const FONT = "'Helvetica Neue', Arial, sans-serif";
 const INK = '#f2f3f4';
 const QUIET = '#a5adb8';
 const WAY = '#ea55ee';
+/** Where the satellites stand: direction, degrees, and share of the way from overhead to the horizon. */
+const SKY = [
+  [40, 0.35],
+  [205, 0.55],
+  [310, 0.72],
+  [120, 0.68],
+  [262, 0.25],
+  [75, 0.86],
+  [170, 0.88],
+  [345, 0.4],
+] as const;
+/** The strip that tells about a turn, right of the title of a list. */
+const STRIP = { x: 200, y: BAR + 6, w: 380, h: 32 };
 
 export interface MapPlace {
   id: string;
@@ -50,6 +63,10 @@ export interface GpsView {
   /** The map, or the lines of a list with its title. */
   list: { title: string; lines: Line[]; empty: string } | null;
   keys: Key[];
+  /** While it looks for its position there is no map: how well each satellite is heard, 0 to 1. */
+  search: { signals: number[]; count: number; needed: number } | null;
+  /** A turn or the end of the plan is close. */
+  alert: { text: string; lit: boolean } | null;
   map: {
     here: Geo;
     /** Direction at the top, true, rad. */
@@ -107,6 +124,7 @@ export class GpsScreen {
     this.dark = false;
     c.save();
     if (view.list) this.drawList(view.list);
+    else if (view.search) this.drawSearch(view.search);
     else this.drawMap(view.map, view.keys.length > 0);
     c.restore();
     c.fillStyle = view.list ? '#12161c' : 'rgba(9, 12, 16, 0.86)';
@@ -117,6 +135,14 @@ export class GpsScreen {
       write(c, text, x, 39, 27, INK);
     });
     for (const key of view.keys) drawKey(c, key);
+    if (view.alert) {
+      const { text, lit } = view.alert;
+      c.fillStyle = lit ? WAY : 'rgba(9, 12, 16, 0.86)';
+      round(c, STRIP.x, STRIP.y, STRIP.w, STRIP.h, 7);
+      c.fill();
+      const ink = lit ? '#14060f' : '#ff9bff';
+      write(c, text, STRIP.x + STRIP.w / 2, STRIP.y + STRIP.h / 2 + 1, 22, ink, true, 'center');
+    }
     this.texture.needsUpdate = true;
   }
 
@@ -141,6 +167,38 @@ export class GpsScreen {
       c.restore();
       write(c, l.far, x + 420, middle, 20, INK, true, 'right');
       write(c, l.way, x + 486, middle, 20, QUIET, false, 'right');
+    });
+  }
+
+  /** The sky with its satellites on the left, and how well each one is heard on the right. */
+  private drawSearch({ signals, count, needed }: NonNullable<GpsView['search']>): void {
+    const c = this.pen;
+    c.fillStyle = '#0c0f14';
+    c.fillRect(0, 0, W, H);
+    write(c, 'Looking for satellites', 16, BAR + 24, 22, INK);
+    write(c, `${count} of ${needed}`, W - 16, BAR + 24, 22, INK, true, 'right');
+    const [x0, y0, r] = [130, 216, 92];
+    c.strokeStyle = '#3d4754';
+    c.lineWidth = 1.5;
+    for (const share of [1, 0.5]) {
+      c.beginPath();
+      c.arc(x0, y0, r * share, 0, 7);
+      c.stroke();
+    }
+    write(c, 'N', x0, y0 - r + 11, 14, QUIET, true, 'center');
+    const color = (s: number) => (s >= 1 ? '#7fd88a' : s > 0 ? '#c9a94a' : '#3d4754');
+    const [left, low, wide] = [272, 292, 44];
+    signals.forEach((s, k) => {
+      const [way, out] = SKY[k]!;
+      const a = way * DEG;
+      c.fillStyle = color(s);
+      c.beginPath();
+      c.arc(x0 + Math.sin(a) * out * r, y0 - Math.cos(a) * out * r, 7, 0, 7);
+      c.fill();
+      // Low ones are heard less well.
+      const high = 4 + s * 150 * (1 - out * 0.45);
+      c.fillRect(left + k * wide, low - high, wide - 12, high);
+      write(c, String(k + 1), left + k * wide + 16, low + 14, 15, QUIET, false, 'center');
     });
   }
 

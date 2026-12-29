@@ -110,6 +110,128 @@ describe('satellite navigation', () => {
     expect(autopilot.on).toBe(true);
   });
 
+  /** Flies straight along a plan and notes every alert. */
+  function alongPlan(ids: string[], seconds: number) {
+    const gps = new Gps();
+    const [first, second] = ids.map(find);
+    const start = by(first!, 0, 3);
+    gps.step(start, { x: 0, y: 0, z: 55 });
+    for (const id of ids) gps.add(find(id));
+    const frame = new LocalFrame({ ...geoOf(first!.at), height: 0 });
+    const seen: { t: number; seconds: number | null; turn: number; to?: string }[] = [];
+    let [z, x] = [-3 * NM, 0];
+    const goal = second && frame.toLocal({ ...geoOf(second.at), height: 0 });
+    for (let t = 0; t < seconds; t += 0.1) {
+      // A quick turn as soon as the leg changes.
+      const turned = gps.index > 0 && goal;
+      const long = turned ? Math.hypot(goal.x - x, goal.z - z) : 1;
+      const v = turned
+        ? { x: ((goal.x - x) / long) * 55, y: 0, z: ((goal.z - z) / long) * 55 }
+        : { x: 0, y: 0, z: 55 };
+      [x, z] = [x + v.x * 0.1, z + v.z * 0.1];
+      gps.step(frame.toGeo({ x, y: 900, z }), v, true, 0.1);
+      const { alert } = gps;
+      if (alert) seen.push({ t, seconds: alert.seconds, turn: alert.turn, to: alert.to?.id });
+    }
+    return { gps, seen };
+  }
+
+  it('tells about a turn 20 seconds before it begins, and until it is flown', () => {
+    const { gps, seen } = alongPlan(['KSFO', 'KHWD'], 110);
+    const before = seen.filter((a) => a.seconds !== null);
+    const during = seen.filter((a) => a.seconds === null);
+    expect(before[0]!.seconds).toBeGreaterThan(19.5);
+    expect(before.at(-1)!.seconds).toBeLessThan(0.3);
+    expect(before.at(-1)!.t - before[0]!.t).toBeCloseTo(20, 0);
+    expect(before[0]!.to).toBe('KHWD');
+    // From south to east is to the left.
+    expect(before.every((a) => a.turn < -30 * DEG)).toBe(true);
+    expect(during[0]!.t).toBeGreaterThan(before.at(-1)!.t);
+    expect(during.at(-1)!.t - during[0]!.t).toBeCloseTo(5, 0);
+    expect(gps.index).toBe(1);
+    expect(gps.alert).toBeNull();
+  });
+
+  it('tells about the end of the plan and is quiet behind it', () => {
+    const { gps, seen } = alongPlan(['KSFO'], 130);
+    expect(seen[0]!.seconds).toBeGreaterThan(19.5);
+    expect(seen.at(-1)!.seconds).toBeLessThan(0.3);
+    expect(seen[0]!.to).toBeUndefined();
+    expect(gps.leg!.passed).toBe(true);
+    expect(gps.alert).toBeNull();
+  });
+
+  it('does not tell about a turn while it stands or flies away', () => {
+    const gps = new Gps();
+    const to = find('KSFO');
+    gps.step(by(to, 0, 0.3), still);
+    gps.add(to);
+    gps.step(by(to, 0, 0.3), still, true, 0.1);
+    expect(gps.alert).toBeNull();
+    gps.step(by(to, 0, 0.3), { x: 0, y: 0, z: -55 }, true, 0.1);
+    expect(gps.alert).toBeNull();
+  });
+
+  it('looks for satellites after a night, and only shortly after a break', () => {
+    const gps = new Gps();
+    const at = by(find('KSFO'), 0, 5);
+    const south = { x: 0, y: 0, z: 55 };
+    const search = () => {
+      let t = 0;
+      while (!gps.found && t < 100) {
+        gps.step(at, south, true, 0.1);
+        t += 0.1;
+      }
+      return t;
+    };
+    expect(gps.found).toBe(true);
+    gps.reset(true);
+    gps.step(at, south, true, 0.1);
+    expect([gps.found, gps.satellites, gps.speed]).toEqual([false, 0, 0]);
+    // A plan can be made before the position is known: its first leg begins where that is found.
+    gps.add(find('KSFO'));
+    expect([gps.plan.length, gps.leg]).toEqual([1, null]);
+    expect(search()).toBeCloseTo(18, 0);
+    expect(gps.satellites).toBe(4);
+    expect(gps.leg!.nm).toBeCloseTo(5, 1);
+    expect(gps.leg!.cross).toBeCloseTo(0, 3);
+    gps.step(at, south, false, 10);
+    expect([gps.found, gps.leg]).toEqual([false, null]);
+    expect(gps.plan).toHaveLength(1);
+    expect(search()).toBeCloseTo(3.6, 0);
+    expect(gps.leg).not.toBeNull();
+    gps.step(at, south, false, 90);
+    expect(search()).toBeCloseTo(18, 0);
+  });
+
+  it('keeps its position while the starter turns, and shows a flag while it has none', () => {
+    const model = new FlightModel(AIRCRAFT, flatWorld(), LOAD);
+    model.place(geoDeg(37.7, -122.3, 900), { heading: 1, pitch: 0, bank: 0 }, 55, 0, 2300);
+    const systems = new Systems(CARDINAL_SYSTEMS, FUEL);
+    systems.reset(model, true);
+    const avionics = new Avionics();
+    avionics.use(list);
+    avionics.reset(true);
+    avionics.source = 'gps';
+    avionics.gps.add(find('KSFO'));
+    systems.panel.battery = true;
+    const run = (seconds: number) => {
+      for (let t = 0; t < seconds; t += 1 / 60) {
+        systems.step(model, 1 / 60);
+        avionics.step(model, systems, 1 / 60);
+      }
+    };
+    run(5);
+    expect(avionics.gpsOn).toBe(true);
+    expect(avionics.indicators[0].good).toBe(false);
+    run(18);
+    expect(avionics.indicators[0].good).toBe(true);
+    systems.panel.starter = true;
+    run(5);
+    expect(systems.electrical.volts).toBeLessThan(12.5);
+    expect(avionics.gps.found).toBe(true);
+  });
+
   it('a unit in the panel goes dark without current', () => {
     const model = new FlightModel(AIRCRAFT, flatWorld(), LOAD);
     model.place(geoDeg(37.6, -122.3, 900), { heading: 1, pitch: 0, bank: 0 }, 55, 0, 2300);
@@ -190,6 +312,35 @@ describe('the unit in the cockpit', () => {
     }
     expect(seen.size).toBe(new Set(places.map((p) => p.id)).size);
     expect(gps.view().list!.lines.length).toBeGreaterThan(0);
+  });
+
+  it('shows the search in place of the map, and no distances until it is over', () => {
+    const { avionics, gps, tap } = unit();
+    avionics.gps.reset(true);
+    expect(gps.view().search).toMatchObject({ count: 0, needed: 4 });
+    tap('Nearest');
+    expect(gps.view().list!.lines).toEqual([]);
+    expect(gps.view().list!.empty).toContain('No position');
+    tap('Map');
+    tap('Direct to');
+    expect(gps.view().list!.lines[0]).toMatchObject({ far: '--.- nm', way: '---' });
+    avionics.gps.step(by(find('KSFO'), 0, 2), still, true, 19);
+    expect(gps.view().search).toBeNull();
+    expect(gps.view().list!.lines[0]!.far).toMatch(/^\d/);
+  });
+
+  it('says in words where the way goes on', () => {
+    const { avionics, gps } = unit();
+    const { gps: nav } = avionics;
+    const south = { x: 0, y: 0, z: 55 };
+    for (const id of ['KSFO', 'KHWD']) nav.add(find(id));
+    nav.step(by(find('KSFO'), 0, 1), south, true, 0.1);
+    expect(gps.view().alert!.text).toMatch(/^Turn left to 0\d\d° in \d+ s$/);
+    nav.step(by(find('KSFO'), 0, 0.02), south, true, 0.1);
+    expect(gps.view().alert).toMatchObject({ lit: true });
+    expect(gps.view().alert!.text).toMatch(/^Turn left to 0\d\d°$/);
+    nav.direct(find('KHWD'));
+    expect(gps.view().alert).toBeNull();
   });
 
   it('the portable one has its keys beside the screen', () => {

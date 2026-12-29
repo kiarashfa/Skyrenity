@@ -50,12 +50,12 @@ export class Avionics {
     for (const r of this.nav) r.use(stations);
   }
 
-  /** As a pilot leaves them: nothing engaged. */
-  reset(): void {
+  /** As a pilot leaves them: nothing engaged. In a dark aircraft the GPS was off as well. */
+  reset(dark = false): void {
     this.autopilot.off();
     this.distance = this.before = null;
     this.transponder.ident = 0;
-    this.gps.clear();
+    this.gps.reset(dark);
     this.source = 'nav';
   }
 
@@ -104,7 +104,7 @@ export class Avionics {
     const power = panel.starter ? 0 : electrical.power;
     const ground = (p: Geo) => model.world.groundHeight(p);
     this.gpsOn = this.gpsOwnBattery || electrical.power > 0.4;
-    this.gps.step(model.position, model.velocity);
+    this.gps.step(model.position, model.velocity, this.gpsOn, dt);
     this.nav.forEach((r, k) => {
       r.update(model.position, ground, power, dt);
       if (k === 0 && this.source === 'gps') this.lead(gyros.field.declination, dt);

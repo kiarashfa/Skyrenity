@@ -9,7 +9,7 @@ import {
 } from '../render/cockpit/gps-screen.ts';
 import { DEG } from '../sim/math/geo.ts';
 import type { Avionics } from '../sim/nav/avionics.ts';
-import { type Place, placesOf } from '../sim/nav/gps.ts';
+import { type Alert, NEEDED, type Place, placesOf } from '../sim/nav/gps.ts';
 import type { StationList } from '../sim/nav/stations.ts';
 import { geoOf, NM, wayTo } from '../sim/nav/waves.ts';
 
@@ -132,6 +132,7 @@ export class GpsUnit {
     const { gps } = this.avionics;
     if (this.page === 'plan') return gps.plan;
     if (this.page === 'direct') return this.places.toSorted((a, b) => a.id.localeCompare(b.id));
+    if (!gps.found) return [];
     const far = new Map(this.places.map((p) => [p, wayTo(geoOf(p.at), gps.here).over]));
     return this.places
       .filter((p) => p.kind === 'airport')
@@ -191,10 +192,18 @@ export class GpsUnit {
     ];
   }
 
+  /** What comes next, in words. */
+  private tell({ to, at, turn, seconds }: Alert, course: string): string {
+    const when = seconds === null ? '' : ` in ${Math.max(1, Math.ceil(seconds))} s`;
+    if (!to) return `${at.id}${when}`;
+    if (Math.abs(turn) < 10 * DEG) return `${to.id} next, ${course}${when}`;
+    return `Turn ${turn > 0 ? 'right' : 'left'} to ${course}${when}`;
+  }
+
   view(): GpsView {
     const { avionics } = this;
     const { gps } = avionics;
-    const { leg } = gps;
+    const { leg, found, alert } = gps;
     const north = this.north();
     const degrees = (a: number) =>
       `${String((Math.round((a - north) / DEG) + 720) % 360 || 360).padStart(3, '0')}°`;
@@ -213,8 +222,8 @@ export class GpsUnit {
       return {
         id: p.id,
         name: p.name,
-        far: `${far(way.over / NM)} nm`,
-        way: degrees(way.bearing + Math.PI),
+        far: found ? `${far(way.over / NM)} nm` : '--.- nm',
+        way: found ? degrees(way.bearing + Math.PI) : '---',
         lit: flown,
       };
     };
@@ -222,10 +231,10 @@ export class GpsUnit {
     return {
       on: avionics.gpsOn,
       fields: [
-        ['TO', leg?.to.id ?? '----'],
+        ['TO', gps.plan[gps.index]?.id ?? '----'],
         ['DIST nm', leg ? far(leg.nm) : '--.-'],
         ['COURSE', leg ? degrees(leg.course) : '---'],
-        ['SPEED kt', String(Math.round(gps.speed / 0.514444))],
+        ['SPEED kt', found ? String(Math.round(gps.speed / 0.514444)) : '---'],
         ['TIME', time(leg?.seconds)],
       ],
       list:
@@ -236,9 +245,17 @@ export class GpsUnit {
               lines: this.lines()
                 .slice(this.top, this.top + LINES)
                 .map(line),
-              empty: 'Empty. Add places from Nearest or Direct to.',
+              empty: found
+                ? 'Empty. Add places from Nearest or Direct to.'
+                : 'No position yet. It still looks for satellites.',
             },
       keys: this.keys(),
+      search: found ? null : { signals: gps.signals, count: gps.satellites, needed: NEEDED },
+      alert: alert && {
+        text: this.tell(alert, degrees(alert.course)),
+        // It blinks until the turn begins.
+        lit: alert.seconds === null || Math.floor(alert.seconds * 2) % 2 === 0,
+      },
       map: {
         here: gps.here,
         up: gps.track,

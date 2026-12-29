@@ -25,10 +25,31 @@ export interface Leg {
   passed: boolean;
 }
 
+/** What comes at the place ahead, told a little earlier. Directions are true, rad. */
+export interface Alert {
+  /** Where the way goes on, or null when the plan ends at `at`. */
+  to: Place | null;
+  at: Place;
+  course: number;
+  /** Change of course, right positive. */
+  turn: number;
+  /** Seconds until the turn begins, or null once it has begun. */
+  seconds: number | null;
+}
+
 /** Radius of a turn of three degrees a second for each m/s of speed, m. */
 const WIDE = 60 / Math.PI;
 /** A turn never begins earlier than this many seconds before a place. */
 const EARLY = 60;
+/** An alert comes this many seconds before a turn, and stays until the new course is this close, rad. */
+const WARNS = 20;
+const ROUND = 12 * (Math.PI / 180);
+/** Seconds of listening until each satellite is heard, and how many it takes to find a position. */
+const HEARD = [3, 6, 11, 18, 22, 27, 33, 41] as const;
+export const NEEDED = 4;
+/** After a short break, s, it still knows where the satellites are and is this much faster. */
+const BREAK = 60;
+const FASTER = 5;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** How long before a place the turn onto the next leg begins, m. `turn` is the change of course, rad. */
@@ -49,14 +70,39 @@ export class Gps {
   readonly here: Geo = { lat: 0, lon: 0, height: 0 };
   /** Where the leg that is flown now began. */
   from: Geo | null = null;
+  alert: Alert | null = null;
+  /** Seconds that it has listened for satellites, and that it was off before. */
+  private listened = Infinity;
+  private asleep = 0;
+  private turning = 0;
+
+  /** How well each satellite is heard, 0 to 1. */
+  get signals(): number[] {
+    return HEARD.map((s) => Math.max(0, Math.min(1, 1 + (this.listened - s) / 4)));
+  }
+
+  get satellites(): number {
+    return HEARD.filter((s) => s <= this.listened).length;
+  }
+
+  /** It knows where it is. */
+  get found(): boolean {
+    return this.satellites >= NEEDED;
+  }
+
+  /** Ready at once, or as after a night without current. */
+  reset(dark: boolean): void {
+    this.clear();
+    this.listened = dark ? 0 : Infinity;
+    this.asleep = dark ? Infinity : 0;
+  }
 
   /** Straight from here to a place. One of the plan goes on with the plan from there. */
   direct(place: Place): void {
     const known = this.plan.findIndex((p) => p.id === place.id && p.kind === place.kind);
     if (known < 0) this.plan.splice(0, Infinity, place);
     this.index = Math.max(0, known);
-    this.from = { ...this.here };
-    this.measure();
+    this.begin();
   }
 
   /** Puts a place at the end. The first one is flown to at once. */
@@ -72,41 +118,79 @@ export class Gps {
     this.plan.splice(index, 1);
     if (index < this.index) this.index--;
     this.index = Math.min(this.index, Math.max(0, this.plan.length - 1));
-    if (flown) this.from = { ...this.here };
+    if (flown) this.begin();
+    else this.measure();
+  }
+
+  /** A new leg from here, or from where it finds itself later. */
+  private begin(): void {
+    this.from = this.found ? { ...this.here } : null;
+    this.alert = null;
     this.measure();
   }
 
   clear(): void {
     this.plan.length = this.index = 0;
-    this.leg = this.from = null;
+    this.leg = this.from = this.alert = null;
   }
 
-  step(at: Geo, velocity: Vec3): void {
+  /** `on` is whether it has current. */
+  step(at: Geo, velocity: Vec3, on = true, dt = 0): void {
+    this.listen(on, dt);
+    if (!this.found) {
+      this.leg = this.alert = null;
+      this.speed = 0;
+      return;
+    }
     Object.assign(this.here, at);
     this.speed = Math.hypot(velocity.x, velocity.z);
     // Standing still it does not know which way it faces.
     if (this.speed > 1.5) this.track = Math.atan2(velocity.x, -velocity.z);
+    if (this.plan.length) this.from ??= { ...this.here };
     this.measure();
-    if (this.leg && this.turnsNow(this.leg)) {
-      this.from = geoOf(this.leg.to.at);
-      this.index++;
-      this.measure();
-    }
+    if (this.leg) this.look(this.leg, dt);
   }
 
-  private turnsNow(leg: Leg): boolean {
-    const next = this.plan[this.index + 1];
-    if (!next) return false;
-    if (leg.passed) return true;
-    const here = geoOf(leg.to.at);
-    const after = wayTo(here, geoOf(next.at)).bearing;
+  private listen(on: boolean, dt: number): void {
+    if (!on) {
+      this.listened = 0;
+      this.asleep += dt;
+      return;
+    }
+    this.listened += dt * (this.asleep > BREAK ? 1 : FASTER);
+    if (this.found) this.asleep = 0;
+  }
+
+  /** Looks ahead to the end of the leg: tells about it, and goes on with the next one in time. */
+  private look(leg: Leg, dt: number): void {
+    const next = this.plan[this.index + 1] ?? null;
+    const course = next ? wayTo(geoOf(leg.to.at), geoOf(next.at)).bearing : leg.course;
+    const turn = wrap(course - leg.course);
     const along = leg.nm * NM * Math.cos(leg.bearing - leg.course);
-    return along < Math.max(150, turnLead(this.speed, after - leg.course));
+    const left = along - (next ? Math.max(150, turnLead(this.speed, turn)) : 0);
+    if (next && (leg.passed || left < 0)) {
+      this.from = geoOf(leg.to.at);
+      this.index++;
+      this.measure();
+      this.alert = { to: next, at: leg.to, course, turn, seconds: null };
+      this.turning = 0;
+      return;
+    }
+    if (this.alert?.seconds === null) {
+      // A turn that has begun is told until it is flown, or clearly is not.
+      this.turning += dt;
+      const flown = Math.abs(wrap(this.track - this.alert.course)) < ROUND;
+      if (this.turning < 5 || (!flown && this.turning < 45)) return;
+    }
+    const closing = this.speed * Math.cos(this.track - leg.course);
+    const seconds = closing > 3 ? left / closing : Infinity;
+    const soon = !leg.passed && seconds < WARNS;
+    this.alert = soon ? { to: next, at: leg.to, course, turn, seconds } : null;
   }
 
   private measure(): void {
     const to = this.plan[this.index];
-    if (!to || !this.from) {
+    if (!to || !this.from || !this.found) {
       this.leg = null;
       return;
     }

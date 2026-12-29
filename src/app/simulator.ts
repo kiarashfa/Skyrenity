@@ -895,7 +895,7 @@ export class Simulator {
     this.pointer.look.x = this.pointer.look.y = 0;
     this.systems.coPilot = assist.help.engine;
     this.systems.reset(model, dark);
-    this.avionics.reset();
+    this.avionics.reset(dark);
     this.gps.reset();
     this.avionics.step(model, this.systems, 0);
     if (!old) this.tuneFirst(heading);

@@ -14,6 +14,8 @@ export type FlightBegin = Pick<
 export class FlightLog {
   private line: Flight | null = null;
   private kept = false;
+  /** Landings from before the flight was laid aside. */
+  private before: Flight['landings'] = [];
 
   constructor(
     private readonly watch: FlightWatch,
@@ -24,6 +26,7 @@ export class FlightLog {
   begin(b: FlightBegin): void {
     const now = Date.now();
     this.kept = false;
+    this.before = [];
     this.line = {
       ...b,
       id: newId((n) => crypto.getRandomValues(new Uint8Array(n))),
@@ -33,14 +36,29 @@ export class FlightLog {
     };
   }
 
+  /** A flight that was laid aside goes on in its own line. */
+  resume(line: Flight): void {
+    this.line = { ...line, end: 'open' };
+    this.before = line.landings;
+  }
+  /** The line as it stands, or null without one. */
+  get present(): Flight | null {
+    return this.line && structuredClone(this.fill('left'));
+  }
+
   /** Writes how things stand. Storage that refuses must not disturb the flight. */
   write(end: Flight['end']): void {
     const { line, watch } = this;
-    const little = watch.sums.aloft < LEAST && !watch.landings.length;
+    const little = watch.sums.aloft < LEAST && !watch.landings.length && !this.before.length;
     const { lesson, challenge: c } = line ?? {};
     if (!line || (little && !lesson && !c?.counts && c?.points == null)) return;
-    const { sums } = watch;
-    Object.assign(line, {
+    this.kept = true;
+    void keepFlight(structuredClone(this.fill(end))).catch(() => {});
+  }
+
+  private fill(end: Flight['end']): Flight {
+    const { sums, landings } = this.watch;
+    return Object.assign(this.line!, {
       ...this.more(),
       written: Date.now(),
       seconds: Math.round(sums.seconds),
@@ -48,11 +66,9 @@ export class FlightLog {
       meters: Math.round(sums.meters),
       highest: Math.round(sums.highest),
       fastest: Math.round(sums.fastest * 10) / 10,
-      landings: watch.landings.map((l) => l.landing),
+      landings: [...this.before, ...landings.map((l) => l.landing)],
       end,
     });
-    this.kept = true;
-    void keepFlight(structuredClone(line)).catch(() => {});
   }
 
   /** A lesson was passed: that is kept at once, also when nobody left the ground. */

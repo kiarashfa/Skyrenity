@@ -155,6 +155,44 @@ test('the challenges show today, this week and twelve more', async ({ page }) =>
   await expect(page.locator('.sum')).toContainText('Golden Gate');
 });
 
+test('the logbook begins empty, takes in a file and shows what is in it', async ({ page }) => {
+  await page.goto('./logbook/');
+  await expect(page.locator('.ui').first()).not.toHaveAttribute('inert');
+  await expect(page.locator('.drawer')).toContainText('Nothing here yet');
+  await page.goto('./');
+  await expect(page.locator('.text')).not.toBeEmpty();
+  await button(page, 'Settings').click();
+  await button(page, 'Saved data').click();
+  const flight = {
+    ...{ id: 'one', version: 1, began: 1.79e12, written: 1.79e12, aircraft: 'cessna-177b' },
+    ...{ from: 'KHAF', runway: '30', air: false, to: null, hour: 0, sky: 'fair' },
+    ...{ help: 'Real', seconds: 900, aloft: 800, night: 0, meters: 30_000, highest: 800 },
+    ...{ fastest: 60, fuel: 9, landings: [], end: 'left', lesson: 'look' },
+  };
+  const file = { format: 'skyrenity-save', version: 1, made: 1, flights: [flight], settings: {} };
+  await page.getByLabel('Load a file with saved flights').setInputFiles({
+    ...{ name: 'save.json', mimeType: 'application/json' },
+    buffer: Buffer.from(JSON.stringify(file)),
+  });
+  await expect(page.locator('.aside[role=status]')).toHaveText('1 new flight.');
+  const saved = page.waitForEvent('download');
+  await button(page, 'Save').click();
+  expect((await saved).suggestedFilename()).toMatch(/^skyrenity-save-.*\.json$/);
+  await page.goto('./logbook/');
+  await expect(page.locator('.about')).toContainText('Look around');
+  for (const part of ['Totals', 'Airports', 'Licenses', 'Flights']) {
+    await button(page, part).click();
+    const found = await new AxeBuilder({ page }).analyze();
+    expect(found.violations.map((v) => `${part}, ${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
+  }
+  await button(page, 'Licenses').click();
+  await expect(page.locator('.about')).toContainText('1 of 4 lessons');
+  await button(page, 'Flights').click();
+  await button(page, 'Remove this flight').click();
+  await button(page, 'Remove for good').click();
+  await expect(page.locator('.drawer')).toContainText('Nothing here yet');
+});
+
 test('a route leads over places, at a height that fits', async ({ page }) => {
   await ready(page);
   await page.getByRole('button', { name: /^Half Moon Bay/ }).click();
@@ -211,6 +249,8 @@ test('home leads to the map and back, by address and by keys', async ({ page }) 
   await expect(page.getByRole('link', { name: 'Flight School' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Challenges' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Logbook' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Picture' })).toBeVisible();

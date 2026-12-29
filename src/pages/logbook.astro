@@ -1,0 +1,12 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Game from '../ui/Game.svelte';
+---
+
+<BaseLayout
+  title="Logbook · Skyrenity"
+  description="Every flight and landing you have made, the airports you have visited, and the licenses you have earned."
+  bare
+>
+  <Game begin="logbook" client:load />
+</BaseLayout>

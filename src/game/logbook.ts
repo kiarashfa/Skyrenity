@@ -70,6 +70,24 @@ export function newId(random: (n: number) => Uint8Array): string {
 
 const number = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+/** Numbers that every landing has; without one of them it cannot be judged. */
+const MEASURED = [
+  ...['t', 'length', 'width', 'sink', 'load', 'past', 'side', 'crab', 'drift', 'pitch'],
+  ...['edgeKt', 'touchKt', 'aimKt', 'flaps', 'headwindKt', 'crosswindKt', 'bounces', 'bounce'],
+  'wander',
+];
+function isLanding(v: unknown): v is Landing {
+  if (typeof v !== 'object' || v === null) return false;
+  const l = v as Record<string, unknown>;
+  const { steady: s } = l as { steady?: Record<string, unknown> };
+  return (
+    MEASURED.every((k) => number(l[k])) &&
+    [l['airport'], l['runway']].every((n) => n === null || typeof n === 'string') &&
+    !!s &&
+    [s['speed'], s['path'], s['setup']].every(number)
+  );
+}
+
 /** Reads one entry from a file or from storage; null when it is none. Later versions are changed here. */
 export function readEntry(raw: unknown): Entry | null {
   if (typeof raw !== 'object' || raw === null) return null;
@@ -78,7 +96,10 @@ export function readEntry(raw: unknown): Entry | null {
   if (number(e.removed)) return { id: e.id, removed: e.removed };
   if (e.version !== 1 || typeof e.from !== 'string' || !Array.isArray(e.landings)) return null;
   const numbers = [e.began, e.written, e.seconds, e.aloft, e.meters, e.highest, e.fastest];
-  return numbers.every(number) ? (e as Flight) : null;
+  if (!numbers.every(number)) return null;
+  // A flight does not go because one landing in it is damaged.
+  const landings = e.landings.filter(isLanding);
+  return { ...(e as Flight), landings };
 }
 
 /**
@@ -97,8 +118,12 @@ export function join(...copies: (readonly Entry[])[]): Entry[] {
   return [...all.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
-const later = (a: Flight, b: Flight): boolean =>
-  a.written !== b.written ? a.written > b.written : a.seconds > b.seconds;
+function later(a: Flight, b: Flight): boolean {
+  if (a.written !== b.written) return a.written > b.written;
+  if (a.seconds !== b.seconds) return a.seconds > b.seconds;
+  // A copy that is kept small leaves out the way of a challenge; the full line goes first.
+  return !!a.challenge?.run && !b.challenge?.run;
+}
 
 /** Names of all lessons that were passed on some flight. */
 export const lessonsOf = (flights: readonly Flight[]): Set<string> =>

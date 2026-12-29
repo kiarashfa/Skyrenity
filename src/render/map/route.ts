@@ -254,3 +254,32 @@ export class Breeze {
     this.mesh.material.dispose();
   }
 }
+
+/** Flights as bows from one place to another. One of them can stand out. */
+export class Bows {
+  readonly group = new THREE.Group();
+
+  constructor(
+    ways: readonly { a: THREE.Vector3; b: THREE.Vector3; lit: boolean }[],
+    thick: number,
+  ) {
+    for (const { a, b, lit } of ways) {
+      const up = new THREE.Vector3(0, a.distanceTo(b) * 0.3 + 0.05, 0);
+      const lift = (k: number) => a.clone().lerp(b, k).add(up);
+      const curve = new THREE.CubicBezierCurve3(a, lift(0.22), lift(0.78), b);
+      const m = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 72, thick * (lit ? 1 : 0.55), 7),
+        new THREE.MeshBasicMaterial({
+          ...{ ...flat, color: lit ? '#ffcf87' : '#fff8ec', opacity: lit ? 1 : 0.45 },
+        }),
+      );
+      m.renderOrder = lit ? 9 : 8;
+      m.frustumCulled = false;
+      this.group.add(m);
+    }
+  }
+
+  dispose(): void {
+    release(this.group);
+  }
+}

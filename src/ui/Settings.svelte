@@ -24,9 +24,11 @@
     onprefs: (change: Partial<Prefs>) => void;
     onview: (view: ViewSettings) => void;
     onsound: (sound: SoundSettings) => void;
+    /** Flights or settings have come from a file, or were removed. */
+    onchanged: () => void;
     ondone: () => void;
   }
-  let { prefs, view, sound, flying, onprefs, onview, onsound, ondone }: Props = $props();
+  let { prefs, view, sound, flying, onprefs, onview, onsound, onchanged, ondone }: Props = $props();
 
   const PARTS = [
     { id: 'picture', name: 'Picture', icon: 'eye' },
@@ -170,7 +172,7 @@
       onslide={(head) => see({ ...view, head })}
     />
   {:else}
-    <Stored />
+    <Stored {flying} {onchanged} />
     <p class="note">
       Settings are kept in this browser. Pages and maps that were opened work without a connection.
     </p>

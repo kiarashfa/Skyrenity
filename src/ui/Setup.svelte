@@ -57,6 +57,9 @@
     onover: (id: string | null) => void;
     onfly: () => void;
     onshare: () => void;
+    /** A flight that was laid aside, in words. */
+    kept: string | null;
+    onkept: () => void;
     onfile: (file: File | undefined) => void;
     /** Leaves the shared flight for the own plan. */
     ondrop: () => void;
@@ -283,6 +286,12 @@
   <div class={['shared panel', p.part === 'route' && 'busy']} role="status">
     <p><b>Shared with you</b>{p.shared.text}</p>
     <button type="button" class="plain" onclick={p.ondrop}>Your own plan</button>
+  </div>
+{/if}
+{#if p.kept && !p.shared}
+  <div class={['shared panel', p.part === 'route' && 'busy']}>
+    <p><b>Your flight waits</b>{p.kept}</p>
+    <button type="button" class="plain" onclick={p.onkept}>Go on flying</button>
   </div>
 {/if}
 <div class={['sundial panel', p.part === 'route' && 'away']}>

@@ -13,11 +13,13 @@
     more: readonly Via[] | null;
     /** The places between start and end. */
     via: readonly Via[];
+    /** Airports that stand out, as where somebody has been. */
+    lit?: ReadonlySet<string>;
     onpick: (id: string) => void;
     /** A place on the way is dragged to another spot on the screen. */
     onmove: (k: number, x: number, y: number) => void;
   }
-  let { from, to, over, way, more, via, onpick, onmove }: Props = $props();
+  let { from, to, over, way, more, via, lit, onpick, onmove }: Props = $props();
 
   interface Pin extends Pick<Spot, 'id' | 'name' | 'lat' | 'lon' | 'airport'> {
     kind: 'spot' | 'sight' | 'beacon';
@@ -116,6 +118,7 @@
         s.turn && 'via',
         named.has(s.id) && 'named',
         (s.id === from || s.id === to) && 'on',
+        lit?.has(s.id) && 'lit',
         s.id === over && 'over',
       ]}
       bind:this={pins[s.id]}
@@ -236,7 +239,8 @@
   .on {
     z-index: 1;
   }
-  .on i::before {
+  .on i::before,
+  .lit i::before {
     background: var(--amber);
   }
   .air.on i::before {

@@ -1,5 +1,6 @@
 import { DEG } from '../sim/math/geo.ts';
 import { aimOf } from './runways.ts';
+import type { HelpLevel } from '../sim/flight/help.ts';
 import type { Rule } from './rules.ts';
 
 /**
@@ -42,6 +43,9 @@ export interface Landing {
   /** Shares of the time below 500 ft in which speed, path and set-up were right, 0 to 1. */
   steady: { speed: number; path: number; setup: number };
   help: string;
+  /** The nearest level of that help, and whether it was dark; missing in the first landings that were kept. */
+  level?: HelpLevel;
+  night?: boolean;
 }
 
 /** Full points up to `good`, none from `bad` on, evenly between. */

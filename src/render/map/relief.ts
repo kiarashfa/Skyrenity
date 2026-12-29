@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { forgetPixels } from '../forget.ts';
-import { Breeze, FlownWay, Volumes } from './route.ts';
+import { Bows, Breeze, FlownWay, Volumes } from './route.ts';
 import {
   CLOUD_FRAGMENT,
   DOME_FRAGMENT,
@@ -522,6 +522,22 @@ export class Relief {
     this.scene.add(way.group);
   }
 
+  private arcs: Bows | null = null;
+  /** Many flights as bows; those that are lit stand out. */
+  bows(
+    ways: readonly { from: MapPoint; to: MapPoint; lit: boolean }[],
+    /** How far the camera will be, m: they look as thick from close by as from far away. */
+    dist = 100_000,
+  ): void {
+    if (this.arcs) this.scene.remove(this.arcs.group);
+    this.arcs?.dispose();
+    this.arcs = null;
+    if (!ways.length || !this.ready) return;
+    const ends = ways.map((w) => ({ a: this.point(w.from), b: this.point(w.to), lit: w.lit }));
+    this.arcs = new Bows(ends, dist * 0.0026 * this.unit(0.5));
+    this.scene.add(this.arcs.group);
+  }
+
   private readonly breeze = new Breeze(SIZE);
   private breezeAt = 0;
   /** Wind in m/s to the east and south at a height in m, or none. */
@@ -707,6 +723,7 @@ export class Relief {
     this.route(null, null);
     this.plan(null);
     this.airspace(null);
+    this.bows([]);
     this.clearTrail();
     this.scene.traverse((m) => {
       if (!(m instanceof THREE.Mesh)) return;

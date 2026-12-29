@@ -72,12 +72,13 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     GitHub Pages, which receives the technical details every web server receives, such as the
     network address. Pages that were opened are kept in the browser so that they also open offline.
     Map data that was loaded for a flight is kept there too, one gigabyte at most; the settings show
-    how much it is and remove it. Your settings, the last flight you planned, a line for each flight
-    with its landings, and the set-up of joysticks or similar devices are kept in this browser until
-    you change them or clear its site data; they are not sent anywhere. Only when you choose live
-    weather does the browser ask Open-Meteo for it, at the start and then every 15 minutes. That
-    service then receives the place of the flight in the simulator, not yours, and your network
-    address, as described in its
+    how much it is and remove it. Your settings, the last flight you planned, a flight you have not
+    finished, a line for each flight with its landings, and the set-up of joysticks or similar
+    devices are kept in this browser until you change them or clear its site data; they are not sent
+    anywhere. A file you save them to is made by the browser and stays with you. Only when you
+    choose live weather does the browser ask Open-Meteo for it, at the start and then every 15
+    minutes. That service then receives the place of the flight in the simulator, not yours, and
+    your network address, as described in its
     <a href="https://open-meteo.com/en/terms">terms and privacy notes</a>.
   </p>
 

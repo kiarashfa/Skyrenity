@@ -40,6 +40,7 @@ import { TabletScreen } from '../render/cockpit/tablet-screen.ts';
 import { AIRSPACE } from '../data/map/airspace.ts';
 import { SIGHTS } from '../data/map/sights.ts';
 import { Tablet } from './tablet.ts';
+import type { Situation } from './kept.ts';
 import {
   CONTROL_PARTS,
   type ControlPart,
@@ -352,6 +353,8 @@ export class Simulator {
     { kg: AIRCRAFT.mass.maxKg, flaps: AIRCRAFT.controls.flapsMax },
     () => helpName(this.assist.help),
     (l) => {
+      l.landing.level = levelFor(this.assist.help);
+      if (this.view.isDark) l.landing.night = true;
       this.log.write('open');
       this.on.landed(l);
     },
@@ -517,6 +520,8 @@ export class Simulator {
       lesson: Ready | null;
       /** A challenge, the day or week it belongs to, and whether this is the one try that counts. */
       challenge: { ready: ReadyTask; key: string | null; counts: boolean } | null;
+      /** A flight that was laid aside and goes on from `start`. Only the first start belongs to it. */
+      resume: Situation | null;
     },
     private readonly on: {
       hud: (h: HudState) => void;
@@ -1923,6 +1928,51 @@ export class Simulator {
       ...{ hour: this.timeUtc, sky: this.begin.sky, help: helpName(assist.help) },
     });
     this.recorder.note('start', `${this.begin.plan.from}, ${helpName(assist.help)}`);
+    const { resume } = this.begin;
+    this.begin.resume = null;
+    if (resume) this.takeUp(resume);
+  }
+
+  /** Puts fuel, plan and logbook to where a flight was laid aside. */
+  private takeUp({ fuel, places, next, line }: Situation): void {
+    const { systems, avionics, watch } = this;
+    systems.fuel.fill(...fuel);
+    this.fuelAtStart = this.fuelNow + line.fuel;
+    this.night = line.night;
+    this.rewinds = line.rewinds ?? 0;
+    const { seconds, aloft, meters, highest, fastest } = line;
+    watch.sums = { seconds, aloft, meters, highest, fastest };
+    const { gps } = avionics;
+    gps.clear();
+    for (const p of places) gps.add(p);
+    const to = gps.plan[next];
+    if (to) gps.direct(to);
+    this.log.resume(line);
+  }
+
+  /** How things stand, to go on another time; null when there is nothing to go on with. */
+  get situation(): Situation | null {
+    const { model, begin, wish, avionics } = this;
+    const line = this.log.present;
+    const busy = this.fixed || this.over || this.replay || this.asleep || this.falling !== null;
+    if (busy || !line || begin.lesson || begin.challenge || !model) return null;
+    if (this.watch.sums.seconds < 20) return null;
+    const { lat, lon, height } = model.position;
+    const down = model.wheels.some((w) => w.onGround);
+    const { leftKg, rightKg } = this.systems.fuel;
+    return {
+      ...{ lat: lat / DEG, lon: lon / DEG, height, heading: model.euler.heading / DEG },
+      flying: down
+        ? null
+        : {
+            // Whoever leaves in a stall or a dive goes on in steady flight.
+            calibrated: Math.max(34, Math.min(75, model.calibrated)),
+            climb: limit(model.velocity.y, 4),
+            flaps: wish.flaps,
+          },
+      ...{ utc: this.timeUtc, fuel: [leftKg, rightKg], running: this.systems.running },
+      ...{ inside: this.inside, places: [...avionics.gps.plan], next: avionics.gps.index, line },
+    };
   }
 
   private fly(dt: number): void {

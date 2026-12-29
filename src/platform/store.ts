@@ -10,9 +10,18 @@ export function load(name: string): unknown {
   }
 }
 
-/** Reports whether it worked: storage can be full or switched off. */
-export function save(name: string, value: unknown): boolean {
+/** When each setting was changed last: of two copies the newest counts. */
+const TIMES = 'times';
+export function timesOf(): Record<string, number> {
+  const t = load(TIMES);
+  const all = typeof t === 'object' && t ? Object.entries(t) : [];
+  return Object.fromEntries(all.filter((e): e is [string, number] => typeof e[1] === 'number'));
+}
+
+/** Reports whether it worked: storage can be full or switched off. `at` is when it was set, ms. */
+export function save(name: string, value: unknown, at = Date.now()): boolean {
   try {
+    localStorage.setItem(PREFIX + TIMES, JSON.stringify({ ...timesOf(), [name]: at }));
     if (value === null) localStorage.removeItem(PREFIX + name);
     else localStorage.setItem(PREFIX + name, JSON.stringify(value));
     // Asks the browser not to clear what the player made. The answer does not matter here.

@@ -36,6 +36,16 @@ export async function removeFlights(ids: readonly string[]): Promise<void> {
 
 export const allFlights = (): Promise<unknown[]> => work('readonly', (s) => s.getAll());
 
+/** Writes many entries at once: all of them, or none when something fails. */
+export async function keepAll(entries: readonly { id: string }[]): Promise<void> {
+  if (!entries.length) return;
+  await work('readwrite', (s) => {
+    let last!: IDBRequest;
+    for (const e of entries) last = s.put(e);
+    return last;
+  });
+}
+
 /** Adds a flight, or writes the line of the same flight anew. */
 export async function keepFlight(entry: { id: string }): Promise<void> {
   await work('readwrite', (s) => s.put(entry));

@@ -36,6 +36,7 @@
     ghostText,
     readFlight,
     readFlightFile,
+    writeFlight,
     readGhost,
   } from '../app/flight-link.ts';
   import { saveFile } from '../app/save-file.ts';
@@ -57,6 +58,11 @@
   import { AIRSPACE } from '../data/map/airspace.ts';
   import { STATIONS } from '../data/stations/index.ts';
   import { windAt } from '../world/air-flow.ts';
+  import { heldBy, hoursOf, type Line, readBook, titleOf } from '../app/book.ts';
+  import { type KeptFlight, readKept, startOfKept, wordsOfKept } from '../app/kept.ts';
+  import { LICENSES } from '../data/licenses.ts';
+  import type { Skill } from '../game/career.ts';
+  import { removeFlights } from '../platform/records.ts';
   import { hourOf, HOURS, NOW, timeOf } from '../data/hours.ts';
   import { SKY_LIST } from '../data/skies.ts';
   import { load, save } from '../platform/store.ts';
@@ -92,6 +98,7 @@
   import FailurePanel from './Failures.svelte';
   import Home from './Home.svelte';
   import Loading from './Loading.svelte';
+  import Logbook, { type BookPart } from './Logbook.svelte';
   import { lightAt, MapStage } from './map-stage.ts';
   import { navigate } from './nav.ts';
   import Over from './Over.svelte';
@@ -121,6 +128,7 @@
     | 'setup'
     | 'school'
     | 'challenges'
+    | 'logbook'
     | 'settings'
     | 'loading'
     | 'flight'
@@ -131,7 +139,7 @@
     | 'message';
 
   /** Pages with something to choose on the map. */
-  type Mapped = 'setup' | 'school' | 'challenges';
+  type Mapped = 'setup' | 'school' | 'challenges' | 'logbook';
   let { begin }: { begin: 'home' | Mapped } = $props();
 
   const base = (import.meta.env.BASE_URL + '/').replace('//', '/');
@@ -183,6 +191,17 @@
   let finished = $state.raw<Finished | null>(null);
   let bestTask = $state.raw<{ points: number; ghost: Ghost | null } | null>(null);
   let rivalFar = $state<HTMLElement>();
+  /** What is open in the logbook. */
+  let bookPart = $state<BookPart>('flights');
+  let bookFlight = $state<string | null>(null);
+  let bookAirport = $state('KSFO');
+  let bookLicense = $state<string>(LICENSES[0]!.id);
+  const book = $derived(readBook(flights));
+  /** The flight that was laid aside, and whether the present one goes on from it. */
+  let kept = $state.raw<Awaited<ReturnType<typeof readKept>>>(null);
+  let resuming = $state.raw<KeptFlight | null>(null);
+  /** A license that was earned a moment ago. */
+  let earned = $state<string | null>(null);
   /** The tablet lies over the picture. */
   let tabletOn = $state(false);
   let tablet = $state<Tablet>();
@@ -243,7 +262,7 @@
         (!!hud?.task && hud.task.phase !== 'fly')),
   );
   /** The map with something to choose on it. */
-  const mapped = $derived(['setup', 'school', 'challenges'].includes(screen));
+  const mapped = $derived(['setup', 'school', 'challenges', 'logbook'].includes(screen));
   /** The page to which the flight goes back, by the name that buttons give it. */
   const homeName = $derived(taught ? 'school' : tasked ? 'challenges' : 'map');
   // A lesson speaks of speed, height and compass: outside they have to be there.
@@ -389,8 +408,11 @@
     const a = spotOf(plan.from)!;
     const b = spotOf(plan.to);
     const from = r.at(a.lat, a.lon);
-    const start =
-      screen === 'school'
+    if (screen === 'logbook') return bookChart(seconds);
+    r.bows([]);
+    const start = resuming
+      ? startOfKept(resuming.now)
+      : screen === 'school'
         ? prepare(lesson).start
         : screen === 'challenges'
           ? prepareTask(chosenTask.task).start
@@ -418,6 +440,50 @@
       Object.assign(sight, at, { sx: (right - left) / 2 });
     }
     return stage.travel(sight, seconds);
+  }
+  /** All flights over the map: the open one, or everything there is. */
+  function bookChart(seconds: number) {
+    const r = stage!.relief!;
+    r.route(null, null);
+    r.craft.show = 0;
+    const ways = new Map<string, { a: string; b: string; lit: boolean }>();
+    for (const f of flights) {
+      const b = f.landings.at(-1)?.airport ?? null;
+      if (!spotOf(f.from) || !spotOf(b) || f.from === b) continue;
+      const lit =
+        bookPart === 'airports'
+          ? f.from === bookAirport || b === bookAirport
+          : bookPart !== 'flights' || f.id === (bookFlight ?? flights[0]?.id);
+      const key = `${f.from} ${b}`;
+      ways.set(key, { a: f.from, b: b!, lit: lit || !!ways.get(key)?.lit });
+    }
+    const at = (id: string) => {
+      const s = spotOf(id)!;
+      return r.at(s.lat, s.lon);
+    };
+    const left = size.w > 720 ? 480 * scale : 0;
+    const right = size.w > 1000 ? 420 * scale : 0;
+    const f = flights.find((x) => x.id === bookFlight) ?? flights[0];
+    const one =
+      bookPart === 'airports'
+        ? [bookAirport, null]
+        : bookPart === 'flights' && f && spotOf(f.from)
+          ? [f.from, spotOf(f.landings.at(-1)?.airport ?? null)?.id ?? null]
+          : null;
+    const room = { left, bottom: 90 * scale };
+    const sight = one
+      ? stage!.sightOf(one[0]!, one[1] === one[0] ? null : one[1]!, room)
+      : stage!.sightOver(
+          SPOTS.filter((s) => s.airport),
+          room,
+        );
+    if (bookPart === 'airports') sight.dist *= 1.7;
+    r.bows(
+      [...ways.values()].map(({ a, b, lit }) => ({ from: at(a), to: at(b), lit })),
+      sight.dist,
+    );
+    if (one) void r.near(0, one[0]!.toLowerCase(), at(one[0]!));
+    return stage!.travel({ ...sight, sx: (right - left) / 2 }, seconds);
   }
   /** Places in the air share the sharper picture of what lies below them. */
   const near = (id: string) => ({ final: 'ksfo', coast: 'khaf' })[id] ?? id;
@@ -489,11 +555,11 @@
 
   const ADDRESS = {
     ...{ home: base, setup: `${base}fly/`, school: `${base}school/` },
-    challenges: `${base}challenges/`,
+    ...{ challenges: `${base}challenges/`, logbook: `${base}logbook/` },
   };
   const TITLE = {
     ...{ home: 'Skyrenity', setup: 'Fly · Skyrenity', school: 'Flight School · Skyrenity' },
-    challenges: 'Challenges · Skyrenity',
+    ...{ challenges: 'Challenges · Skyrenity', logbook: 'Logbook · Skyrenity' },
   };
   function address(to: keyof typeof ADDRESS, push: boolean) {
     document.title = TITLE[to];
@@ -516,6 +582,7 @@
     address(to, push);
     if (to === 'school') openSchool();
     else if (to === 'challenges') openChallenges();
+    else if (to === 'logbook') await openLogbook();
     else if (screen !== 'setup') loadPlan();
     shine(true);
     if (screen === 'home') {
@@ -567,6 +634,15 @@
       if (hud?.over) void end();
       else intoFlight();
     } else if (paused) simulator?.pause(false);
+  }
+
+  /** Flights or settings have come from a file, or were removed. */
+  async function changed() {
+    prefs = loadPrefs(prefersCalm());
+    view = loadView();
+    sound = loadSettings();
+    loadPlan();
+    await Promise.all([readPassed(), lookForKept()]);
   }
 
   let settingsFrom: 'home' | 'flight' = 'home';
@@ -684,6 +760,7 @@
 
   function hasLanded(l: Landed) {
     landed = l;
+    void seeLicenses();
     if (training) {
       fault = faultOf(l, CARDINAL_LANDING);
       tries = [];
@@ -876,6 +953,7 @@
     const line: Finished['line'] = { ...r.line, points: r.points };
     const better = !r.lost && (!before || r.points > before.points);
     if (!r.lost || line.counts) simulator?.keepTask(line);
+    void seeLicenses();
     // The way takes a moment to pack; the result is safe already.
     const mine = simulator;
     const run = better && r.run ? await ghostText(r.run).catch(() => null) : null;
@@ -891,6 +969,151 @@
     counts = false;
     landed = null;
     simulator?.setGhost(chosenTask.task.leader ? undefined : (bestTask?.ghost ?? null));
+  }
+
+  // ---- The logbook --------------------------------------------------------------------------------
+
+  const bookText = $derived.by(() => {
+    const landed = book.touches[0];
+    if (!flights.length) return 'Your flights, landings and licenses';
+    const hours = `${hoursOf(flights).toFixed(1)} hours`;
+    const last = landed ? `, last landing ${landed.points} points` : '';
+    return `${titleOf(book) ?? `${flights.length} ${flights.length === 1 ? 'flight' : 'flights'}`}, ${hours}${last}`;
+  });
+  const visited = $derived(
+    new Set(
+      screen === 'logbook' && bookPart !== 'flights'
+        ? flights.flatMap((f) => [
+            ...(f.air ? [] : [f.from]),
+            ...f.landings.flatMap((l) => l.airport ?? []),
+          ])
+        : [],
+    ),
+  );
+  async function openLogbook() {
+    forgetShared();
+    loadPlan();
+    await readPassed();
+    if (!flights.some((f) => f.id === bookFlight)) bookFlight = null;
+  }
+  function turnBook(change: () => void) {
+    change();
+    if (stage) stage.swing = true;
+    void chart(1.5);
+  }
+  /** Lessons and challenges have pages of their own; a free flight opens on the map as it was. */
+  function flyLine({ flight: f }: Line) {
+    if (f.lesson) return practice({ lesson: f.lesson });
+    if (f.challenge) return practice({ challenge: f.challenge.id });
+    void toSetup().then(() => {
+      setPlan({ from: spotOf(f.from) ? f.from : 'gate', runway: f.runway, to: f.to, via: [] });
+      if (f.final) setPlan({ final: f.final, runway: f.runway });
+    });
+  }
+  function practice(go: Skill['go']) {
+    if (go === 'map') return void toSetup();
+    if ('lesson' in go) {
+      const skill = LICENSES.flatMap((l) => l.skills).find((s) => s.go === go);
+      // Of several lessons the first one that is still missing.
+      const first = LESSONS.find((l) => l.id === go.lesson)!;
+      const open = skill && LESSONS.slice(LESSONS.indexOf(first)).find((l) => !passed.has(l.id));
+      lesson = open ?? first;
+      chosen = true;
+      return void toSetup(true, 'school');
+    }
+    chosenTask = { task: CHALLENGES.find((c) => c.id === go.challenge)!, key: null };
+    void toSetup(true, 'challenges');
+  }
+  async function removeLine(id: string) {
+    await removeFlights([id]).catch(() => {});
+    await readPassed();
+    bookFlight = null;
+    void chart(1.2);
+  }
+
+  /** Looks whether the last landing, lesson or challenge was all that was missing for a license. */
+  let held: ReadonlySet<string> | null = null;
+  async function seeLicenses() {
+    // The line of the flight is on its way into the storage.
+    await new Promise((ok) => setTimeout(ok, 400));
+    const raw = await allFlights().catch(() => []);
+    const now = heldBy(readBook(flightsOf(raw.flatMap((r) => readEntry(r) ?? []))));
+    const fresh = held && now.find((id) => !held!.has(id));
+    held = new Set(now);
+    if (!fresh) return;
+    earned = LICENSES.find((l) => l.id === fresh)!.name;
+    bookPart = 'licenses';
+    bookLicense = fresh;
+    setTimeout(() => (earned = null), 12_000);
+  }
+
+  // ---- A flight for later --------------------------------------------------------------------------
+
+  const keptText = $derived(kept && wordsOfKept(kept.kept.now));
+  async function lookForKept() {
+    kept = await readKept(load('resume')).catch(() => null);
+  }
+  /** Writes down how the flight stands. One that the player has saved is never written over by another. */
+  function keepFlight(asked: boolean): boolean {
+    const now = simulator?.situation;
+    const old = load('resume') as KeptFlight | null;
+    if (!now || !setupText || (!asked && old?.asked && old.now?.line?.id !== now.line.id)) {
+      return false;
+    }
+    const kept: KeptFlight = {
+      ...{ version: 1, saved: Date.now(), now, setup: setupText },
+      asked: asked || (!!old?.asked && old.now?.line?.id === now.line.id),
+    };
+    return save('resume', kept);
+  }
+  /** The flight as a link would hold it; made while there is time, because a page closes at once. */
+  let setupText = '';
+  async function noteSetup() {
+    if (simulator && !taught && !tasked) setupText = await writeFlight(flown());
+  }
+  /** It is over, so there is nothing to go on with. */
+  function forgetKept(id = simulator?.situation?.line.id ?? lineId) {
+    const old = load('resume') as KeptFlight | null;
+    if (!old || old.now?.line?.id !== id) return;
+    save('resume', null);
+    kept = null;
+  }
+  let lineId = '';
+  $effect(() => {
+    if (screen !== 'flight' && screen !== 'loading') return;
+    const every = setInterval(() => {
+      lineId = simulator?.situation?.line.id ?? lineId;
+      if (screen === 'flight') void noteSetup().then(() => keepFlight(false));
+    }, 15_000);
+    return () => clearInterval(every);
+  });
+  $effect(() => {
+    if (ended && !taught && !tasked) untrack(() => forgetKept(lineId));
+  });
+  async function saveAndLeave() {
+    lineId = simulator?.situation?.line.id ?? lineId;
+    await noteSetup();
+    if (!keepFlight(true)) return simulator?.tell('This flight could not be saved');
+    forgetShared();
+    leaving = true;
+    await end();
+    leaving = false;
+    await lookForKept();
+  }
+  let leaving = false;
+  async function goOnFlying() {
+    const k = kept;
+    if (!k || moving) return;
+    if (screen !== 'setup') await toSetup();
+    if (screen !== 'setup') return;
+    forgetShared();
+    ({ plan, hour, weather, paint } = k.setup);
+    cold = !k.kept.now.flying && !k.kept.now.running;
+    givenHelp = k.setup.help;
+    resuming = k.kept;
+    shine();
+    void chart(0.6);
+    start();
   }
 
   // ---- Shared flights ------------------------------------------------------------------------------
@@ -1108,6 +1331,9 @@
     progress = NOTHING;
     share = 0;
     hud = null;
+    earned = null;
+    setupText = lineId = '';
+    const resume = resuming?.now ?? null;
     credited = changing = false;
     map = levers = null;
     landed = null;
@@ -1129,7 +1355,8 @@
           : skyOf($state.snapshot(weather), spotOf(plan.from)!.lat, spotOf(plan.from)!.lon),
       ]);
       if (number !== flight || !canvas) return;
-      const start = ready?.start ?? task?.start ?? startOf(plan, windOf(sky));
+      const start =
+        ready?.start ?? task?.start ?? (resume ? startOfKept(resume) : startOf(plan, windOf(sky)));
       const from = spotOf(plan.from)!;
       const down = !plain && !calm() && !!stage?.ready;
       const up = new Promise<void>((ok) => {
@@ -1154,7 +1381,8 @@
             lesson: ready,
             challenge: task && { ready: task, key: chosenTask.key, counts },
             sky: weather.source === 'preset' ? weather.id : weather.source,
-            timeUtc: timeOf(hour),
+            timeUtc: resume?.utc ?? timeOf(hour),
+            resume,
             mouse: prefs.mouse,
             help: { ...$state.snapshot(givenHelp ?? prefs.help) },
             ...{ weather: sky, live: weather.source === 'live' },
@@ -1177,7 +1405,10 @@
               void tick().then(() => tablet?.show(picture));
             },
             finished: (r) => void hasFinished(r),
-            passed: (id) => (passed = new Set([...passed, id])),
+            passed: (id) => {
+              passed = new Set([...passed, id]);
+              void seeLicenses();
+            },
             aim: (at, yoke) => {
               if (!aim || !middle) return;
               middle.style.opacity = at && yoke ? '1' : '0';
@@ -1213,6 +1444,9 @@
       if (down) await fall(mine, start);
       if (mine !== simulator) return;
       aloft(mine, cold && start.flying === null);
+      resuming = null;
+      void noteSetup();
+      void seeLicenses();
     } catch (e) {
       if (number !== flight) return;
       drop();
@@ -1333,10 +1567,11 @@
   /** The flight is over: back to the map. */
   async function end() {
     landed = null;
+    if (!leaving && !taught && !tasked) forgetKept();
     drop();
     flight++;
     maps++;
-    if (tasked) await readPassed();
+    await Promise.all([readPassed(), lookForKept()]);
     if (taught) openSchool();
     else if (tasked) openChallenges();
     await show(taught ? 'school' : tasked ? 'challenges' : 'setup');
@@ -1353,7 +1588,8 @@
       way,
       base,
       () => {
-        if (screen === 'setup' && stage?.relief) pins?.place(stage.relief, size.w, size.h);
+        if (['setup', 'logbook'].includes(screen) && stage?.relief)
+          pins?.place(stage.relief, size.w, size.h);
         const strip = landed?.strip;
         if (screen === 'debrief' && strip) debrief?.place((m) => stage!.screenOf(strip, m));
       },
@@ -1383,6 +1619,7 @@
     if (prefs.rich) s.mode = 'rich';
     if (screen === 'school') s.view = lesson.view === 'inside' ? 'cockpit' : 'outside';
     else if (chosenTask.task.view === 'inside' && screen === 'challenges') s.view = 'cockpit';
+    else if (resuming) s.view = resuming.now.inside ? 'cockpit' : 'outside';
     else if (prefs.seat || (cold && spotOf(plan.from)?.airport)) s.view ??= 'cockpit';
     s.paint ??= paint;
     void fly(s);
@@ -1478,7 +1715,9 @@
     loadPlan();
     if (begin === 'school') openSchool();
     if (begin === 'challenges') openChallenges();
+    void lookForKept();
     void readPassed().then(() => {
+      if (screen === 'logbook' && stage?.ready) void chart(1.6);
       if (screen !== 'school' || chosen) return;
       openSchool();
       if (stage?.ready) void chart(1.6);
@@ -1512,12 +1751,19 @@
           ? 'school'
           : location.pathname.endsWith('/challenges/')
             ? 'challenges'
-            : 'home';
+            : location.pathname.endsWith('/logbook/')
+              ? 'logbook'
+              : 'home';
       if (screen === 'loading' || screen === 'flight') return location.reload();
       if (to === 'home') void toHome(false);
       else void toSetup(false, to);
     };
     window.addEventListener('popstate', walk);
+    // Whoever closes the page in flight finds the flight again.
+    const close = () => {
+      if (['flight', 'debrief', 'settings'].includes(screen)) keepFlight(false);
+    };
+    window.addEventListener('pagehide', close);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && screen === 'home') playFilm();
     });
@@ -1543,6 +1789,7 @@
       window.removeEventListener('resize', measure);
       window.removeEventListener('keydown', keys);
       window.removeEventListener('popstate', walk);
+      window.removeEventListener('pagehide', close);
       window.removeEventListener('hashchange', linked);
       leave();
       stage?.close();
@@ -1642,6 +1889,25 @@
     />
   {/if}
 
+  {#if screen === 'logbook' && !moving}
+    {@const f = flights.find((x) => x.id === bookFlight) ?? flights[0]}
+    <Pins
+      bind:this={pins}
+      from={bookPart === 'airports' ? bookAirport : bookPart === 'flights' && f ? f.from : ''}
+      to={bookPart === 'flights' ? (f?.landings.at(-1)?.airport ?? null) : null}
+      {over}
+      way={null}
+      more={null}
+      via={[]}
+      lit={visited}
+      onmove={() => {}}
+      onpick={(id) => {
+        if (!spotOf(id)?.airport) return;
+        turnBook(() => ([bookPart, bookAirport] = ['airports', id]));
+      }}
+    />
+  {/if}
+
   <div class="ui" class:moving inert={!live && begin !== 'home'}>
     {#if screen === 'home'}
       <Home
@@ -1651,6 +1917,10 @@
         {waiting}
         school={schoolText}
         challenges={challengeText}
+        logbook={bookText}
+        kept={keptText}
+        onkept={() => void goOnFlying()}
+        onlogbook={() => void toSetup(true, 'logbook')}
         onfly={() => void toSetup()}
         onschool={() => void toSetup(true, 'school')}
         onchallenges={() => void toSetup(true, 'challenges')}
@@ -1697,6 +1967,8 @@
         onover={(id) => (over = id)}
         onshare={sharePlan}
         onfile={(f) => void openFile(f)}
+        kept={keptText}
+        onkept={() => void goOnFlying()}
         ondrop={dropShared}
         onfly={start}
       />
@@ -1743,6 +2015,24 @@
         onhelp={(help) => setPrefs({ help })}
         onstart={(c) => void startTask(c)}
       />
+    {:else if screen === 'logbook'}
+      <Logbook
+        {book}
+        part={bookPart}
+        flight={bookFlight}
+        airport={bookAirport}
+        license={bookLicense}
+        onpart={(part) => turnBook(() => (bookPart = part))}
+        onflight={(id) => turnBook(() => (bookFlight = id))}
+        onairport={(id) => turnBook(() => (bookAirport = id))}
+        onlicense={(id) => (bookLicense = id)}
+        onagain={flyLine}
+        onremove={(id) => void removeLine(id)}
+        onfrom={(id) =>
+          void toSetup().then(() => setPlan({ from: id, runway: null, to: null, via: [] }))}
+        onskill={practice}
+        onfly={() => void toSetup()}
+      />
     {:else if screen === 'settings'}
       <div class="veil"></div>
       <Settings
@@ -1756,6 +2046,7 @@
           sound = s;
           simulator?.setSound(s);
         }}
+        onchanged={() => void changed()}
         ondone={leaveSettings}
       />
     {:else if screen === 'loading'}
@@ -1916,6 +2207,7 @@
           {#if recalled && fault && !landed}
             <p>This time: <Keys text={fault.fix} hands={hud.hands} /></p>
           {/if}
+          {#if earned}<p>You have earned it: <b>{earned}</b></p>{/if}
           {#if news && (changing || fresh)}<p>{news}</p>{/if}
         </div>
       {/if}
@@ -2022,6 +2314,7 @@
           onback={goBack}
           onwatch={() => watch()}
           onphoto={openPhoto}
+          onkeep={!taught && !tasked && simulator?.situation ? () => void saveAndLeave() : null}
           onsettings={openSettings}
           onend={endFlight}
           ondebrief={landed ? () => void openDebrief() : null}

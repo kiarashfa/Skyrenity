@@ -26,6 +26,8 @@
     fixed: boolean;
     /** In a lesson: this step once more. */
     onstep: (() => void) | null;
+    /** Keeps the flight for later; null when it cannot be. */
+    onkeep: (() => void) | null;
     onsettings: () => void;
     onend: () => void;
     /** Shows the last landing, or null when there was none. */
@@ -86,6 +88,9 @@
   {/if}
   <button type="button" class="item" onclick={p.onsettings}>Settings</button>
   <a class="item" href={`${p.base}handbook/`} target="_blank">Handbook</a>
+  {#if p.onkeep}
+    <button type="button" class="item" onclick={p.onkeep}>Save and leave</button>
+  {/if}
   <button type="button" class="item" onclick={p.onend}
     >{p.onshare ? 'End the flight' : `Back to the ${p.home}`}</button
   >

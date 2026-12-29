@@ -100,6 +100,16 @@
       ]}
       onpick={(mouse) => onprefs({ mouse })}
     />
+    <Pick
+      name="Arrow keys pull"
+      tip="Half way first: hold the key longer, or press it twice, for the rest"
+      value={prefs.half}
+      options={[
+        { id: false, name: 'All the way' },
+        { id: true, name: 'Half way first' },
+      ]}
+      onpick={(half) => onprefs({ half })}
+    />
     <p class="note">A controller joins in as soon as one of its buttons is pressed.</p>
     <div class="devices"><Devices /></div>
     <Keys help={prefs.help} mouse={prefs.mouse} />

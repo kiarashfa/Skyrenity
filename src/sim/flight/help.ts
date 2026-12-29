@@ -50,6 +50,13 @@ export const HELP: Record<HelpLevel, Help> = {
 
 export const LEVELS = Object.keys(HELP) as HelpLevel[];
 
+/** The level at which a result counts: a mix of one's own belongs to the easier one it is made of. */
+export function levelFor(help: Help): HelpLevel {
+  const level = levelOf(help);
+  if (level) return level;
+  return help.level === 'always' || help.guard === 'firm' || help.limits ? 'relaxed' : 'assisted';
+}
+
 /** The level a choice amounts to, or null for a mix of one's own. */
 export function levelOf(help: Help): HelpLevel | null {
   const keys = Object.keys(HELP.real) as (keyof Help)[];

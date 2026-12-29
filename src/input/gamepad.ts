@@ -80,7 +80,8 @@ export function readPad(pad: PadReading): PadState {
 export class Gamepads {
   state: PadState | null = null;
   private before: boolean[] = [];
-  private id = '';
+  /** Name of the controller as the browser gives it. */
+  id = '';
   private yaw = 0;
 
   constructor(

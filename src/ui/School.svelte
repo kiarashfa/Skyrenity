@@ -11,8 +11,10 @@
     passed: ReadonlySet<string>;
     onpick: (l: Lesson) => void;
     onstart: () => void;
+    /** Opens the drawing of the lesson, when it has one. */
+    ondrawing: (() => void) | null;
   }
-  let { lesson, passed, onpick, onstart }: Props = $props();
+  let { lesson, passed, onpick, onstart, ondrawing }: Props = $props();
 
   const PARTS = SCHOOL.map(({ id, name, icon }) => ({ id, name, icon: icon as IconName }));
   const block = $derived(SCHOOL.find((b) => b.lessons.includes(lesson))!);
@@ -47,6 +49,9 @@
   <ul>
     {#each lesson.goals as g (g)}<li class={[passed.has(lesson.id) && 'done']}>{g}</li>{/each}
   </ul>
+  {#if ondrawing}
+    <button type="button" class="plain draw" onclick={ondrawing}>See the drawing</button>
+  {/if}
 </section>
 <div class="sum">
   <button type="button" class="go" data-first onclick={onstart}>Start</button>
@@ -71,6 +76,12 @@
     width: 332px;
     padding: 18px 22px 21px;
     translate: 0 -50%;
+  }
+  .draw {
+    padding: 6px 14px 8px;
+    margin-top: 15px;
+    border-radius: var(--r-button);
+    font-size: 16px;
   }
   .about h2 {
     margin: 1px 0 7px;

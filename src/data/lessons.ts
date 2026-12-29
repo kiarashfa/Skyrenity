@@ -1,4 +1,5 @@
 import type { Lesson, Step } from '../game/lesson.ts';
+import type { FaultId } from '../game/fault.ts';
 import type { Rule } from '../game/rules.ts';
 import { type Help, HELP } from '../sim/flight/help.ts';
 
@@ -28,16 +29,17 @@ const any = (...rules: Rule[]): Rule => ({ any: rules });
 const each = (...rules: Rule[]): Rule => ({ each: rules });
 
 const TOO_SLOW = {
+  urgent: true,
   when: less('speedKt', 62),
   say: 'Too slow. Nose down with a tap on [Up], more power with [W].',
 };
 const LEFT_OF = {
   when: all(less('sideFt', -90), more('aglFt', 25)),
-  say: 'You are left of the runway. Tap [Right].',
+  say: 'You are left of the runway. Press [Right] for a moment.',
 };
 const RIGHT_OF = {
   when: all(more('sideFt', 90), more('aglFt', 25)),
-  say: 'You are right of the runway. Tap [Left].',
+  say: 'You are right of the runway. Press [Left] for a moment.',
 };
 const HIGH = { when: more('pathFt', 130), say: 'Too high. Less power with [S].' };
 const LOW = {
@@ -45,8 +47,54 @@ const LOW = {
   say: 'Too low. More power with [W].',
 };
 const FAST = { when: more('speedKt', 84), say: 'Too fast. Less power with [S].' };
+/** Beside the middle and not on the way back to it. The runway is 75 ft wide on each side. */
+const DRIFT_LEFT = {
+  when: all(less('sideFt', -32), more('aglFt', 15), less('trackOff', 0.8)),
+  say: 'You drift to the left. Press [Right], until the nose points a little right of the runway.',
+};
+const DRIFT_RIGHT = {
+  when: all(more('sideFt', 32), more('aglFt', 15), more('trackOff', -0.8)),
+  say: 'You drift to the right. Press [Left], until the nose points a little left of the runway.',
+};
 /** What can go wrong on the way down to a runway. */
-const PATH = [TOO_SLOW, LEFT_OF, RIGHT_OF, LOW, HIGH, FAST];
+const PATH = [TOO_SLOW, DRIFT_LEFT, DRIFT_RIGHT, LEFT_OF, RIGHT_OF, LOW, HIGH, FAST];
+/** On the way down with nothing to do. */
+const ON_PATH = all(
+  within('sideFt', -45, 45),
+  within('pathFt', -45, 60),
+  within('speedKt', 65, 78),
+  more('aglFt', 80),
+);
+
+/** What the nose alone can spoil, then what the power adds, then all the rest. */
+const NOSE: FaultId[] = ['balloon', 'never', 'high', 'late', 'letGo', 'little', 'flat'];
+const POWER: FaultId[] = ['beside', 'slow', ...NOSE, 'cut', 'fast', 'over', 'power', 'float'];
+const ROLL: FaultId[] = [...POWER, 'left', 'right', 'bounce'];
+
+const RISES = {
+  when: all(more('climbFpm', 60), more('aglFt', 4)),
+  say: 'Too much. Let go, and let it sink.',
+};
+const DROPS = {
+  urgent: true,
+  when: all(less('climbFpm', -330), less('aglFt', 9), more('aglFt', 1.5)),
+  say: 'Nose up now: [Down].',
+};
+const STEEP = { when: more('pitchDeg', 9), say: 'That is enough. Hold the nose there.' };
+/** The last meters, and the look at how it was. */
+const touchdown = (
+  say: string,
+  back: number,
+  faults: readonly FaultId[],
+  praise: string,
+): Step => ({
+  ...{ say, praise, judge: { faults, back } },
+  read: ['aglFt', 'climbFpm'],
+  wrong: [DROPS, RISES, STEEP],
+  again: [
+    { when: more('pastFt', 3800), say: 'Too far down the runway. Let it sink sooner.', back },
+  ],
+});
 
 /** The last part of every landing. `back` steps lead to the beginning of the approach. */
 const landing = (back: number, change: Partial<Step> = {}): Step[] => [
@@ -55,6 +103,7 @@ const landing = (back: number, change: Partial<Step> = {}): Step[] => [
     show: ['power'],
     read: ['aglFt', 'power'],
     until: all(less('power', 6), less('aglFt', 40)),
+    quick: true,
     wrong: [
       {
         when: all(less('power', 6), more('aglFt', 45)),
@@ -69,12 +118,7 @@ const landing = (back: number, change: Partial<Step> = {}): Step[] => [
     say: 'Tap [Down] a few times, until the nose is just above the horizon. Then wait for the wheels.',
     read: ['aglFt', 'speedKt'],
     until: more('down', 0),
-    wrong: [
-      {
-        when: all(more('climbFpm', 60), more('aglFt', 4)),
-        say: 'Too much. Let go, and let it sink.',
-      },
-    ],
+    wrong: [DROPS, RISES],
   },
   {
     say: 'Down. Hold [Space] to brake, and steer with [A] and [D].',
@@ -548,6 +592,158 @@ const FIELD: Lesson[] = [
     ],
   },
   {
+    id: 'touch',
+    name: 'Touchdown',
+    ...{ minutes: 5, from: 'KHAF', runway: 'KHAF 30', hour: MORNING, sky: 'clear', help: relaxed },
+    text: 'The last twenty seconds of a landing, four times. Each time one more job is yours.',
+    goals: [
+      'Raise the nose at the right moment',
+      'Take the power away yourself',
+      'Come from the side, land and stop',
+    ],
+    begin: { final: 420 },
+    steps: [
+      {
+        say: 'You learn the end of a landing first, because it is short and you can do it often. This time you have only the nose. The co-pilot takes the power away.',
+        talk: true,
+      },
+      {
+        say: 'Do nothing yet. Look at the far end of the runway.',
+        ...{ coPilot: 'power', read: ['aglFt'], until: less('aglFt', 18), quick: true },
+        wrong: [
+          {
+            when: all(more('pitchDeg+', 2.5), more('aglFt', 30)),
+            say: 'Not yet. Let go, and wait for 15 ft.',
+          },
+        ],
+      },
+      {
+        ...touchdown(
+          'Now tap [Down], until the nose is just above the horizon. Leave it there and wait.',
+          1,
+          NOSE,
+          'That was the right moment. Remember how it looked.',
+        ),
+        coPilot: 'power',
+      },
+      {
+        say: 'Once more, and now the power is yours as well. At 15 ft hold [S] until it is gone, then the nose as before.',
+        ...{ talk: true, place: { final: 420 } },
+      },
+      {
+        say: 'Hands off until 15 ft.',
+        ...{ show: ['power'], read: ['aglFt', 'power'], until: less('aglFt', 18), quick: true },
+        wrong: [
+          {
+            when: all(less('power', 8), more('aglFt', 40)),
+            say: 'That was early. A little [W] again.',
+          },
+          {
+            when: all(more('pitchDeg+', 2.5), more('aglFt', 30)),
+            say: 'Not yet. Let go, and wait for 15 ft.',
+          },
+        ],
+      },
+      {
+        ...touchdown(
+          'Hold [S] until the power is gone, and tap [Down] until the nose is just above the horizon.',
+          1,
+          POWER,
+          'Power and nose, both on time.',
+        ),
+        ...{ show: ['power'], read: ['aglFt', 'power'] },
+      },
+      {
+        say: 'The third time you go on until you stand. Once the wheels are down, let the nose come down by itself, brake with [Space], and steer with short taps on [A] and [D].',
+        ...{ talk: true, place: { final: 420 } },
+      },
+      {
+        say: 'Hands off until 15 ft.',
+        ...{ show: ['power'], read: ['aglFt', 'power'], until: less('aglFt', 18), quick: true },
+      },
+      touchdown(
+        'Power away with [S], nose up with [Down], and wait for the wheels.',
+        1,
+        POWER,
+        'Down. Now brake, and stay in the middle.',
+      ),
+      {
+        say: 'Hold [Space], and steer with [A] and [D].',
+        read: ['groundKt', 'sideFt'],
+        until: all(less('groundKt', 6), within('sideFt', -60, 60)),
+        again: [
+          {
+            when: any(more('sideFt', 75), less('sideFt', -75)),
+            say: 'It ran off the runway. Steer with short taps, and only when it leaves the middle.',
+            back: 2,
+          },
+        ],
+      },
+      {
+        say: 'The last one begins farther out and to the left of the runway. First bring it over the middle, then land as before.',
+        ...{ talk: true, place: { final: 2700, side: -75 } },
+      },
+      {
+        say: 'Press [Right] for half a second, let go, and wait. The runway comes closer by itself.',
+        read: ['sideFt', 'courseOff'],
+        until: all(within('sideFt', -70, 70), within('trackOff', -3.5, 3.5, 0.6)),
+        wrong: [
+          TOO_SLOW,
+          {
+            when: more('courseOff', 17),
+            say: 'That is too much. Press [Left] for a moment, and wait.',
+          },
+          {
+            when: less('courseOff', -17),
+            say: 'That is too much. Press [Right] for a moment, and wait.',
+          },
+          {
+            when: all(more('trackOff', 3.5), more('sideFt', -90)),
+            say: 'The middle is close. Press [Left], until the nose points along the runway.',
+          },
+          {
+            when: all(more('sideFt', 70), more('trackOff', -2)),
+            say: 'Now you are on the other side. Press [Left] for a moment, and wait.',
+          },
+        ],
+        right: {
+          when: all(less('sideFt', -70), within('courseOff', 4, 16)),
+          say: 'That is the right angle. Hands off, and wait.',
+        },
+        tip: 'Aim for the near end of the runway. When you see it straight from behind, you are over the middle.',
+        again: [
+          {
+            when: less('aglFt', 70),
+            say: 'You are close, and still beside the runway. Once more: press once, then wait and look.',
+          },
+        ],
+      },
+      {
+        say: 'That is the middle. Stay there, about 70 knots, down to 15 ft.',
+        ...{
+          read: ['sideFt', 'speedKt', 'aglFt'],
+          until: less('aglFt', 18),
+          quick: true,
+          wrong: PATH,
+          right: { when: ON_PATH },
+        },
+      },
+      {
+        ...touchdown(
+          'Power away with [S], nose up with [Down], and wait for the wheels.',
+          2,
+          ROLL,
+          'That was a whole landing, and it was yours.',
+        ),
+      },
+      {
+        say: 'Brake with [Space] until you stand.',
+        read: ['groundKt', 'sideFt'],
+        until: less('groundKt', 6),
+      },
+    ],
+  },
+  {
     id: 'pattern',
     name: 'The traffic pattern',
     ...{ minutes: 9, from: 'KHAF', runway: 'KHAF 30', hour: MORNING, sky: 'clear', help: relaxed },
@@ -616,6 +812,7 @@ const FIELD: Lesson[] = [
         say: 'The rest is a landing. Stay on the line, about 70 knots.',
         read: ['speedKt', 'sideFt', 'aglFt'],
         until: less('aglFt', 60),
+        quick: true,
         wrong: PATH,
       },
       ...landing(1),
@@ -634,7 +831,7 @@ const FIELD: Lesson[] = [
         talk: true,
       },
       {
-        say: 'Hands off, and look. Only if the runway wanders to one side, tap [Left] or [Right].',
+        say: 'Hands off, and look. Only if the runway wanders to one side, press [Left] or [Right] for a moment.',
         read: ['speedKt', 'aglFt'],
         until: less('aglFt', 260),
         wrong: PATH,
@@ -644,28 +841,39 @@ const FIELD: Lesson[] = [
         say: 'Keep about 70 knots: a little [W] if the speed falls, a little [S] if it grows.',
         read: ['speedKt', 'aglFt'],
         until: less('aglFt', 60),
-        wrong: PATH,
+        quick: true,
+        ...{ wrong: PATH, right: { when: ON_PATH } },
       },
-      ...landing(1, {
-        until: all(
-          less('groundKt', 6),
-          more('landed', 0),
-          more('onRunway', 0),
-          less('sinkFpm', 400),
-        ),
+      {
+        say: 'Close to the ground now. At about 15 ft hold [S] until the power is gone.',
+        ...{ show: ['power'], read: ['aglFt', 'power'], until: less('aglFt', 18), quick: true },
+        wrong: [
+          {
+            when: all(less('power', 6), more('aglFt', 45)),
+            say: 'That was early. A little [W] again.',
+          },
+          LEFT_OF,
+          RIGHT_OF,
+        ],
+      },
+      touchdown(
+        'Hold [S] until the power is gone, and tap [Down] until the nose is just above the horizon. Then wait.',
+        3,
+        POWER,
+        'Down, and softly. Now brake with [Space].',
+      ),
+      {
+        say: 'Hold [Space] to brake, and steer with [A] and [D].',
+        read: ['groundKt'],
+        until: all(less('groundKt', 6), more('landed', 0), more('onRunway', 0)),
         again: [
           {
             when: all(more('landed', 0), less('onRunway', 1)),
-            say: 'That was beside the runway. It happens to everybody. Once more.',
-            back: 3,
-          },
-          {
-            when: all(more('landed', 0), more('sinkFpm', 399)),
-            say: 'You are down, but hard. Take the power away at 15 ft, raise the nose once, and wait.',
-            back: 3,
+            say: 'It ran off the runway. It happens to everybody. Once more.',
+            back: 4,
           },
         ],
-      }),
+      },
     ],
   },
   {
@@ -902,8 +1110,14 @@ const SAFETY: Lesson[] = [
         until: less('aglFt', 950),
         wrong: [
           { when: less('speedKt', 66), say: 'Never stretch a glide. Nose down with [Up].' },
-          { when: less('sideFt', -250), say: 'You are left of the runway. Tap [Right].' },
-          { when: more('sideFt', 250), say: 'You are right of the runway. Tap [Left].' },
+          {
+            when: less('sideFt', -250),
+            say: 'You are left of the runway. Press [Right] for a moment.',
+          },
+          {
+            when: more('sideFt', 250),
+            say: 'You are right of the runway. Press [Left] for a moment.',
+          },
         ],
         again: [
           {
@@ -921,11 +1135,11 @@ const SAFETY: Lesson[] = [
           { when: less('speedKt', 62), say: 'Too slow. Nose down with [Up].' },
           {
             when: all(less('sideFt', -90), more('aglFt', 25)),
-            say: 'You are left of the runway. Tap [Right].',
+            say: 'You are left of the runway. Press [Right] for a moment.',
           },
           {
             when: all(more('sideFt', 90), more('aglFt', 25)),
-            say: 'You are right of the runway. Tap [Left].',
+            say: 'You are right of the runway. Press [Left] for a moment.',
           },
         ],
       },
@@ -972,7 +1186,7 @@ const SAFETY: Lesson[] = [
         talk: true,
       },
       {
-        say: 'Turn a little to the left with short taps, until the runway stays where it is in the picture, even though the nose points beside it.',
+        say: 'Turn a little to the left, one short press after the other, until the runway stays where it is in the picture, even though the nose points beside it.',
         read: ['sideFt', 'speedKt'],
         until: all(less('aglFt', 330), within('sideFt', -110, 110)),
         wrong: PATH,
@@ -987,6 +1201,7 @@ const SAFETY: Lesson[] = [
         say: 'Stay on the line, about 70 knots.',
         read: ['sideFt', 'speedKt', 'aglFt'],
         until: less('aglFt', 45),
+        quick: true,
         wrong: PATH,
       },
       {
@@ -1157,6 +1372,7 @@ const WAY: Lesson[] = [
         say: 'Keep on down the path, about 70 knots. Your landing light comes on by itself; [H] switches it.',
         read: ['speedKt', 'pathFt', 'aglFt'],
         until: less('aglFt', 60),
+        quick: true,
         wrong: PATH,
       },
       ...landing(1),
@@ -1323,6 +1539,7 @@ const CLOUD: Lesson[] = [
         say: 'There is the runway. Now look out, not at the needles, and land as usual.',
         read: ['speedKt', 'aglFt'],
         until: less('aglFt', 60),
+        quick: true,
         wrong: PATH,
       },
       ...landing(2),
@@ -1355,6 +1572,7 @@ const EXACT: Lesson[] = [
         show: ['power'],
         read: ['speedKt', 'pathFt', 'aglFt'],
         until: less('aglFt', 60),
+        quick: true,
         wrong: [
           { when: less('speedKt', 57), say: 'Too slow. Nose down, more power.' },
           {

@@ -4,6 +4,7 @@
 
 <script lang="ts">
   import {
+    finalsOf,
     findSpots,
     type FlightPlan,
     minutesOf,
@@ -69,6 +70,13 @@
   const from = $derived(spotOf(p.plan.from)!);
   const to = $derived(spotOf(p.plan.to));
   const runway = $derived(runwayOf(p.plan, p.wind));
+  /** Ways before the runway from which one can practice the approach. */
+  const finals = $derived(from.airport && runway ? finalsOf(from.id, runway.name) : []);
+  function useRunway(name: string) {
+    const { final } = p.plan;
+    const fits = final && finalsOf(from.id, name).includes(final);
+    p.onplan({ runway: name, final: fits ? final : null });
+  }
   const airports = SPOTS.filter((s) => s.airport);
   const near = $derived(
     airports
@@ -103,7 +111,7 @@
     to
       ? `${wayBetween(from, to).nm.toFixed(0)} nautical miles, about ${minutesOf(from, to, p.wind)} minutes`
       : runway && p.plan.final
-        ? `Runway ${runway.name}, ${(p.plan.final / 1852).toFixed(1)} miles before it`
+        ? `Runway ${runway.name}, ${+(p.plan.final / 1852).toFixed(1)} miles before it`
         : runway
           ? `Runway ${runway.name}, ${nice(runway.lengthFt)} ft`
           : from.text,
@@ -173,23 +181,41 @@
           <button
             type="button"
             class="item"
-            aria-pressed={r.name === runway?.name && !p.plan.final}
-            onclick={() => p.onplan({ runway: r.name })}
+            aria-pressed={r.name === runway?.name}
+            onclick={() => useRunway(r.name)}
           >
             <b>{r.name}</b><small>{breeze(r.course)}</small>
           </button>
         {/each}
       </div>
-      <Pick
-        name="Engine"
-        value={p.cold}
-        options={[
-          { id: false, name: 'Running' },
-          { id: true, name: 'Off' },
-        ]}
-        tip="Off: start it yourself by the checklist"
-        onpick={p.oncold}
-      />
+      {#if finals.length}
+        <Pick
+          name="Begin"
+          value={p.plan.final ?? 0}
+          options={[
+            { id: 0, name: 'On the runway' },
+            ...finals.map((m) => ({ id: m, name: `${m / 1852} miles before it` })),
+            // An approach that came with a link begins where it wants.
+            ...(p.plan.final && !finals.includes(p.plan.final)
+              ? [{ id: p.plan.final, name: `${(p.plan.final / 1852).toFixed(1)} miles before it` }]
+              : []),
+          ]}
+          tip="Practice the approach as often as you like: R begins it again"
+          onpick={(m) => p.onplan({ final: m || null, runway: runway!.name })}
+        />
+      {/if}
+      {#if !p.plan.final}
+        <Pick
+          name="Engine"
+          value={p.cold}
+          options={[
+            { id: false, name: 'Running' },
+            { id: true, name: 'Off' },
+          ]}
+          tip="Off: start it yourself by the checklist"
+          onpick={p.oncold}
+        />
+      {/if}
     {/if}
   {:else if p.part === 'craft'}
     {#each CARDINAL_PAINT as c (c.id)}

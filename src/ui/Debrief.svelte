@@ -2,9 +2,11 @@
   import { spotOf } from '../app/flight-plan.ts';
   import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
   import type { Landed, Moment } from '../game/flight-watch.ts';
+  import { faultOf } from '../game/fault.ts';
   import { scoreLanding, wordsFor } from '../game/landing.ts';
   import { marksOf } from '../game/marks.ts';
   import { pathAbove } from '../game/runways.ts';
+  import Keys from './parts/Keys.svelte';
   import type { Prefs } from './prefs.ts';
 
   interface Props {
@@ -42,6 +44,8 @@
   const { landing, way } = $derived(landed);
   const score = $derived(scoreLanding(landing, CARDINAL_LANDING));
   const words = $derived(score && wordsFor(landing, score, CARDINAL_LANDING));
+  /** The one cause, when the way down shows it; otherwise what cost the most points. */
+  const fault = $derived(faultOf(landed, CARDINAL_LANDING));
   const marks = $derived(marksOf(landed, CARDINAL_LANDING));
   const last = $derived(Math.max(1, way.length - 1));
   const touch = $derived(
@@ -135,7 +139,9 @@
     {#if score && words}
       <p class="total"><b>{score.total}</b><span>{compared}</span></p>
       <p>{words.well}</p>
-      {#if words.next}<p>{words.next}</p>{/if}
+      {#if fault}
+        <p>{fault.say} Next time: <Keys text={fault.fix} /></p>
+      {:else if words.next}<p>{words.next}</p>{/if}
       <p class="quiet">Approach: {score.approach.word}. Flown with {landing.help}.</p>
     {:else}
       <p>

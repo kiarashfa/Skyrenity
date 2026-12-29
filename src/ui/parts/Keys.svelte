@@ -1,10 +1,13 @@
 <script lang="ts">
-  /** Words with keys in brackets: `Hold [W]`. */
-  let { text }: { text: string } = $props();
+  import { PAD_NAMES, type PadMaker } from '../../data/pad-names.ts';
+
+  /** Words with keys in brackets: `Hold [W]`. With a controller they name its buttons. */
+  let { text, hands = 'keys' }: { text: string; hands?: 'keys' | PadMaker } = $props();
   const parts = $derived(text.split(/\[(.+?)\]/));
+  const name = (key: string) => (hands === 'keys' ? key : (PAD_NAMES[hands][key] ?? key));
 </script>
 
-{#each parts as p, k (k)}{#if k % 2}<kbd>{p}</kbd>{:else}{p}{/if}{/each}
+{#each parts as p, k (k)}{#if k % 2}<kbd>{name(p)}</kbd>{:else}{p}{/if}{/each}
 
 <style>
   kbd {

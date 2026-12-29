@@ -1,5 +1,7 @@
+import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
 import type { Landed } from '../game/flight-watch.ts';
-import { angleTo, onStrip, pathAbove, type Strip } from '../game/runways.ts';
+import { scoreLanding } from '../game/landing.ts';
+import { aimOf, angleTo, onStrip, pathAbove, type Strip } from '../game/runways.ts';
 import type { FlightModel } from '../sim/flight/model.ts';
 import { DEG } from '../sim/math/geo.ts';
 import type { Avionics } from '../sim/nav/avionics.ts';
@@ -9,6 +11,8 @@ import type { Systems } from '../sim/systems/systems.ts';
 const FT = 0.3048;
 const KNOT = 0.514444;
 const STALLED = 4.3 * DEG;
+/** Kilograms in a gallon of aviation fuel. */
+export const GALLON = 2.7216;
 
 export interface Watched {
   model: FlightModel;
@@ -16,6 +20,8 @@ export interface Watched {
   avionics: Avionics;
   instruments: Instruments;
   landings: readonly Landed[];
+  /** Seconds since the wheels touched, for a landing that is still under way as well. */
+  sinceTouch: number | null;
   /** What stands on the display. */
   gauge: { speedKt: number; altitudeFt: number; headingDeg: number; climbFpm: number };
   /** Position of the power lever, 0 to 1, and how hard the brakes are held. */
@@ -79,6 +85,7 @@ export class LessonWatch {
       seen: +w.seen,
       navMhz: nav.frequency / 1000,
       landed: w.landings.length,
+      fuelGal: (w.systems.fuel.leftKg + w.systems.fuel.rightKg) / GALLON,
     };
     if (needle.good) {
       Object.assign(out, { needle: needle.needle, toFrom: needle.to });
@@ -92,10 +99,13 @@ export class LessonWatch {
         pastFt: at.past / FT,
         sideFt: at.side / FT,
         courseOff: angleTo(strip.course, heading) / DEG,
+        // Where it moves counts, in wind the nose points somewhere else.
+        trackOff: angleTo(strip.course, Math.atan2(m.velocity.x, -m.velocity.z)) / DEG,
         // Behind the aiming point there is no path any more.
         pathFt: at.past < 0 ? (at.above - standing - pathAbove(at.past, strip.length)) / FT : 0,
       });
     }
+    if (w.sinceTouch !== null) out['sinceTouch'] = w.sinceTouch;
     const last = w.landings.at(-1)?.landing;
     if (last) {
       out['onRunway'] = +(
@@ -104,6 +114,10 @@ export class LessonWatch {
       );
       out['onField'] = +(!strip || last.airport === strip.airport);
       Object.assign(out, { sinkFpm: (last.sink / FT) * 60, crabDeg: last.crab });
+      out['onAny'] = +(last.runway !== null && !last.left);
+      out['points'] = scoreLanding(last, CARDINAL_LANDING)?.total ?? 0;
+      out['touchSideFt'] = last.side / FT;
+      if (strip) out['markFt'] = (last.past - aimOf(strip.length)) / FT;
     }
     return out;
   }

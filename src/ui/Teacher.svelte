@@ -5,6 +5,7 @@
 
   interface Props {
     lesson: NonNullable<HudState['lesson']>;
+    hands: HudState['hands'];
     ongo: () => void;
     onstep: () => void;
     onagain: () => void;
@@ -12,7 +13,7 @@
     /** To the school, with the next lesson open or with this one. */
     onschool: (next: boolean) => void;
   }
-  let { lesson: l, ongo, onstep, onagain, onflyon, onschool }: Props = $props();
+  let { lesson: l, hands, ongo, onstep, onagain, onflyon, onschool }: Props = $props();
 
   const at = $derived(LESSONS.findIndex((x) => x.id === l.id));
   const data = $derived(LESSONS[at]!);
@@ -81,16 +82,16 @@
   >
     <p class="small">
       <span>{data.name}</span>
-      <span class="steps" aria-label={`Step ${l.step + 1} of ${l.count}`}>
+      <span class="steps" role="img" aria-label={`Step ${l.step + 1} of ${l.count}`}>
         {#each { length: l.count }, k}
           <i class={[k < l.step && 'done', k === l.step && 'now']}></i>
         {/each}
       </span>
     </p>
     <div role="status">
-      <p class="say"><Keys text={l.phase === 'missed' ? l.more! : l.say} /></p>
+      <p class="say"><Keys text={l.phase === 'missed' ? l.more! : l.say} {hands} /></p>
       {#if l.more && l.phase !== 'missed'}
-        <p class={['more', l.warn && 'warn']}><Keys text={l.more} /></p>
+        <p class={['more', l.warn && 'warn']}><Keys text={l.more} {hands} /></p>
       {/if}
     </div>
     {#if l.phase === 'fly' && l.read.length}

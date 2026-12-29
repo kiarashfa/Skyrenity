@@ -95,6 +95,8 @@ interface Kept<T> {
   t: number;
   memory: Memory;
   more: T;
+  /** Somebody asked for this moment, so it is not thinned out. */
+  asked: boolean;
 }
 
 /** A row of memories of one flight. `more` holds what no object holds. */
@@ -110,16 +112,22 @@ export class History<T> {
     this.row.length = 0;
   }
 
-  /** Call often; it remembers when it is time to. */
-  step(t: number, more: () => T): void {
+  /** Call often; it remembers when it is time to, or at once when that is asked for. */
+  step(t: number, more: () => T, now = false): void {
     const last = this.row.at(-1);
-    if (last && t - last.t < EACH) return;
-    this.row.push({ t, memory: new Memory(this.roots, last?.memory ?? null), more: more() });
+    if (!now && last && t - last.t < EACH) return;
+    this.row.push({
+      t,
+      memory: new Memory(this.roots, last?.memory ?? null),
+      more: more(),
+      asked: now,
+    });
     while (this.row.length && t - this.row[0]!.t > this.longest) this.row.shift();
     // One that has just become old goes when the one before it is close.
     const old = this.row.findLastIndex((k) => t - k.t > CLOSE);
     if (old > 0 && old < this.row.length - 1) {
-      if (this.row[old]!.t - this.row[old - 1]!.t < APART - 0.5) this.row.splice(old, 1);
+      const { t: at, asked } = this.row[old]!;
+      if (!asked && at - this.row[old - 1]!.t < APART - 0.5) this.row.splice(old, 1);
     }
   }
 

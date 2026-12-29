@@ -16,6 +16,8 @@ export interface Prefs {
   help: Help;
   /** Fly with the mouse. */
   mouse: boolean;
+  /** Keys pull the yoke half way first, and all the way when they are held or pressed twice. */
+  half: boolean;
   /** Begin in the seat. */
   seat: boolean;
   rich: boolean;
@@ -46,6 +48,7 @@ export function readPrefs(stored: unknown, calm: boolean): Prefs {
       guard: (['firm', 'soft', 'off'] as const).find((v) => v === given.guard) ?? usual.guard,
     },
     mouse: p['mouse'] === true,
+    half: p['half'] === true,
     seat: p['seat'] === true,
     rich: p['rich'] === true,
   };

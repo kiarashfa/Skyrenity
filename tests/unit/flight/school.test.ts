@@ -6,21 +6,22 @@ import { study } from './student.ts';
 import { STUDENTS } from './students.ts';
 
 describe('the flight school', () => {
-  it('has twenty lessons in seven blocks, each with a name of its own', () => {
-    expect(LESSONS).toHaveLength(20);
+  it('has twenty-one lessons in seven blocks, each with a name of its own', () => {
+    expect(LESSONS).toHaveLength(21);
     expect(SCHOOL).toHaveLength(7);
-    expect(new Set(LESSONS.map((l) => l.id)).size).toBe(20);
-    expect(new Set(LESSONS.map((l) => l.name)).size).toBe(20);
+    expect(new Set(LESSONS.map((l) => l.id)).size).toBe(21);
+    expect(new Set(LESSONS.map((l) => l.name)).size).toBe(21);
   });
 
   it.each(LESSONS.map((l) => [l.name, l] as const))('%s: is put together well', (_n, l) => {
     const { places, start } = prepare(l);
     expect(Object.values(start.at).every(Number.isFinite)).toBe(true);
     l.steps.forEach((s, k) => {
-      expect(s.talk || s.until || s.gates, s.say).toBeTruthy();
+      expect(s.talk || s.until || s.gates || s.judge, s.say).toBeTruthy();
       expect(s.say.length, s.say).toBeLessThan(330);
       // Nobody is sent back to before the lesson.
-      for (const a of s.again ?? []) expect(k - (a.back ?? 0)).toBeGreaterThanOrEqual(0);
+      for (const a of [...(s.again ?? []), ...(s.judge ? [s.judge] : [])])
+        expect(k - (a.back ?? 0)).toBeGreaterThanOrEqual(0);
       const rules = [
         s.until,
         ...(s.wrong ?? []).map((w) => w.when),

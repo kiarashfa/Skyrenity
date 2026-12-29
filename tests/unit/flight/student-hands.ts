@@ -88,7 +88,7 @@ export class StudentHands {
       const on = onStrip(strip, model.position);
       goal = strip.course + limit(-on.side * 0.0035, 0.35) + swing(track, a.heading);
       const off = on.above - 1.2 - pathAbove(on.past, strip.length);
-      climb ??= limit(((-v * 0.0524 - off * 0.09) * 60) / FT, 1400);
+      if (aim.pitch === undefined) climb ??= limit(((-v * 0.0524 - off * 0.09) * 60) / FT, 1400);
     }
     if (aim.needles) {
       goal = avionics.indicators[0].course + declination + limit(m['needle']! * 0.35, 0.3);

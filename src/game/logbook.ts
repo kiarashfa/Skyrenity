@@ -18,6 +18,8 @@ export interface Flight {
   runway: string | null;
   /** It began in the air, for example on an approach. */
   air: boolean;
+  /** It began on the way down to that runway, so many meters before it. */
+  final?: number;
   /** Where it was meant to go. */
   to: string | null;
   /** Clock in the simulator at the start, ms, and the kind of sky. */
@@ -38,6 +40,18 @@ export interface Flight {
   end: 'open' | 'landed' | 'left' | 'crashed';
   /** The lesson that was passed on this flight. */
   lesson?: string;
+  /** The challenge that was flown, and how it went; null points while it goes on or when it was given up. */
+  challenge?: {
+    id: string;
+    /** Day or week it belongs to; missing for one that is always open. */
+    key?: string;
+    /** The one try of the day. */
+    counts?: boolean;
+    level: string;
+    points: number | null;
+    /** The way it was flown, to fly against: only for a new best. */
+    run?: string;
+  };
 }
 
 /** What stays of a flight that was removed, so that another copy does not bring it back. */
@@ -89,6 +103,41 @@ const later = (a: Flight, b: Flight): boolean =>
 /** Names of all lessons that were passed on some flight. */
 export const lessonsOf = (flights: readonly Flight[]): Set<string> =>
   new Set(flights.flatMap((f) => f.lesson ?? []));
+
+/** Last landings of flights that practiced the same approach with the same help, the oldest first. */
+export const triesOf = (
+  flights: readonly Flight[],
+  p: Pick<Flight, 'from' | 'runway' | 'final' | 'help'>,
+): Landing[] =>
+  flights
+    .filter((f) => f.from === p.from && f.runway === p.runway && f.help === p.help)
+    .filter((f) => !!p.final && !!f.final && Math.abs(f.final - p.final) < 50)
+    .toSorted((a, b) => a.began - b.began)
+    .flatMap((f) => f.landings.at(-1) ?? []);
+
+/** Which results belong together: one challenge, of one day or week or always, with one level of help. */
+export interface Board {
+  id: string;
+  level: string;
+  key?: string | null;
+}
+type Try = NonNullable<Flight['challenge']>;
+const triesOn = (flights: readonly Flight[], b: Board): Try[] =>
+  flights.flatMap(({ challenge: c }) =>
+    c && c.id === b.id && c.level === b.level && (c.key ?? null) === (b.key ?? null) ? c : [],
+  );
+
+/** The best result, with its way when that was kept. */
+export function bestOf(flights: readonly Flight[], b: Board): Try | null {
+  let best: Try | null = null;
+  for (const t of triesOn(flights, b)) {
+    if (t.points !== null && (!best || t.points > best.points!)) best = t;
+  }
+  return best;
+}
+/** The try of the day that counts, once it has begun; it stays used up when it was given up. */
+export const triedOn = (flights: readonly Flight[], key: string): Try | null =>
+  flights.map((f) => f.challenge).find((c) => c?.counts && c.key === key) ?? null;
 
 /** The flights that are there, the latest first. */
 export const flightsOf = (entries: readonly Entry[]): Flight[] =>

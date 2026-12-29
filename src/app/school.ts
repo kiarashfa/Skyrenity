@@ -4,7 +4,7 @@ import { DEG } from '../sim/math/geo.ts';
 import { readChoice, toOwn, type WeatherChoice } from '../world/own-weather.ts';
 import { KNOT, SKIES, type SkyKind } from '../world/weather.ts';
 import type { FlightSetup } from './flight-link.ts';
-import { type FlightPlan, readPlan, startOf, STRIPS } from './flight-plan.ts';
+import { approachTo, type FlightPlan, readPlan, startOf, STRIPS } from './flight-plan.ts';
 import type { Start } from './start-places.ts';
 
 /** A lesson, ready to begin. */
@@ -46,7 +46,10 @@ export function prepare(lesson: Lesson): Ready {
     strip?.course ?? 0,
   );
   const { begin } = lesson;
-  if (begin === 'runway' || 'final' in begin) {
+  if (begin !== 'runway' && 'final' in begin) {
+    return { lesson, places, strip, start: approachTo(strip!, begin.final, begin.side) };
+  }
+  if (begin === 'runway') {
     return { lesson, places, strip, start: startOf(planOf(lesson), { from: 0, kt: 0 }) };
   }
   const { at, course, kt, flaps = 0 } = begin;

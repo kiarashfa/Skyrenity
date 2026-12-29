@@ -7,7 +7,7 @@ const LEAST = 30;
 
 export type FlightBegin = Pick<
   Flight,
-  'aircraft' | 'from' | 'runway' | 'to' | 'air' | 'hour' | 'sky' | 'help'
+  'aircraft' | 'from' | 'runway' | 'final' | 'to' | 'air' | 'hour' | 'sky' | 'help'
 >;
 
 /** Keeps the line of the present flight in the logbook up to date. */
@@ -37,7 +37,8 @@ export class FlightLog {
   write(end: Flight['end']): void {
     const { line, watch } = this;
     const little = watch.sums.aloft < LEAST && !watch.landings.length;
-    if (!line || (little && !line.lesson)) return;
+    const { lesson, challenge: c } = line ?? {};
+    if (!line || (little && !lesson && !c?.counts && c?.points == null)) return;
     const { sums } = watch;
     Object.assign(line, {
       ...this.more(),
@@ -58,6 +59,13 @@ export class FlightLog {
   passed(lesson: string): void {
     if (!this.line) return;
     this.line.lesson = lesson;
+    this.write('open');
+  }
+
+  /** A challenge begins, goes on or is over. Its line is written at once: a try that counts is used up. */
+  challenge(c: NonNullable<Flight['challenge']>): void {
+    if (!this.line) return;
+    this.line.challenge = c;
     this.write('open');
   }
 

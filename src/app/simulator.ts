@@ -46,7 +46,14 @@ import { loadCockpit } from '../render/cockpit/load.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
 import { WorldView } from '../render/view.ts';
 import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
-import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/help.ts';
+import {
+  type Help,
+  HELP,
+  type HelpLevel,
+  levelFor,
+  levelOf,
+  LEVELS as HELP_LEVELS,
+} from '../sim/flight/help.ts';
 import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder, type Row } from '../sim/flight/recorder.ts';
 import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
@@ -63,6 +70,8 @@ import {
 } from '../camera/replay-shots.ts';
 import { History, Memory } from '../sim/memory.ts';
 import { FlightLog } from './flight-log.ts';
+import { makerOf, type PadMaker } from '../data/pad-names.ts';
+import { faultOf } from '../game/fault.ts';
 import { approachTo, type FlightPlan, STRIPS } from './flight-plan.ts';
 import { Avionics } from '../sim/nav/avionics.ts';
 import type { Ils, Vor } from '../sim/nav/stations.ts';
@@ -95,8 +104,11 @@ import { Ears, WARN } from './ears.ts';
 import { LiveWorld } from './live-world.ts';
 import { Ghost, type GhostPoint } from '../game/ghost.ts';
 import { pathOf } from './ghost-path.ts';
-import { LessonRun, type LessonView } from '../game/lesson.ts';
-import { LessonWatch } from './lesson-watch.ts';
+import { LessonRun, type LessonView, powerOf } from '../game/lesson.ts';
+import { ChallengeRun, type TaskResult, type TaskView } from '../game/challenge.ts';
+import type { Flight } from '../game/logbook.ts';
+import { GALLON, LessonWatch, type Watched } from './lesson-watch.ts';
+import { type ReadyTask, turnedWeather } from './task.ts';
 import type { Ready } from './school.ts';
 import { windAt, windFrom } from '../world/air-flow.ts';
 import { askLive } from '../world/live-weather.ts';
@@ -158,6 +170,10 @@ export interface HudState {
   replay: ReplayState | null;
   /** The lesson that goes on, and the place its sign stands over, degrees. */
   lesson: (LessonView & { sign: { name: string; lat: number; lon: number } | null }) | null;
+  /** The challenge that goes on, and the place its sign or next ring stands over, degrees. */
+  task: (TaskView & { sign: { name: string; lat: number; lon: number } | null }) | null;
+  /** What flies now: keys, or a controller and its maker. */
+  hands: 'keys' | PadMaker;
   /** The camera of the photo mode, and how far the aircraft is, or null. */
   photo: (PhotoState & { meters: number }) | null;
   /** Something that just happened, shown for a moment. */
@@ -252,6 +268,17 @@ const MOVED = Object.keys(MOVES) as MovedPart[];
 
 const limit = (v: number, most: number) => Math.max(-most, Math.min(most, v));
 const share = (v: number) => Math.max(0, Math.min(1, v));
+
+/** How a challenge ended. */
+export interface Finished extends TaskResult {
+  /** Nobody went back in time. */
+  valid: boolean;
+  level: HelpLevel;
+  /** The way it was flown. */
+  run: Ghost | null;
+  /** Its line for the logbook, still without points. */
+  line: NonNullable<Flight['challenge']>;
+}
 
 /** What only the keyboard can ask for. */
 type OwnAction =
@@ -400,7 +427,15 @@ export class Simulator {
   /** Seconds that the flight waits after going back, until the hands are ready. */
   private ready = 0;
   /** The lesson of this flight. It goes back in time like everything else. */
-  private readonly school = { run: null as LessonRun | null, watch: new LessonWatch() };
+  private readonly school = {
+    run: null as LessonRun | null,
+    /** Or the challenge. */
+    task: null as ChallengeRun | null,
+    watch: new LessonWatch(),
+  };
+  /** The most help the pilot had in this challenge, and whether its weather has turned. */
+  private easiest: HelpLevel = 'real';
+  private turned = false;
   /** The step whose view and failures have been set up. */
   private prepared = -1;
   private rewinds = 0;
@@ -453,6 +488,8 @@ export class Simulator {
       /** Somebody's run from the same start, to fly against. */
       ghost: Ghost | null;
       lesson: Ready | null;
+      /** A challenge, the day or week it belongs to, and whether this is the one try that counts. */
+      challenge: { ready: ReadyTask; key: string | null; counts: boolean } | null;
     },
     private readonly on: {
       hud: (h: HudState) => void;
@@ -470,6 +507,8 @@ export class Simulator {
       ghost: (at: { x: number; y: number; meters: number } | null) => void;
       /** The same for the sign of a lesson, or its next ring. */
       sign: (at: { x: number; y: number; meters: number } | null) => void;
+      /** A challenge is over. */
+      finished: (r: Finished) => void;
       /** A lesson was passed for the first time on this flight. */
       passed: (id: string) => void;
       ready: () => void;
@@ -654,6 +693,7 @@ export class Simulator {
     this.view.timers.enabled = true;
     this.view.timers.onValue = (name, ms) => this.measured(name, ms);
     this.keys = new Keyboard((code) => this.key(code));
+    this.keys.half = this.half;
     this.pointer = new Pointer(this.canvas, this.fixed ? null : this.grip);
     this.pointer.flying = this.begin.mouse && !this.fixed;
     this.pads = new Gamepads(
@@ -875,8 +915,10 @@ export class Simulator {
     else if (action === 'pilot') this.switchPilot();
     else if (action === 'stations') this.showStations(!this.listing);
     else if (action === 'gps') this.lookAtGps();
-    else if (action === 'failures') this.showFailures(!this.breaking);
-    else if (action === 'air') {
+    else if (action === 'failures') {
+      if (this.school.task) return this.tell('Not in a challenge');
+      this.showFailures(!this.breaking);
+    } else if (action === 'air') {
       this.view.air = this.view.air ? null : this.world.flow;
       this.tell(this.view.air ? 'Seeing the air: orange rises, blue sinks' : 'Air hidden');
     } else if (action === 'lookAhead') pointer.look.x = pointer.look.y = 0;
@@ -952,7 +994,7 @@ export class Simulator {
     this.begin.start = approachTo(strip, final);
     this.begin.plan = { from: strip.airport, runway: strip.name, to: null, final };
     this.begin.cold = false;
-    this.begin.lesson = null;
+    this.begin.lesson = this.begin.challenge = null;
     this.again();
   }
 
@@ -1004,19 +1046,21 @@ export class Simulator {
   private teach(dt: number): void {
     const { run, watch } = this.school;
     if (!run) return;
-    const { model, systems, avionics, instruments, wish, pointer } = this;
+    const { model, systems, wish } = this;
+    const { step } = run;
+    // A new round begins somewhere else.
+    const moved = run.fresh && step.place && this.begin.lesson!.strip;
+    if (moved) this.putInAir(approachTo(moved, step.place!.final, step.place!.side));
     const target = run.target ?? run.places.targets[run.n];
     const at = target && this.view.locate(target.at);
-    const pad = this.pads.state?.look.x ?? 0;
     const seen = !!at && Math.abs(at.x - 0.5) < 0.2 && Math.abs(at.y - 0.5) < 0.32;
-    const now = watch.measure({
-      ...{ model, systems, avionics, instruments, gauge: this.gauge(), seen },
-      ...{ landings: this.watch.landings, power: wish.throttle, brake: wish.brake },
-      ...{ propeller: this.assist.controls.propeller, cowl: this.assist.controls.cowlFlaps },
-      ...{ strip: this.begin.lesson!.strip, inside: this.inside, leaning: this.leaning },
-      look: pointer.look.x + pad,
+    const now = watch.measure({ ...this.watched(this.begin.lesson!.strip), seen });
+    run.update(now, model.position, this.recorder.now, dt, (among) => {
+      const { touched } = this.watch;
+      return touched && faultOf(touched.landed, CARDINAL_LANDING, among);
     });
-    run.update(now, model.position, this.recorder.now, dt);
+    if (moved) this.history.step(this.recorder.now, () => this.aside, true);
+    if (run.phase === 'fly') wish.throttle = powerOf(step, now, wish.throttle, dt);
     if (run.phase === 'passed') {
       if (this.prepared !== Infinity) {
         this.prepared = Infinity;
@@ -1042,7 +1086,13 @@ export class Simulator {
   /** This step of the lesson once more, or from where it has to begin. */
   stepAgain(): void {
     const { run } = this.school;
-    if (run) this.back(0, run.backTo);
+    if (!run) return;
+    // What was learned from the last try is not forgotten on the way back.
+    const { fix, phase } = run;
+    this.back(0, run.backTo);
+    run.fix = fix;
+    // The words before a round were read already.
+    if (phase === 'missed') run.goOn();
     this.prepared = -1;
   }
   /** The flight goes on without a lesson. */
@@ -1051,12 +1101,94 @@ export class Simulator {
     this.publish();
   }
 
+  /** Somebody has to answer first: the flight stands still. */
+  private get waiting(): boolean {
+    const { run, task } = this.school;
+    return !!run?.waits || !!task?.waits;
+  }
+
+  /** Follows the challenge: what it sees, its weather, and its end. */
+  private judge(dt: number): void {
+    const { task, watch } = this.school;
+    const c = this.begin.challenge;
+    if (!task || !c || task.phase === 'over') return;
+    const leader = this.ghostNow(1);
+    const now = {
+      ...watch.measure(this.watched(c.ready.strip)),
+      ...(leader && { leaderFt: leader.meters / 0.3048 }),
+    };
+    task.update(now, this.model.position, dt);
+    if (task.phase === 'ready') return;
+    const order: readonly HelpLevel[] = HELP_LEVELS;
+    const level = levelFor(this.assist.help);
+    if (order.indexOf(level) < order.indexOf(this.easiest)) this.easiest = level;
+    const { turns } = task.data;
+    if (turns && !this.turned && task.time >= turns.after) {
+      this.turned = true;
+      this.setWeather(turnedWeather(task.data)!);
+      this.tell(turns.say, 6000);
+    }
+    if (this.over) task.lose(this.over);
+    if ((task.phase as string) === 'over') this.closeTask();
+  }
+
+  /** The pilot is ready: the clock runs. */
+  goTask(): void {
+    const { task } = this.school;
+    const c = this.begin.challenge;
+    if (!task || !c || task.phase !== 'ready') return;
+    task.go();
+    this.easiest = levelFor(this.assist.help);
+    // From now on the try of the day is used up.
+    if (c.counts) this.log.challenge({ ...this.taskLine, points: null });
+    this.publish();
+  }
+  private get taskLine() {
+    const c = this.begin.challenge!;
+    const { key, counts } = c;
+    const line = { id: c.ready.task.id, level: this.easiest, points: null as number | null };
+    return { ...line, ...(key && { key }), ...(counts && { counts }) };
+  }
+  private closeTask(): void {
+    const { task } = this.school;
+    const result = task?.result;
+    if (!result) return;
+    // Whoever went back in time has practiced.
+    const valid = this.rewinds === 0;
+    const run = result.lost ? null : Ghost.of(this.path);
+    this.on.finished({ ...result, valid, level: this.easiest, run, line: this.taskLine });
+    this.publish();
+  }
+  /** Writes the result into the logbook, with the way when it is a new best. */
+  keepTask(line: NonNullable<Flight['challenge']>): void {
+    this.log.challenge(line);
+  }
+  leaveTask(): void {
+    this.school.task = null;
+    this.publish();
+  }
+
+  /** What the rules of lessons and challenges look at. */
+  private watched(strip: Strip | null): Watched {
+    const { model, systems, avionics, instruments, wish, pointer } = this;
+    return {
+      ...{ model, systems, avionics, instruments, gauge: this.gauge(), seen: false },
+      ...{ landings: this.watch.landings, power: wish.throttle, brake: wish.brake },
+      sinceTouch: this.watch.touched?.since ?? null,
+      ...{ propeller: this.assist.controls.propeller, cowl: this.assist.controls.cowlFlaps },
+      ...{ strip, inside: this.inside, leaning: this.leaning },
+      look: pointer.look.x + (this.pads.state?.look.x ?? 0),
+    };
+  }
+
   /** Rings and the sign of the lesson in the picture. */
   private showSign(): void {
-    const run = this.replay || this.over ? null : this.school.run;
+    const { run: lesson, task } = this.school;
+    const run = this.replay || this.over ? null : (lesson ?? task);
     const rings = run?.rings ?? [];
     this.view.showRings(rings);
-    const at = run?.target?.at ?? rings[0]?.at;
+    const target = run === task ? (rings[0] ? null : task?.places.sign) : lesson?.target;
+    const at = run ? (target?.at ?? rings[0]?.at) : null;
     const place = at ? this.view.locate(at) : null;
     if (!at || !place) return this.on.sign(null);
     const p = this.now.at;
@@ -1072,6 +1204,16 @@ export class Simulator {
     const at = t?.at ?? ring?.at;
     const sign = at && { name: t?.name ?? 'Ring', lat: at.lat / DEG, lon: at.lon / DEG };
     return { ...run.view, sign: sign ?? null };
+  }
+
+  private get taskView(): HudState['task'] {
+    const { task } = this.school;
+    if (!task) return null;
+    const ring = task.rings[0];
+    const sign = ring ? { name: `Ring ${task.gate + 1}`, at: ring.at } : task.places.sign;
+    const at = sign?.at;
+    const place = at && { name: sign!.name, lat: at.lat / DEG, lon: at.lon / DEG };
+    return { ...task.view, sign: place ?? null };
   }
 
   /** Where the ghost is now, and how clearly it is seen, 0 to 1. */
@@ -1432,6 +1574,23 @@ export class Simulator {
   }
 
   /** The mouse flies the aircraft, or it looks around. */
+  /** Keys pull the yoke half way first. */
+  setHalf(on: boolean): void {
+    this.half = on;
+    if (this.keys) this.keys.half = on;
+  }
+  private half = false;
+  /** What flies now, so that words can name its buttons: keys, or the maker of the controller. */
+  private flownBy: HudState['hands'] = 'keys';
+  private watchHands(): void {
+    const { state: s, id } = this.pads;
+    const keys = this.keys.take();
+    const used =
+      s && (s.press || Math.max(...[s.pitch, s.roll, s.yaw, s.power].map(Math.abs)) > 0.3);
+    if (used) this.flownBy = makerOf(id);
+    else if (keys) this.flownBy = 'keys';
+  }
+
   setMouse(on: boolean): void {
     this.pointer.setFlying(on);
     this.aimAhead();
@@ -1559,6 +1718,39 @@ export class Simulator {
     return down && landings.length && !landings.at(-1)!.landing.go ? 'landed' : 'left';
   }
 
+  /** Into steady flight at a place, with the air as it is there. */
+  private meetAir({ at, heading, flying }: Start): void {
+    if (!flying) return;
+    const { model, assist, wish } = this;
+    const { flow } = this.world;
+    // Against the wind the ground goes by more slowly, so the same way down needs less sinking.
+    const wind = { x: 0, z: 0 };
+    windAt(this.view.weather, at.height - this.world.groundHeight(at), wind);
+    const along = (wind.x * Math.sin(heading) - wind.z * Math.cos(heading)) / flying.calibrated;
+    const climb = flying.climb * Math.max(0.5, 1 + along);
+    // Steady flight is found in still air, then the air begins to move and takes the aircraft along.
+    flow.still = true;
+    model.place(at, { heading, pitch: 0, bank: 0 }, flying.calibrated * 1.03, climb, 2300);
+    wish.flaps = flying.flaps;
+    wish.throttle = settleInAir(model, assist, { ...flying, climb });
+    flow.still = false;
+    flow.at(model.position, model.time, this.push);
+    model.meetWind(flow.steady);
+    assist.reset(model);
+  }
+
+  /** The flight goes on somewhere else, on its way down: another round of a lesson. */
+  private putInAir(start: Start): void {
+    Object.assign(this.wish, noWishes());
+    this.world.flow.reset();
+    this.meetAir(start);
+    this.owed = 0;
+    this.watch.lift();
+    this.handLevers();
+    this.afterJump();
+    this.aimAhead();
+  }
+
   /** Puts the aircraft back where the flight began, ready to go. */
   private restart(): void {
     this.log.close(this.ending);
@@ -1585,22 +1777,8 @@ export class Simulator {
     const w = this.view.weather;
     flow.ease = assist.help.calm ? GENTLE : 1;
     flow.reset();
-    if (flying) {
-      // Against the wind the ground goes by more slowly, so the same way down needs less sinking.
-      const wind = { x: 0, z: 0 };
-      windAt(w, at.height - this.world.groundHeight(at), wind);
-      const along = (wind.x * Math.sin(heading) - wind.z * Math.cos(heading)) / flying.calibrated;
-      const climb = flying.climb * Math.max(0.5, 1 + along);
-      // Steady flight is found in still air, then the air begins to move and takes the aircraft along.
-      flow.still = true;
-      model.place(at, { heading, pitch: 0, bank: 0 }, flying.calibrated * 1.03, climb, 2300);
-      wish.flaps = flying.flaps;
-      wish.throttle = settleInAir(model, assist, { ...flying, climb });
-      flow.still = false;
-      flow.at(model.position, model.time, this.push);
-      model.meetWind(flow.steady);
-      assist.reset(model);
-    } else {
+    if (flying) this.meetAir(this.begin.start);
+    else {
       const lowest = Math.max(...AIRCRAFT.wheels.map((w) => w.at.z)) - model.mass.cg.z;
       const height = this.world.groundHeight(at) + lowest - 0.08;
       model.place({ ...at, height }, { heading, pitch: 0, bank: 0 }, 0, 0, dark ? 0 : 700);
@@ -1637,14 +1815,29 @@ export class Simulator {
     this.watch.reset();
     const { lesson } = this.begin;
     this.school.run = lesson && new LessonRun(lesson.lesson, lesson.places);
+    const c = this.begin.challenge;
+    if (c && this.school.task) {
+      // The one try of the day has been used; from now on it is practice.
+      c.counts = false;
+      if (this.turned) this.view.setWeather(this.begin.weather, true);
+    }
+    this.turned = false;
+    this.school.task = c && new ChallengeRun(c.ready.task, c.ready.places);
+    if (c?.ready.task.fuelGal) {
+      const each = (c.ready.task.fuelGal * GALLON) / 2;
+      this.systems.fuel.fill(each, each);
+      this.fuelAtStart = this.fuelNow;
+    }
+    if (c?.ready.task.fail) this.systems.failures.set(c.ready.task.fail as FailureName, true);
     this.school.watch = new LessonWatch();
     this.prepared = -1;
     this.night = 0;
     this.fuelAtStart = this.fuelNow;
     this.beganUtc = this.timeUtc;
-    const { from, runway, to } = this.begin.plan;
+    const { from, runway, to, final } = this.begin.plan;
     this.log.begin({
       ...{ aircraft: AIRCRAFT.id, from, runway, to, air: flying !== null },
+      ...(final && !lesson && { final }),
       ...{ hour: this.timeUtc, sky: this.begin.sky, help: helpName(assist.help) },
     });
     this.recorder.note('start', `${this.begin.plan.from}, ${helpName(assist.help)}`);
@@ -2086,6 +2279,7 @@ export class Simulator {
       this.keys.update(dt);
       if (!this.photo) this.moveZoom(dt);
       this.pads.update(dt);
+      this.watchHands();
       if (this.padHand) this.movePadHand(dt);
       this.devices.update(dt);
       const r = this.replay;
@@ -2099,14 +2293,15 @@ export class Simulator {
       } else if (this.ready > 0) this.ready -= dt;
       else if (!this.paused && !this.fixed && !this.over && !high && !this.photo) {
         this.teach(dt);
-        if (!this.school.run?.waits) this.fly(dt);
+        if (!this.waiting) this.fly(dt);
+        this.judge(dt);
       }
       blend = r ? 1 : this.owed / STEP;
     }
     const { replay } = this;
     const still = replay
       ? !replay.playing
-      : this.paused || this.over !== null || high || this.ready > 0 || !!this.school.run?.waits;
+      : this.paused || this.over !== null || high || this.ready > 0 || this.waiting;
     if (!this.bench && !replay) this.runClock(dt, still);
     if (replay) this.updateSun();
     // Slow motion slows everything: propeller, water, clouds.
@@ -2701,6 +2896,8 @@ export class Simulator {
         ...{ camera: this.replay.camera, marks: this.replay.marks },
       },
       lesson: this.lessonView,
+      task: this.taskView,
+      hands: this.flownBy,
       photo: this.photo && {
         ...this.photo.camera.state,
         meters: this.photo.camera.way(at),

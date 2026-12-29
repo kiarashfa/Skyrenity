@@ -189,12 +189,24 @@ export const STRIPS: readonly Strip[] = REGION.airports.flatMap((a) =>
   ),
 );
 
-/** On the way down to a runway, this far before its threshold, with flaps set. */
-export function approachTo(strip: Strip, way = 3400): Start {
-  const at = fromStrip(strip, { past: -way, side: 0, above: pathAbove(-way, strip.length) });
+/** How far before a runway an approach may begin, nautical miles. */
+export const FINALS = [3, 5, 10] as const;
+/** Hills stand in the straight way down to these. */
+const HILLS = new Set(['KSFO 1L', 'KSFO 1R']);
+
+/** Approaches that one can practice to a runway, m before its threshold. */
+export const finalsOf = (airport: string, runway: string): number[] =>
+  HILLS.has(`${airport} ${runway}`) ? [] : FINALS.map((nm) => nm * NM);
+/** From here on the aircraft still flies fast and clean; the pilot slows down and sets the flaps. */
+const CLEAN = 4 * NM;
+
+/** On the way down to a runway, this far before its threshold and beside its line, with flaps set. */
+export function approachTo(strip: Strip, way = 3400, side = 0): Start {
+  const at = fromStrip(strip, { past: -way, side, above: pathAbove(-way, strip.length) });
+  const speed = way > CLEAN ? 46 : 36;
   return {
     at,
     heading: strip.course,
-    flying: { calibrated: 36, climb: -36 * SLOPE, flaps: 0.5 },
+    flying: { calibrated: speed, climb: -speed * SLOPE, flaps: way > CLEAN ? 0 : 0.5 },
   };
 }

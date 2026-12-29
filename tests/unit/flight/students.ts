@@ -10,6 +10,11 @@ const down = (m: Numbers): Aim =>
     : m['aglFt']! < 16
       ? { path: 65, climb: -90 - m['aglFt']! * 11, power: 0 }
       : { path: 68, powerKt: 68 };
+/** With the nose itself, as the words of the touchdown say. */
+const settle = (m: Numbers, s: Seen): Aim =>
+  !m['down'] && m['aglFt']! < 17
+    ? { power: 0, pitch: Math.max(-1, Math.min(1, (3.4 - m['pitchDeg']!) * 0.4)) }
+    : land(m, s);
 const roll = (m: Numbers, s: Seen): Aim => ({
   steer: (s.strip!.course * 180) / Math.PI - Math.max(-8, Math.min(8, m['sideFt']! * 0.6)),
 });
@@ -104,7 +109,8 @@ export const STUDENTS: Record<string, Student> = {
     if (n < 7) return { to: 'ring', powerKt: 72 };
     return land(m, s);
   },
-  landing: (_n, m, s) => land(m, s),
+  touch: (n, m, s) => (n === 11 ? { path: 68, powerKt: 68 } : settle(m, s)),
+  landing: (_n, m, s) => settle(m, s),
   around: (n, _m, s) =>
     n < 2
       ? { path: 68, powerKt: 68 }

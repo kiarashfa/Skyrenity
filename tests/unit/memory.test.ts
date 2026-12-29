@@ -127,6 +127,18 @@ describe('memory', () => {
     expect(h.before(999)).toBe(340);
     expect(h.restore(-5)!.t).toBe(0);
   });
+
+  it('never thins out a moment that somebody asked for', () => {
+    const o = { t: 0 };
+    const h = new History<null>([o], 600);
+    for (let t = 0; t <= 300; t += 0.25) {
+      o.t = t;
+      h.step(t, () => null, t === 50.25);
+    }
+    expect(h.before(50.5)).toBe(50.25);
+    expect(h.restore(50.25)!.t).toBe(50.25);
+    expect(o.t).toBe(50.25);
+  });
 });
 
 describe('the recorder', () => {

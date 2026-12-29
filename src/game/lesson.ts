@@ -1,5 +1,7 @@
 import type { Help } from '../sim/flight/help.ts';
 import { DEG, EARTH_A, type Geo } from '../sim/math/geo.ts';
+import { type Advice, Coach } from './coach.ts';
+import type { Fault, FaultId } from './fault.ts';
 import { checksOf, type Measures, meets, type Rule, RuleRun } from './rules.ts';
 
 const FT = 0.3048;
@@ -10,6 +12,12 @@ export type Place =
   { lat: number; lon: number; heightFt: number } | { past: number; side: number; aboveFt: number };
 /** A ring to fly through. `course` is the direction through it, degrees from north or from the runway. */
 export type Gate = Place & { course: number; radius?: number };
+
+/** So many meters before the threshold, on the way down, and so many to the right of the line. */
+export interface Approach {
+  final: number;
+  side?: number;
+}
 
 export interface Step {
   /** What to do. Keys stand in brackets: `Hold [W]`. */
@@ -26,12 +34,27 @@ export interface Step {
   /** More help when it takes longer. */
   tip?: string;
   tipAfter?: number;
-  /** Said while something goes wrong; the first one that fits. */
-  wrong?: readonly { when: Rule; say: string }[];
+  /** Said while something goes wrong, the weightiest first. */
+  wrong?: readonly Advice[];
+  /** While this holds and nothing is wrong, the player hears that all is right, or these words. */
+  right?: { when: Rule; say?: string };
+  /** What comes next does not wait for praise. */
+  quick?: boolean;
   /** The step has passed. With `talk` alone, or with gates alone, nothing is needed. */
   until?: Rule;
   /** It cannot pass any more: the player flies it again, from here or from some steps before. */
   again?: readonly { when: Rule; say: string; back?: number }[];
+  /**
+   * The landing is looked at once the wheels are down. One of these faults, and the player hears its
+   * cause and flies again, from `back` steps before.
+   */
+  judge?: { faults: readonly FaultId[]; back: number };
+  /** Said when the step has passed. */
+  praise?: string;
+  /** The aircraft is put here when the step begins: on the way down, m before the runway of the lesson. */
+  place?: Approach;
+  /** What the co-pilot does in this step: takes the power away over the runway. */
+  coPilot?: 'power';
   gates?: readonly Gate[];
   /** A sign over a place; `late` keeps it until the tip. */
   target?: Place & { name: string; late?: boolean };
@@ -52,7 +75,7 @@ export interface Lesson {
   from: string;
   /** Its runway as `KHAF 30`. `begin` says how far before it, or that it begins on it. */
   runway?: string;
-  begin: 'runway' | { final: number } | { at: Place; course: number; kt: number; flaps?: number };
+  begin: 'runway' | Approach | { at: Place; course: number; kt: number; flaps?: number };
   hour: number;
   /** Name of a sky, or changes to one. */
   sky: string;
@@ -94,9 +117,15 @@ export interface LessonView {
   gates: number;
 }
 
-/** Seconds that a passed step is praised, and that a warning stays at least. */
+/** Seconds that a passed step is praised, and that takes longer in words of its own. */
 const PRAISE = 1.5;
-const STAYS = 2.5;
+const READ = 3.6;
+/** Seconds after the touch in which a landing shows how it was. */
+const SETTLED = 2.2;
+/** Seconds for which all has to be right before anybody says so, and before words of its own. */
+const CALM = 4;
+const SURE = 0.8;
+const LEAVE_IT = 'That is right. Leave it as it is.';
 const TIP = 14;
 const GATE = 60;
 const WORDS = ['Good.', 'Well done.', 'Right.', 'That is it.'];
@@ -121,15 +150,18 @@ export class LessonRun {
   /** Measures at the beginning of the step. */
   private readonly base: Record<string, number> = {};
   private until: RuleRun | null = null;
-  private wrong: RuleRun[] = [];
+  private coach: Coach | null = null;
+  private calm: RuleRun | null = null;
+  private calmFor = 0;
   private again: RuleRun[] = [];
   private gate = 0;
   /** Way to the plane of the next gate, m; negative before it. */
   private before = NaN;
-  private advice = '';
-  private adviceFor = 0;
+  private advice: string | null = null;
   /** What was missed, and how many steps one goes back for it. */
   private miss = { say: '', back: 0 };
+  /** What to do better this time, from the last try. It outlives going back. */
+  fix: string | null = null;
   /** The step has just begun: its preparations are due. */
   fresh = true;
 
@@ -191,17 +223,24 @@ export class LessonRun {
   }
 
   /** `t` is the second of the recorder. The flight must not be moved while it waits. */
-  update(m: Measures, at: Geo, t: number, dt: number): void {
+  update(
+    m: Measures,
+    at: Geo,
+    t: number,
+    dt: number,
+    fault: (among: readonly FaultId[]) => Fault | null = () => null,
+  ): void {
     const { step } = this;
     if (this.phase === 'passed' || this.phase === 'missed') return;
     if (this.fresh) {
       this.began[this.n] = t;
       this.began.length = this.n + 1;
-      this.time = this.gate = this.adviceFor = 0;
+      this.time = this.gate = this.calmFor = 0;
       this.before = NaN;
-      this.advice = '';
+      this.advice = null;
       this.until = step.until ? new RuleRun(step.until) : null;
-      this.wrong = (step.wrong ?? []).map((w) => new RuleRun(w.when));
+      this.coach = step.wrong ? new Coach(step.wrong) : null;
+      this.calm = step.right ? new RuleRun(step.right.when) : null;
       this.again = (step.again ?? []).map((w) => new RuleRun(w.when));
       this.phase = step.talk ? 'talk' : 'fly';
     }
@@ -211,21 +250,28 @@ export class LessonRun {
     if (this.phase === 'talk') return;
     this.time += dt;
     if (this.phase === 'good') {
-      if (this.time > PRAISE) this.next();
+      if (this.time > (step.praise ? READ : PRAISE)) this.next();
       return;
     }
     const through = this.pass(at);
     if ((this.phase as Phase) === 'missed') return;
     // Every rule has to see every moment.
     const lost = this.again.map((r) => r.step(seen, dt)).indexOf(true);
-    const bad = this.wrong.map((r) => r.step(seen, dt)).indexOf(true);
     const met = this.until ? this.until.step(seen, dt) : true;
-    this.adviceFor -= dt;
-    if (bad >= 0) {
-      this.advice = step.wrong![bad]!.say;
-      this.adviceFor = STAYS;
+    this.advice = this.coach?.step(seen, dt) ?? null;
+    this.calmFor = this.calm?.step(seen, dt) && !this.advice ? this.calmFor + dt : 0;
+    if (step.judge) {
+      // Only when the wheels are down for good does a landing show how it was.
+      if (!(seen['sinceTouch']! > SETTLED && seen['down'])) {
+        if (lost >= 0) this.lose(step.again![lost]!.say, step.again![lost]!.back ?? 0);
+        return;
+      }
+      const f = fault(step.judge.faults);
+      this.fix = f?.fix ?? null;
+      if (f) return this.lose(f.say, step.judge.back);
     }
     if (met && through) {
+      if (step.quick) return this.next();
       this.phase = 'good';
       this.time = 0;
     } else if (lost >= 0) this.lose(step.again![lost]!.say, step.again![lost]!.back ?? 0);
@@ -272,12 +318,21 @@ export class LessonRun {
     const { step, phase, now, data } = this;
     const checks = step.until ? checksOf(step.until) : [];
     const tip = step.tip && this.time > (step.tipAfter ?? TIP) ? step.tip : null;
-    const warn = phase === 'missed' || (phase === 'fly' && this.adviceFor > 0);
+    const warn = phase === 'missed' || (phase === 'fly' && this.advice !== null);
+    const own = step.right?.say;
+    const calm = this.calmFor > (own ? SURE : CALM) ? (own ?? LEAVE_IT) : null;
+    const fix = this.fix && `This time: ${this.fix}`;
     const gates = this.places.gates[this.n]?.length ?? 0;
     return {
       ...{ id: data.id, step: this.n, count: data.steps.length, phase },
-      say: phase === 'good' ? WORDS[this.n % WORDS.length]! : step.say,
-      more: phase === 'missed' ? this.miss.say : warn ? this.advice : phase === 'fly' ? tip : null,
+      say: phase === 'good' ? (step.praise ?? WORDS[this.n % WORDS.length]!) : step.say,
+      more:
+        phase === 'missed'
+          ? this.miss.say
+          : phase === 'fly'
+            ? // Words about this very moment go before those from the last try.
+              (this.advice ?? (own ? calm : null) ?? fix ?? calm ?? tip)
+            : null,
       warn,
       share: phase === 'fly' ? (gates ? this.gate / gates : (this.until?.share ?? 0)) : 0,
       read: (step.read ?? []).flatMap((name) => {
@@ -289,6 +344,16 @@ export class LessonRun {
       ...{ show: step.show ?? [], gate: this.gate, gates },
     };
   }
+}
+
+/** Below this height the co-pilot takes the power away, ft, and how fast, share a second. */
+const POWER_OFF = 17;
+const BY = 0.45;
+
+/** The power lever after `dt` seconds, when the co-pilot has it. */
+export function powerOf(step: Step, m: Measures, lever: number, dt: number): number {
+  if (step.coPilot !== 'power' || !(m['aglFt']! < POWER_OFF)) return lever;
+  return Math.max(0, lever - BY * dt);
 }
 
 /** Puts the places of a lesson into the world. `onRunway` turns those that are seen from its runway. */

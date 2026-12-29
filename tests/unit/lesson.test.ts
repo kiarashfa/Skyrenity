@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Fault } from '../../src/game/fault.ts';
 import { type Lesson, LessonRun, placesOf, type Step } from '../../src/game/lesson.ts';
 import { RuleRun } from '../../src/game/rules.ts';
 import { HELP } from '../../src/sim/flight/help.ts';
@@ -59,7 +60,9 @@ describe('a lesson', () => {
       wrong: [{ when: { measure: 'kt', is: '<', value: 60 }, say: 'Too slow' }],
     });
     expect(go({ kt: 70, done: 0 }, 1)).toMatchObject({ more: null, warn: false });
-    expect(go({ kt: 50, done: 0 })).toMatchObject({ more: 'Too slow', warn: true });
+    // Not at the first flicker, and then long enough to be read.
+    expect(go({ kt: 50, done: 0 }, 0.3)).toMatchObject({ more: null });
+    expect(go({ kt: 50, done: 0 }, 0.4)).toMatchObject({ more: 'Too slow', warn: true });
     expect(go({ kt: 70, done: 0 }, 1)).toMatchObject({ more: 'Too slow' });
     expect(go({ kt: 70, done: 0 }, 5)).toMatchObject({ more: 'Like this', warn: false });
     expect(go({ kt: 70, done: 0 }).read).toEqual([
@@ -102,6 +105,48 @@ describe('a lesson', () => {
     go({ ft: 40, soft: 0, hard: 0 }, 2);
     expect(go({ ft: 10, soft: 0, hard: 1 })).toMatchObject({ phase: 'missed', more: 'Too hard' });
     expect(r.backTo).toBeCloseTo(0.1, 5);
+  });
+
+  it('looks at a landing once it is down for good, and keeps its cause for the next try', () => {
+    const { r } = run(
+      { say: 'Wait', quick: true, until: { measure: 'ft', is: '<', value: 18 } },
+      { say: 'Nose up', judge: { faults: ['late'], back: 1 }, praise: 'Just right' },
+    );
+    let fault: Fault | null = { id: 'late', say: 'Too late', fix: 'begin earlier.' };
+    let t = 0;
+    const go = (m: Record<string, number>, seconds: number) => {
+      for (let k = 0; k < seconds * 10; k++) r.update(m, home, (t += 0.1), 0.1, () => fault);
+      return r.view;
+    };
+    go({ ft: 40, down: 0 }, 1);
+    // No praise in between: the hands are needed at once.
+    expect(go({ ft: 17, down: 0 }, 0.2)).toMatchObject({ phase: 'fly', step: 1 });
+    expect(go({ ft: 0, down: 1, sinceTouch: 1 }, 1).phase).toBe('fly');
+    // In the air again after a bounce nothing is decided.
+    expect(go({ ft: 2, down: 0, sinceTouch: 3 }, 1).phase).toBe('fly');
+    expect(go({ ft: 0, down: 1, sinceTouch: 3 }, 0.1)).toMatchObject({ more: 'Too late' });
+    expect(r.backTo).toBeCloseTo(0.1, 5);
+    const { fix } = r;
+    Object.assign(r, { n: 0, phase: 'fly', fresh: true, fix });
+    expect(go({ ft: 40, down: 0 }, 1).more).toBe('This time: begin earlier.');
+    fault = null;
+    go({ ft: 17, down: 0 }, 0.2);
+    expect(go({ ft: 0, down: 1, sinceTouch: 3 }, 0.1)).toMatchObject({
+      ...{ phase: 'good', say: 'Just right' },
+    });
+    expect(r.fix).toBeNull();
+  });
+
+  it('says when all is right, and nothing has to be done', () => {
+    const { go } = run({
+      ...{ say: 'Down', until: { measure: 'ft', is: '<', value: 0 } },
+      right: { when: { measure: 'side', is: '<', value: 10 } },
+      wrong: [{ when: { measure: 'kt', is: '<', value: 60 }, say: 'Too slow' }],
+    });
+    expect(go({ ft: 90, side: 50, kt: 70 }, 6).more).toBeNull();
+    expect(go({ ft: 90, side: 5, kt: 70 }, 3).more).toBeNull();
+    expect(go({ ft: 90, side: 5, kt: 70 }, 2).more).toContain('Leave it');
+    expect(go({ ft: 90, side: 5, kt: 50 }, 1).more).toBe('Too slow');
   });
 
   it('goes back in time with the flight', () => {

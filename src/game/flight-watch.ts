@@ -18,6 +18,8 @@ export interface Moment {
   climb: number;
   power: number;
   turn: number;
+  /** The nose above the horizon. */
+  nose: number;
   flaps: number;
   down: boolean;
 }
@@ -60,6 +62,8 @@ export class FlightWatch {
   private flew = false;
   private edgeKt: number | null = null;
   private now: Landed | null = null;
+  /** The last touch, also while it still rolls, and the second of the flight in which it came. */
+  private last: Landed | null = null;
   /** Seconds since the wheels left the ground again. */
   private off = 0;
   private hop = 0;
@@ -80,8 +84,21 @@ export class FlightWatch {
     this.landings.length = 0;
     this.way = [];
     this.due = this.off = this.hop = 0;
-    this.strip = this.now = this.edgeKt = null;
+    this.strip = this.now = this.last = this.edgeKt = null;
     this.flew = this.counted = false;
+  }
+
+  /** Somebody has put the aircraft back into the air: what it was doing does not count any more. */
+  lift(): void {
+    this.way = [];
+    this.strip = this.now = this.last = this.edgeKt = null;
+    this.flew = true;
+  }
+
+  /** The landing under way or just done, and the seconds since the wheels touched. */
+  get touched(): { landed: Landed; since: number } | null {
+    const { last } = this;
+    return last && { landed: last, since: this.sums.seconds - last.landing.t };
   }
 
   /** Call after each step of the model; `power` is the lever, 0 to 1. */
@@ -95,6 +112,7 @@ export class FlightWatch {
     sums.highest = Math.max(sums.highest, m.position.height);
     sums.fastest = Math.max(sums.fastest, over);
     if (!down && m.heightOverGround > 5) this.flew = true;
+    if (!down && !this.now && m.heightOverGround > 30) this.last = null;
     if (this.now) this.roll(m, down, over, dt);
     else if (down && this.flew) this.touch(m, over);
     if (sums.seconds >= this.due) {
@@ -132,6 +150,7 @@ export class FlightWatch {
       climb: v.y,
       power,
       turn: m.euler.heading / DEG,
+      nose: m.euler.pitch / DEG,
       flaps: m.flaps / DEG,
       down,
     });
@@ -184,7 +203,7 @@ export class FlightWatch {
     };
     this.off = this.hop = 0;
     this.counted = false;
-    this.now = { landing, strip: inside ? strip : null, way: this.way };
+    this.now = this.last = { landing, strip: inside ? strip : null, way: this.way };
   }
 
   private steadiness(strip: Strip | null, aimKt: number): Landing['steady'] {

@@ -1,12 +1,13 @@
 import list from '../../../src/data/stations/bay.json';
 import { CARDINAL_LANDING } from '../../../src/data/aircraft/cessna-177b-landing.ts';
 import { CARDINAL_SYSTEMS } from '../../../src/data/aircraft/cessna-177b-systems.ts';
-import { STRIPS } from '../../../src/app/flight-plan.ts';
+import { approachTo, STRIPS } from '../../../src/app/flight-plan.ts';
 import { LessonWatch } from '../../../src/app/lesson-watch.ts';
 import { prepare, weatherOf } from '../../../src/app/school.ts';
 import { AIRCRAFT, FUEL, LOAD } from '../../../src/app/starts.ts';
 import { FlightWatch } from '../../../src/game/flight-watch.ts';
-import { type Lesson, LessonRun } from '../../../src/game/lesson.ts';
+import { faultOf } from '../../../src/game/fault.ts';
+import { type Lesson, LessonRun, powerOf } from '../../../src/game/lesson.ts';
 import { flatWorld } from '../../../src/sim/flight/air.ts';
 import { Assist, noWishes, settleInAir } from '../../../src/sim/flight/assist.ts';
 import { FlightModel, indicated } from '../../../src/sim/flight/model.ts';
@@ -47,11 +48,20 @@ export function study(
   assist.help = lesson.help;
   const wish = noWishes();
   const { at, heading, flying } = start;
-  if (flying) {
-    model.place(at, { heading, pitch: 0, bank: 0 }, flying.calibrated * 1.03, flying.climb, 2300);
-    wish.flaps = flying.flaps;
-    wish.throttle = settleInAir(model, assist, flying);
-  } else {
+  const fly = (s: typeof start) => {
+    const f = s.flying!;
+    model.place(
+      s.at,
+      { heading: s.heading, pitch: 0, bank: 0 },
+      f.calibrated * 1.03,
+      f.climb,
+      2300,
+    );
+    wish.flaps = f.flaps;
+    wish.throttle = settleInAir(model, assist, f);
+  };
+  if (flying) fly(start);
+  else {
     const lowest = Math.max(...AIRCRAFT.wheels.map((w) => w.at.z)) - model.mass.cg.z;
     const height = world.groundHeight(at) + lowest - 0.08;
     model.place({ ...at, height }, { heading, pitch: 0, bank: 0 }, 0, 0, 700);
@@ -101,12 +111,21 @@ export function study(
       headingDeg: ((a.heading - declination) / DEG + 720) % 360,
       climbFpm: (model.velocity.y / FT) * 60,
     };
+    const { place } = run.step;
+    if (run.fresh && place) {
+      fly(approachTo(strip!, place.final, place.side));
+      watch.lift();
+    }
     const m = eyes.measure({
+      sinceTouch: watch.touched?.since ?? null,
       ...{ model, systems, avionics, instruments, gauge, strip, ...body },
       ...{ landings: watch.landings, power: wish.throttle, brake: held.brake },
       ...{ propeller: wish.propeller, cowl: wish.cowlFlaps },
     });
-    run.update(m, model.position, t, FRAME * STEP);
+    run.update(m, model.position, t, FRAME * STEP, (among) => {
+      const { touched } = watch;
+      return touched && faultOf(touched.landed, CARDINAL_LANDING, among);
+    });
     if (run.phase === 'passed') break;
     if (run.phase === 'missed') {
       over = `step ${run.n}: ${run.view.more}`;
@@ -138,6 +157,7 @@ export function study(
       );
     }
     const keys = hands.do(aim, run.now, FRAME * STEP);
+    wish.throttle = powerOf(run.step, run.now, wish.throttle, FRAME * STEP);
     for (const k of ['inside', 'leaning', 'look', 'seen'] as const) {
       if (aim[k] !== undefined) Object.assign(body, { [k]: aim[k] });
     }
@@ -168,6 +188,7 @@ export function study(
     seconds: t,
     log: log.join(', '),
     view: run.view,
+    landed: watch.touched?.landed ?? null,
     model,
   };
 }

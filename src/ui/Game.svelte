@@ -40,11 +40,14 @@
   import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
   import type { Landed } from '../game/flight-watch.ts';
   import { scoreLanding } from '../game/landing.ts';
-  import { flightsOf, join, lessonsOf, readEntry } from '../game/logbook.ts';
+  import { type Fault, faultOf } from '../game/fault.ts';
+  import { flightsOf, join, lessonsOf, readEntry, triesOf } from '../game/logbook.ts';
   import { planOf, prepare, setupOf } from '../app/school.ts';
   import { LESSONS } from '../data/lessons.ts';
   import type { Lesson } from '../game/lesson.ts';
   import { allFlights } from '../platform/records.ts';
+  import { DRAWINGS } from '../data/drawings.ts';
+  import Briefing from './Briefing.svelte';
   import CheckPanel from './Checklist.svelte';
   import Debrief from './Debrief.svelte';
   import FailurePanel from './Failures.svelte';
@@ -64,7 +67,9 @@
   import Setup, { type SetupPart } from './Setup.svelte';
   import School from './School.svelte';
   import Share, { type Sharing } from './Share.svelte';
+  import Keys from './parts/Keys.svelte';
   import Teacher from './Teacher.svelte';
+  import Tries from './Tries.svelte';
   import StationPanel from './Stations.svelte';
   import WeatherPicker from './Weather.svelte';
 
@@ -118,6 +123,8 @@
   /** The lesson that is open in the school, and whether the present flight is one. */
   let lesson = $state.raw<Lesson>(LESSONS[0]!);
   let taught = $state(false);
+  /** The drawing before a lesson is open. */
+  let briefing = $state(false);
   let passed = $state.raw<ReadonlySet<string>>(new Set());
   let rivalFar = $state<HTMLElement>();
 
@@ -342,6 +349,7 @@
 
   function back() {
     if (sharing) return closeShare();
+    if (briefing) return closeBriefing();
     if (falling) return skip?.();
     if (moving) return stage?.stop();
     if (mapped) void toHome();
@@ -442,12 +450,45 @@
 
   // ---- After a landing ---------------------------------------------------------------------------
 
+  /** One approach is practiced again and again: points of the tries, the latest last. */
+  const training = $derived(!!plan.final && !taught);
+  let tries = $state.raw<number[]>([]);
+  /** What spoiled the last try, and until when it stands on the screen while one flies again. */
+  let fault = $state.raw<Fault | null>(null);
+  let recalled = $state(false);
+  let recalling = 0;
+  async function readTries(l: Landed) {
+    const { from, runway, final } = simulator!.beganWith.plan;
+    const raw = await allFlights().catch(() => []);
+    const flights = flightsOf(join(raw.flatMap((r) => readEntry(r) ?? [])));
+    const before = triesOf(flights, { from, runway, final: final ?? 0, help: l.landing.help })
+      // This one is in the logbook as well, or will be in a moment.
+      .filter((x) => !same(x, l.landing));
+    if (landed !== l) return;
+    tries = [...before, l.landing].map((x) => scoreLanding(x, CARDINAL_LANDING)?.total ?? 0);
+  }
+  /** The approach has begun anew: what was learned comes along. */
+  function tryAgain() {
+    newLanding = false;
+    landed = null;
+    recalled = !!fault;
+    clearTimeout(recalling);
+    recalling = window.setTimeout(() => (recalled = false), 14_000);
+  }
+
   function hasLanded(l: Landed) {
     landed = l;
+    if (training) {
+      fault = faultOf(l, CARDINAL_LANDING);
+      tries = [];
+      void readTries(l);
+    }
     // In a lesson its own words come first; the landing is still in the pause.
     newLanding = !hud?.lesson;
     seen = false;
     clearTimeout(fading);
+    // Whoever practices decides alone when to go on.
+    if (training && !l.landing.go) return;
     fading = window.setTimeout(() => (newLanding = false), l.landing.go ? 8000 : 20_000);
   }
 
@@ -497,8 +538,10 @@
     const strip = landed?.strip;
     if (!strip || !simulator) return;
     landed = null;
-    plan = { ...plan, to: null };
     simulator.approach(strip, ghost);
+    // From now on it is this approach that is practiced.
+    plan = { ...simulator.beganWith.plan };
+    tryAgain();
     intoFlight();
   }
   function flyAgainst() {
@@ -531,7 +574,7 @@
   const schoolText = $derived(
     nextLesson
       ? `Lesson ${LESSONS.indexOf(nextLesson) + 1} of ${LESSONS.length}: ${nextLesson.name.toLowerCase()}`
-      : 'All twenty lessons passed',
+      : `All ${LESSONS.length} lessons passed`,
   );
   async function readPassed() {
     const raw = await allFlights().catch(() => []);
@@ -555,6 +598,19 @@
     shine();
     if (stage) stage.swing = true;
     void chart(1.6);
+  }
+  /** Whoever has passed a lesson knows its drawing. */
+  function startLesson() {
+    if (!DRAWINGS[lesson.id] || passed.has(lesson.id)) return start();
+    openBriefing();
+  }
+  function openBriefing() {
+    briefing = true;
+    void tick().then(() => root?.querySelector<HTMLElement>('[data-layer] [data-first]')?.focus());
+  }
+  function closeBriefing() {
+    briefing = false;
+    void tick().then(() => root?.querySelector<HTMLElement>('[data-first]')?.focus());
   }
   function backToSchool(next: boolean) {
     if (next) lesson = LESSONS[LESSONS.indexOf(lesson) + 1] ?? lesson;
@@ -688,10 +744,12 @@
   const keepPlan = () => taught || save('flight', { ...$state.snapshot(plan), hour, cold, paint });
   function setPlan(change: Partial<FlightPlan>) {
     // Another start is another flight, and the ghost does not belong to it.
-    if (change.from || change.runway) {
-      change.final = null;
+    if (change.from || change.runway || change.final !== undefined) {
+      change.final ??= null;
       forgetShared();
     }
+    if (change.final) change.to = null;
+    else if (change.to) change.final = null;
     plan = { ...plan, ...change };
     keepPlan();
     if (stage) stage.swing = true;
@@ -705,6 +763,7 @@
     if (!simulator) return;
     if (change.help) simulator.setHelp($state.snapshot(prefs.help));
     if (change.mouse !== undefined) simulator.setMouse(prefs.mouse);
+    if (change.half !== undefined) simulator.setHalf(prefs.half);
   }
   function setView(v: ViewSettings) {
     view = v;
@@ -777,7 +836,8 @@
     credited = changing = false;
     map = levers = null;
     landed = null;
-    newLanding = false;
+    newLanding = recalled = false;
+    fault = null;
     stats = switches.stats;
     flight++;
     void show('loading');
@@ -819,7 +879,10 @@
             cold: cold && start.flying === null,
           },
           {
-            hud: (h) => (hud = h),
+            hud: (h) => {
+              hud = h;
+              if (training && landed && !simulator?.landings.length) tryAgain();
+            },
             // These two are moved directly: this happens for every picture.
             gauge: (g: Gauge) => ring?.move(g),
             ghost: showRival,
@@ -850,6 +913,7 @@
         );
       });
       const mine = simulator!;
+      mine.setHalf(prefs.half);
       if (import.meta.env.DEV) Object.assign(window, { simulator });
       await mine.start();
       await up;
@@ -1302,7 +1366,25 @@
         onfly={start}
       />
     {:else if screen === 'school'}
-      <School {lesson} {passed} onpick={pickLesson} onstart={start} />
+      {#if briefing}
+        <Briefing
+          name={lesson.name}
+          drawing={DRAWINGS[lesson.id]!}
+          onfly={() => {
+            briefing = false;
+            start();
+          }}
+          onback={closeBriefing}
+        />
+      {:else}
+        <School
+          {lesson}
+          {passed}
+          onpick={pickLesson}
+          onstart={startLesson}
+          ondrawing={DRAWINGS[lesson.id] ? openBriefing : null}
+        />
+      {/if}
     {:else if screen === 'settings'}
       <div class="veil"></div>
       <Settings
@@ -1471,12 +1553,16 @@
           {#if hud.brake}<p>{hud.parked ? 'Parking brake' : 'Brakes'}</p>{/if}
           {#if hud.click}<p>Click to steer with the mouse</p>{/if}
           {#if hud.note}<p>{hud.note}</p>{/if}
+          {#if recalled && fault && !landed}
+            <p>This time: <Keys text={fault.fix} hands={hud.hands} /></p>
+          {/if}
           {#if news && (changing || fresh)}<p>{news}</p>{/if}
         </div>
       {/if}
       {#if hud.lesson && !paused && !ended && !changing}
         <Teacher
           lesson={hud.lesson}
+          hands={hud.hands}
           ongo={() => simulator?.goOn()}
           onstep={() => simulator?.stepAgain()}
           onagain={() => simulator?.again()}
@@ -1484,7 +1570,16 @@
           onschool={backToSchool}
         />
       {/if}
-      {#if newLanding && landed && !paused && !ended && !changing}
+      {#if training && newLanding && landed && !landed.landing.go && !paused && !ended && !changing}
+        <Tries
+          points={points?.total ?? null}
+          {tries}
+          {fault}
+          hands={hud.hands}
+          onagain={() => simulator?.again()}
+          onmore={() => void openDebrief()}
+        />
+      {:else if newLanding && landed && !paused && !ended && !changing}
         <div class="landed panel" role="status">
           {#if points}
             <b>{points.total}</b>

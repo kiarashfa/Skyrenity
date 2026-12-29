@@ -187,7 +187,8 @@ def shared_files(pack):
     data = packed({"format": 1, "files": table})
     top = named("index.json", data)
     written[top] = data
-    return {}, written, top, list(written)
+    # Of the people on board only those who were chosen are loaded, after everything else.
+    return {}, written, top, [n for n in written if "/people/" not in n]
 
 
 def main():

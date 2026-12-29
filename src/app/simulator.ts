@@ -43,6 +43,10 @@ import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
 import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/help.ts';
 import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
+import { Avionics } from '../sim/nav/avionics.ts';
+import type { Ils, Vor } from '../sim/nav/stations.ts';
+import { geoOf, NM, wayTo } from '../sim/nav/waves.ts';
+import { STATIONS } from '../data/stations/index.ts';
 import { Instruments } from '../sim/systems/instruments.ts';
 import { Systems } from '../sim/systems/systems.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
@@ -115,6 +119,10 @@ export interface HudState {
   note: string | null;
   /** The open checklist, or null. */
   check: CheckView | null;
+  /** What the autopilot does, or null while it is off. */
+  pilot: string | null;
+  /** Stations around the aircraft while their list is open, or null. */
+  stations: StationLine[] | null;
   /** The mouse flies, but the browser waits for a click first. */
   click: boolean;
   fps: number;
@@ -123,6 +131,20 @@ export interface HudState {
   level: number;
   parts: [string, number][];
   line: string;
+}
+
+/** One line in the list of stations. */
+export interface StationLine {
+  /** Names it for `tune`. */
+  key: string;
+  name: string;
+  mhz: string;
+  nm: number;
+  /** Magnetic direction to it, or of the runway, degrees. */
+  course: number;
+  landing: boolean;
+  /** NAV 1 is tuned to it. */
+  tuned: boolean;
 }
 
 export interface Progress {
@@ -181,7 +203,7 @@ const share = (v: number) => Math.max(0, Math.min(1, v));
 /** What only the keyboard can ask for. */
 type OwnAction =
   | ('mouse' | 'save' | 'help' | 'sound' | 'landingLight' | 'air')
-  | ('controls' | 'checklist' | 'startUp' | 'yokes' | 'seat');
+  | ('controls' | 'checklist' | 'startUp' | 'yokes' | 'seat' | 'pilot' | 'stations');
 
 /** Words beside the mouse: what it points at, how that stands, and what can be done. */
 export interface Hint {
@@ -221,6 +243,7 @@ export class Simulator {
   private readonly keeper = new PoseKeeper();
   private readonly instruments = new Instruments();
   private readonly systems = new Systems(CARDINAL_SYSTEMS, FUEL);
+  private readonly avionics = new Avionics();
   private readonly assist = new Assist();
   private readonly wish = noWishes();
   private readonly hands = new Hands({
@@ -228,6 +251,8 @@ export class Simulator {
     assist: this.assist,
     wish: this.wish,
     instruments: this.instruments,
+    avionics: this.avionics,
+    sensed: () => this.sensed(),
     landingLight: {
       read: () => this.landingLight ?? this.view.isDark,
       write: (on) => (this.landingLight = on),
@@ -252,6 +277,8 @@ export class Simulator {
   private padNotch = 0;
   private under: Found | null = null;
   private held: ControlPart | null = null;
+  /** It was taken with the other button. */
+  private heldBack = false;
   private hinted = '';
   /** The pilot has set the altimeter by hand. */
   private ownPressure = false;
@@ -274,6 +301,8 @@ export class Simulator {
   private timeOwed = 0;
   private raf = 0;
   private last = 0;
+  /** Seconds since the picture before, also while the flight stands still. */
+  private elapsed = 0;
   private owed = 0;
   private cut = true;
   private refresh = 60;
@@ -365,6 +394,8 @@ export class Simulator {
       openAssets(SHARED),
     ]);
     void this.showChart(address, index);
+    const stations = STATIONS[this.switches.pack]?.();
+    if (stations) this.avionics.use(await stations);
     const s = this.switches;
     const models = assets(`aircraft/${AIRCRAFT.id}`);
     const [
@@ -656,6 +687,8 @@ export class Simulator {
     Digit2: 'checklist',
     Digit3: 'startUp',
     Digit4: 'yokes',
+    Digit5: 'pilot',
+    Digit6: 'stations',
     Escape: 'seat',
   };
 
@@ -695,6 +728,8 @@ export class Simulator {
       else this.hideYokes(!this.view.cockpit.yokesHidden);
     } else if (action === 'checklist') this.showChecklist(!this.checking);
     else if (action === 'startUp') this.startEngine();
+    else if (action === 'pilot') this.switchPilot();
+    else if (action === 'stations') this.showStations(!this.listing);
     else if (action === 'air') {
       this.view.air = this.view.air ? null : this.world.flow;
       this.tell(this.view.air ? 'Seeing the air: orange rises, blue sinks' : 'Air hidden');
@@ -834,6 +869,9 @@ export class Simulator {
     this.pointer.look.x = this.pointer.look.y = 0;
     this.systems.coPilot = assist.help.engine;
     this.systems.reset(model, dark);
+    this.avionics.reset();
+    this.avionics.step(model, this.systems, 0);
+    if (!old) this.tuneFirst(heading);
     this.instruments.update(model, this.systems, 0);
     this.ears.reset(model);
     this.head.reset();
@@ -862,6 +900,7 @@ export class Simulator {
     // A key let go brings the wings level, a stick let go leaves the bank as it is.
     if (Math.abs(k.roll) > 0.03) wish.byKey = true;
     else if (Math.abs(pad?.roll ?? 0) + Math.abs(own.roll) > 0.03) wish.byKey = false;
+    this.watchPilot();
     const moved = pointer.take();
     const power = both(k.power, pad?.power) * 0.45 * dt + moved.wheel * NOTCH;
     // A lever sets the power where it stands; keys, triggers and wheel shift it.
@@ -873,7 +912,9 @@ export class Simulator {
       }
     }
     wish.aim = null;
-    if (pointer.flying && !assist.help.hold) {
+    if (this.avionics.autopilot.on) {
+      // The mouse steers again when the autopilot lets go.
+    } else if (pointer.flying && !assist.help.hold) {
       this.moveYoke(moved);
       wish.pitch = both(wish.pitch, this.yoke.y);
       wish.roll = both(wish.roll, this.yoke.x);
@@ -889,6 +930,8 @@ export class Simulator {
     while (this.owed >= STEP && !this.over) {
       this.owed -= STEP;
       this.before = this.now;
+      const { altitudeFt } = this.instruments.readings;
+      wish.servo = this.avionics.steer(model, this.systems, altitudeFt, STEP);
       assist.update(model, wish, STEP);
       model.step(assist.controls, STEP);
       this.recorder.step(model, wish, STEP);
@@ -924,8 +967,147 @@ export class Simulator {
       );
     }
     systems.step(model, dt);
-    const [news] = systems.news.splice(0);
+    this.avionics.step(model, systems, dt);
+    const [news] = [...systems.news.splice(0), ...this.avionics.autopilot.news.splice(0)];
     if (news) this.tell(news);
+    // The aim begins where the autopilot has left the aircraft.
+    if (this.piloted && !this.avionics.autopilot.on) this.aimAhead();
+    this.piloted = this.avionics.autopilot.on;
+  }
+
+  /** The autopilot was on a moment ago. */
+  private piloted = false;
+  /** The list of stations is open. */
+  private listing = false;
+
+  private sensed() {
+    const { altitudeFt } = this.instruments.readings;
+    return this.avionics.sensed(this.model, this.systems, altitudeFt);
+  }
+
+  /** A firm hand on the yoke switches the autopilot off. */
+  private watchPilot(): void {
+    const { autopilot } = this.avionics;
+    const { wish } = this;
+    if (!autopilot.on || Math.max(Math.abs(wish.pitch), Math.abs(wish.roll)) < 0.35) return;
+    autopilot.off();
+    this.tell('Autopilot off: your aircraft');
+  }
+
+  /** One key for the usual: go on in this direction at this height. */
+  private switchPilot(): void {
+    const { autopilot } = this.avionics;
+    if (this.fixed || this.over) return;
+    if (autopilot.on) {
+      autopilot.off();
+      return this.tell('Autopilot off');
+    }
+    if (this.model.wheels.some((w) => w.onGround))
+      return this.tell('The autopilot works in the air');
+    if (this.systems.electrical.power < 0.5) return this.tell('The autopilot has no current');
+    const now = this.sensed();
+    autopilot.engage(now);
+    autopilot.mark = Math.round(now.heading / DEG) * DEG;
+    autopilot.press('heading', now);
+    autopilot.press('altitude', now);
+    this.tell('Autopilot holds heading and height. Power is yours.');
+  }
+
+  /** Radios as one finds them ready: the landing system ahead, or the closest station. */
+  private tuneFirst(heading: number): void {
+    const { avionics, model } = this;
+    const declination = this.systems.gyros.field.declination;
+    avionics.autopilot.mark = Math.round((heading - declination) / DEG) * DEG;
+    const ils = this.fixed ? null : avionics.ahead(model.position, heading);
+    if (ils) avionics.setUp(ils, declination);
+    const near = this.around(avionics.stations.vors);
+    if (!ils && near[0]) this.tuneVor(near[0].of, 0);
+    const second = near[ils ? 0 : 1];
+    if (second) this.tuneVor(second.of, 1);
+    avionics.step(model, this.systems, 0);
+  }
+
+  private tuneVor(vor: Vor, k: 0 | 1): void {
+    const { nav, indicators } = this.avionics;
+    nav[k].tune(vor.khz);
+    // Straight to it from here, as the station counts directions.
+    const { bearing } = wayTo(geoOf(vor.at), this.model.position);
+    indicators[k].course = Math.round((bearing + Math.PI) / DEG - vor.variation) * DEG;
+  }
+
+  /** Stations with their distance over ground, the closest first. */
+  private around<T extends Vor | Ils>(list: T[]): { of: T; over: number }[] {
+    const p = this.model.position;
+    return list
+      .map((of) => ({ of, over: wayTo(geoOf(of.at), p).over }))
+      .toSorted((a, b) => a.over - b.over);
+  }
+
+  showStations(on: boolean): void {
+    this.listing = on && !this.fixed;
+  }
+
+  /** Tunes NAV 1 to a line of the list and sets its course. */
+  tune(key: string): void {
+    const { avionics, systems } = this;
+    const { vors, ils } = avionics.stations;
+    const landing = ils.find((i) => `${i.airport} ${i.runway}` === key);
+    if (landing) avionics.setUp(landing, systems.gyros.field.declination);
+    const vor = vors.find((v) => v.id === key);
+    if (vor) this.tuneVor(vor, 0);
+    avionics.step(this.model, systems, 0);
+  }
+
+  private stationLines(): StationLine[] {
+    const { avionics, systems, model } = this;
+    const { declination } = systems.gyros.field;
+    const now = avionics.nav[0].frequency;
+    const round = (a: number) => (Math.round(a / DEG) + 720) % 360 || 360;
+    const mhz = (khz: number) => (khz / 1000).toFixed(2);
+    const course = avionics.indicators[0].course;
+    const landing = this.around(avionics.stations.ils)
+      .slice(0, 7)
+      .map(({ of, over }) => {
+        const wanted = of.course * DEG - declination;
+        return {
+          key: `${of.airport} ${of.runway}`,
+          name: `${of.airport} runway ${of.runway}${of.glide ? '' : ', no glideslope'}`,
+          mhz: mhz(of.khz),
+          nm: over / NM,
+          course: round(wanted),
+          landing: true,
+          // Two runways may share a frequency.
+          tuned: of.khz === now && Math.cos(course - wanted) > 0.9,
+        };
+      });
+    const beacons = this.around(avionics.stations.vors)
+      .slice(0, 6)
+      .map(({ of, over }) => ({
+        key: of.id,
+        name: `${of.id} ${of.name}`,
+        mhz: mhz(of.khz),
+        nm: over / NM,
+        course: round(wayTo(geoOf(of.at), model.position).bearing + Math.PI - declination),
+        landing: false,
+        tuned: of.khz === now,
+      }));
+    return [...landing, ...beacons];
+  }
+
+  /** What the autopilot does, in the words of its panel. */
+  private get pilotWords(): string | null {
+    const { on, roll, nose, armed, glideArmed } = this.avionics.autopilot;
+    if (!on) return null;
+    const rolls = {
+      turn: 'level',
+      heading: 'heading',
+      nav: 'course',
+      approach: 'approach',
+      back: 'back course',
+    };
+    const noses = { pitch: 'nose', altitude: 'height', glide: 'glideslope' };
+    const waits = armed ? `, ${rolls[armed]} next` : glideArmed ? ', glideslope next' : '';
+    return `${rolls[roll]}, ${noses[nose]}${waits}`;
   }
 
   /** The seat pushes the pilot with everything but weight. */
@@ -1003,7 +1185,8 @@ export class Simulator {
     const { cg } = this.model.mass;
     const { eye } = AIRCRAFT;
     const chair = { x: eye.x - cg.x, y: eye.y - cg.y, z: eye.z - cg.z };
-    this.lean.step(this.inside ? dt : 1);
+    // One can look at the panel while the flight stands still.
+    this.lean.step(this.inside ? this.elapsed : 1);
     const { seat, look } = this.lean.apply(chair, turned);
     const { power } = this.systems.electrical;
     this.view.aircraft.pose.lamps.landing = 0;
@@ -1049,6 +1232,7 @@ export class Simulator {
     if (++this.ticks % this.divider !== 0) return;
     const dt = Math.min(0.25, (now - this.last) / 1000);
     const real = now - this.last;
+    this.elapsed = dt;
     this.last = now;
     const begin = performance.now();
     let blend = 1;
@@ -1146,11 +1330,48 @@ export class Simulator {
     pose.flapSwitch = controls.flaps;
     pose.flaps = this.model.flaps / this.model.data.controls.flapsMax;
     pose.trim = controls.trim;
+    this.showRadios(pose);
     this.moveParts(pose.controls);
     // One zone for every 15 degrees.
     const zone = Math.round(this.now.at.lon / DEG / 15);
     const day = this.timeUtc / 3_600_000 + zone;
     pose.hour = ((day % 24) + 24) % 24;
+  }
+
+  /** Needles, digits and lamps of the radios. */
+  private showRadios(pose: CockpitPose): void {
+    const { avionics, systems } = this;
+    const { cockpit } = this.view;
+    const { nav, com, indicators, autopilot: pilot, transponder, distance } = avionics;
+    pose.courses = [...indicators];
+    pose.mark = pilot.mark;
+    pose.bearing = avionics.pointer;
+    const mhz = (khz: number) => (Math.floor(khz / 10) / 100).toFixed(2);
+    for (const k of [0, 1] as const) {
+      cockpit.showRadio(`navcom${k + 1}`, { texts: [mhz(com[k]), mhz(nav[k].frequency)] });
+    }
+    const far = distance && distance.nm < 199;
+    const none = avionics.dme === 'off' ? '' : '---';
+    cockpit.showRadio('dme', {
+      texts: far ? [distance.nm.toFixed(1), String(Math.round(distance.kt / 5) * 5)] : [none, none],
+    });
+    cockpit.showRadio('transponder', { digits: transponder.code.join('') });
+    const waits = pilot.armed;
+    const roll = (key: typeof pilot.roll) => (pilot.roll === key ? 2 : waits === key ? 1 : 0);
+    cockpit.showRadio('autopilot', {
+      lights: pilot.on
+        ? {
+            AP: 2,
+            HDG: roll('heading'),
+            NAV: roll('nav'),
+            APR: roll('approach'),
+            REV: roll('back'),
+            ALT: pilot.nose === 'altitude' ? 2 : 0,
+            GS: pilot.nose === 'glide' ? 2 : pilot.glideArmed ? 1 : 0,
+          }
+        : {},
+    });
+    cockpit.answers = avionics.answers ? systems.electrical.power * 0.7 : 0;
   }
 
   /** Hands the places of all switches and knobs to the cockpit. */
@@ -1198,6 +1419,7 @@ export class Simulator {
     const { hands } = this;
     this.startUp.stop(hands);
     this.held = part;
+    this.heldBack = back;
     const { kind, read } = hands.controls[part];
     // A lever may be pulled: whether it was a click shows when it is let go.
     if (kind === 'slide' || kind === 'dial') return;
@@ -1214,12 +1436,12 @@ export class Simulator {
   }
 
   private letGo(still: boolean): void {
-    const { hands, held } = this;
+    const { hands, held, heldBack } = this;
     if (held === 'ignition' && hands.controls.ignition.read() > 3.5) {
       hands.controls.ignition.write(3);
     } else if (held && still) {
       const { kind } = hands.controls[held];
-      if (kind === 'slide') this.answer(hands.click(held));
+      if (kind === 'slide' || kind === 'dial') this.answer(hands.click(held, heldBack));
     }
     this.held = null;
   }
@@ -1347,6 +1569,7 @@ export class Simulator {
       brake: wish.brake > 0.5,
       settingOff: (instruments.settingPa - this.view.weather.pressureHpa * 100) / 3386.39,
       headingOff: Math.atan2(Math.sin(off), Math.cos(off)) / DEG,
+      autopilot: this.avionics.autopilot.on,
     };
   }
 
@@ -1478,13 +1701,15 @@ export class Simulator {
       windAt(this.view.weather, at.height - this.world.groundHeight(at), wind);
     }
     const { from, speed } = windFrom(wind.x, wind.z);
+    // Pilots count directions from magnetic north, runways too.
+    const north = this.systems.gyros.field.declination / DEG;
     this.on.hud({
-      windFrom: from,
+      windFrom: from - north,
       windKt: speed / KNOT,
       airFpm: this.view.air && !this.fixed ? this.world.flow.bent.up * 196.85 : null,
       speedKt: indicated(model.data, model.calibrated) * 1.94384,
       altitudeFt: this.now.at.height * 3.28084,
-      headingDeg: quatToAttitude(this.now.attitude).heading / DEG,
+      headingDeg: (quatToAttitude(this.now.attitude).heading / DEG - north + 360) % 360,
       climbFpm: model.velocity.y * 196.85,
       power: this.wish.throttle,
       rpm: ((model.propeller?.speed ?? 0) * 30) / Math.PI,
@@ -1504,6 +1729,8 @@ export class Simulator {
       over: this.over,
       note: this.note && performance.now() < this.note.until ? this.note.text : null,
       check: this.check,
+      pilot: this.pilotWords,
+      stations: this.listing ? this.stationLines() : null,
       click: this.pointer.flying && !this.pointer.steering,
       fps: 1000 / mean,
       gpuMs: this.smoothed.get('frame') ?? 0,

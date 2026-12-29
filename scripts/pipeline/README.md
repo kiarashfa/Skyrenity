@@ -20,7 +20,10 @@ Each level more takes four times the space. Build the coarse levels first and lo
 ```sh
 python scripts/pipeline/fetch.py --region <region>.json --raw <raw>
 python scripts/pipeline/runways.py --region <region>.json --raw <raw> --date 24_Dec_2026
+python scripts/pipeline/stations.py --region <region>.json --raw <raw> --date 24_Dec_2026 --out src/data/stations/<region>.json
 ```
+
+`stations.py` writes the radio stations and landing systems. They change every few weeks, so they belong to the site, not to the files of the region; name a new region in `src/data/stations/index.ts`.
 
 An interrupted download goes on where it stopped. `--layer` takes single layers. The sources for heights, pictures, tree heights and runways cover the United States; a region elsewhere needs others.
 

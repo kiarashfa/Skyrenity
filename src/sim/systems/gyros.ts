@@ -1,12 +1,11 @@
 import type { Attitude } from '../math/frames.ts';
 import type { Vec3 } from '../math/geo.ts';
+import type { MagneticField } from '../nav/magnetic.ts';
 import type { SystemsData } from './data.ts';
 
 const TURN = 2 * Math.PI;
 /** Turn of the earth, rad/s. */
 const EARTH = 7.292e-5;
-/** How steeply the lines of the magnetic field go down, rad: middle northern latitudes. */
-const DIP = 1.07;
 const wrap = (a: number) => a - TURN * Math.round(a / TURN);
 const near = (dt: number, seconds: number) => 1 - Math.exp(-dt / seconds);
 
@@ -22,6 +21,8 @@ export class Gyros {
   /** What they show beyond the truth, rad. */
   readonly error = { heading: 0, bank: 0, pitch: 0 };
   compass = 0;
+  /** The magnetic field here: the panel counts all directions from magnetic north. */
+  field: MagneticField = { declination: 0, dip: 1.07 };
   /** Down as the compass bowl feels it, in body axes. */
   private readonly down: Vec3 = { x: 0, y: 0, z: 1 };
 
@@ -30,9 +31,10 @@ export class Gyros {
   reset(now: Attitude): void {
     this.suction = this.data.suctionInHg;
     this.spin = 1;
-    this.error.heading = this.error.bank = this.error.pitch = 0;
+    this.error.bank = this.error.pitch = 0;
+    this.error.heading = -this.field.declination;
     Object.assign(this.down, { x: 0, y: 0, z: 1 });
-    this.compass = now.heading;
+    this.compass = now.heading - this.field.declination;
   }
 
   /** As they lie after a night: wheels at rest, fallen to one side. */
@@ -41,7 +43,7 @@ export class Gyros {
     this.suction = this.spin = 0;
     this.error.bank = 0.42;
     this.error.pitch = -0.2;
-    this.error.heading = 0.7;
+    this.error.heading += 0.7;
   }
 
   /** `force` is everything but weight that pushes on the aircraft, in body axes. */
@@ -77,7 +79,7 @@ export class Gyros {
 
   /** Sets the direction by the compass, as the knob does. `share` is how much of the way. */
   align(share = 1): void {
-    this.error.heading -= this.error.heading * share;
+    this.error.heading += wrap(-this.field.declination - this.error.heading) * share;
   }
 
   /**
@@ -94,8 +96,10 @@ export class Gyros {
     }
     const size = Math.hypot(d.x, d.y, d.z) || 1;
     const [x, y, z] = [d.x / size, d.y / size, d.z / size];
-    const [n, v] = [Math.cos(DIP), Math.sin(DIP)];
-    const [ch, sh] = [Math.cos(now.heading), Math.sin(now.heading)];
+    const { declination, dip } = this.field;
+    const [n, v] = [Math.cos(dip), Math.sin(dip)];
+    const heading = now.heading - declination;
+    const [ch, sh] = [Math.cos(heading), Math.sin(heading)];
     const [cp, sp] = [Math.cos(now.pitch), Math.sin(now.pitch)];
     const [cb, sb] = [Math.cos(now.bank), Math.sin(now.bank)];
     const field = {

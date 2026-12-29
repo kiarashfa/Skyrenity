@@ -23,6 +23,12 @@ PARTS = [
     "alternator", "battery", "fuelPump", "pitotHeat", "navLights", "beacon", "strobes", "taxiLight", "landingLight",
     "ignition", "primer", "panelLights", "radioLights", "alternateStatic", "carbHeat", "mixtureLever", "defrost",
     "cabinHeat", "fuelShutoff", "parkingBrake", "altimeterKnob", "headingKnob", "rudderTrim", "highVoltage",
+    # Radios and what they move.
+    "courseCard1", "courseCard2", "course1", "course2", "glide1", "toFrom1", "toFrom2", "navFlag1", "navFlag2",
+    "glideFlag1", "courseKnob1", "courseKnob2", "headingMark", "markKnob", "bearingCard", "bearing",
+    "com1Mhz", "com1Khz", "nav1Mhz", "nav1Khz", "com2Mhz", "com2Khz", "nav2Mhz", "nav2Khz", "dmeSwitch",
+    "codeMode", "code1", "code2", "code3", "code4", "codeIdent", "codeLamp",
+    "pilotOn", "pilotHeading", "pilotNav", "pilotApproach", "pilotBack", "pilotAltitude", "pilotTurn", "pilotNose",
 ]  # fmt: skip
 P = {n: k for k, n in enumerate(PARTS)}
 
@@ -37,15 +43,17 @@ CELLS = {
 }  # fmt: skip
 CELLS |= {
     "audio": [0, 2048, 1024, 239],
-    "navcom1": [0, 2287, 1024, 427],
-    "navcom2": [0, 2714, 1024, 427],
-    "transponder": [1024, 2048, 1024, 302],
-    "autopilot": [1024, 2350, 1024, 350],
-    "compass": [1024, 2704, 1024, 96],
+    "navcom1": [0, 2287, 1024, 377],
+    "navcom2": [0, 2664, 1024, 377],
+    "transponder": [1024, 2048, 1024, 251],
+    "dme": [1024, 2299, 1024, 126],
+    "autopilot": [1024, 2425, 1024, 350],
+    "compass": [1024, 2775, 1024, 96],
     "suction": [0, 3312, 256, 256],
     "fuelPressure": [256, 3312, 256, 256],
     "fuelSelector": [512, 3312, 256, 256],
     "ignition": [768, 3312, 256, 256],
+    "courseDisc": [1024, 3312, 256, 256],
 }
 # What is written on each label.
 LABELS = {}
@@ -65,14 +73,14 @@ _row(
      ("PLATE", "CARDINAL")),
     0, 1536, 512, 80, 4,
 )  # fmt: skip
-_row(("DEFROST", "CABIN HEAT", "WING FLAPS", "MAP", "COWL FLAPS", "RUDDER TRIM", "LIGHTER", "CIRCUIT BREAKERS"), 1024, 2804, 512, 64, 2)
+_row(("DEFROST", "CABIN HEAT", "WING FLAPS", "MAP", "COWL FLAPS", "RUDDER TRIM", "LIGHTER", "CIRCUIT BREAKERS"), 1024, 2880, 512, 64, 2)
 BREAKERS = (
     ("FLAP", "INST", "NAV", "INT LT", "BCN", "PITOT", "TURN C", "STALL", "AUTO P"),
     ("ALT", "AVN 1", "AVN 2", "FUEL P", "RAD 1", "RAD 2", "RAD 3", "XPDR", "ADF", "LDG", "TAXI", "LTR"),
 )
 _row(
     [(f"breaker {n}", n) for row in BREAKERS for n in row]
-    + [("flaps 0", "0"), ("flaps 10", "10"), ("flaps 20", "20"), ("flaps 30", "30"), ("open", "OPEN"), ("closed", "CLSD")],
+    + [("flaps 0", "0"), ("flaps 10", "10"), ("flaps 20", "20"), ("flaps 30", "30"), ("open", "OPEN"), ("closed", "CLSD"), ("flag NAV", "NAV"), ("flag GS", "GS")],
     0, 3144, 128, 40, 16,
 )  # fmt: skip
 

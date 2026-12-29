@@ -17,6 +17,7 @@ export interface CheckState {
   settingOff: number;
   /** Difference between heading indicator and compass, degrees. */
   headingOff: number;
+  autopilot: boolean;
 }
 
 export interface CheckItem {
@@ -156,6 +157,7 @@ export const CARDINAL_CHECKLISTS: readonly Checklist[] = [
         part: 'headingKnob',
         done: (s) => Math.abs(s.headingOff) < 4,
       },
+      { what: 'Autopilot', want: 'off', part: 'pilotOn', done: (s) => !s.autopilot },
       bothOn,
       mixtureRich,
       {

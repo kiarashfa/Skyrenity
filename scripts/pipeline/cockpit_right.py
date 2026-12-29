@@ -53,31 +53,48 @@ RADIOS = {
         "switches": [[0.485 + 0.063 * k, 0.48, n] for k, n in enumerate(("COM1", "COM2", "NAV1", "NAV2", "ADF", "DME", "MKR", "AUTO"))],
         "lamps": [[0.07, 0.62, "#e8e8e0", "A"], [0.13, 0.62, "#4a7dd6", "O"], [0.19, 0.62, "#d8952a", "M"]],
     },
+    # How far away a station is, and how fast that changes.
+    "dme": {
+        "size": [0.163, 0.020],
+        "words": [["DME", 0.055, 0.5, 0.26], ["NM", 0.405, 0.32, 0.24], ["KT", 0.665, 0.32, 0.24]],
+        "windows": [[0.115, 0.18, 0.365, 0.82, "", True], [0.455, 0.18, 0.625, 0.82, "", True]],
+        "knobs": [[0.83, 0.42, 0.0050, "OFF N1 N2", "dmeSwitch"]],
+        "switches": [],
+        "lamps": [],
+    },
     "transponder": {
-        "size": [0.163, 0.048],
+        "size": [0.163, 0.040],
         "words": [["IDENT", 0.27, 0.62, 0.10], ["TRANSPONDER", 0.60, 0.12, 0.10]],
         "windows": [],
         "digits": [[0.40, 0.80, "1"], [0.55, 0.80, "2"], [0.70, 0.80, "0"], [0.85, 0.80, "0"]],
-        "knobs": [[0.12, 0.42, 0.0080, "OFF SBY ON ALT"], [0.40, 0.46, 0.0062, ""], [0.55, 0.46, 0.0062, ""], [0.70, 0.46, 0.0062, ""], [0.85, 0.46, 0.0062, ""]],
-        "switches": [[0.27, 0.36, ""]],
-        "lamps": [[0.27, 0.82, "#d8952a", ""]],
+        "knobs": [[0.12, 0.42, 0.0070, "OFF SBY ON ALT", "codeMode"]]
+        + [[0.40 + 0.15 * k, 0.40, 0.0056, "", f"code{k + 1}"] for k in range(4)],
+        "switches": [],
+        "buttons": [[0.27, 0.36, "", "codeIdent"]],
+        "lamps": [[0.27, 0.82, "#d8952a", "", "codeLamp"]],
     },
     "autopilot": {
         "size": [0.155, 0.053],
-        "words": [["AUTOPILOT", 0.20, 0.10, 0.12], ["TURN", 0.5, 0.62, 0.10], ["ON", 0.13, 0.58, 0.10], ["ALT", 0.87, 0.58, 0.10], ["L", 0.385, 0.34, 0.12], ["R", 0.615, 0.34, 0.12]],
-        "windows": [[0.20, 0.74, 0.80, 0.92, "HDG   NAV   REV   LOC   GS", False]],
-        "knobs": [[0.5, 0.32, 0.0105, ""]],
-        "switches": [[0.13, 0.36, ""], [0.87, 0.36, ""]],
+        "words": [["AUTOPILOT", 0.17, 0.10, 0.10], ["TURN", 0.69, 0.10, 0.09], ["ON", 0.11, 0.62, 0.10], ["DN", 0.885, 0.70, 0.09], ["UP", 0.885, 0.13, 0.09], ["L", 0.385, 0.17, 0.12], ["R", 0.615, 0.17, 0.12]]
+        + [[n, 0.26 + 0.12 * k, 0.42, 0.075] for k, n in enumerate(("HDG", "NAV", "APR", "REV", "ALT"))],
+        "windows": [[0.20, 0.76, 0.80, 0.94, "HDG NAV APR REV GS ALT", True]],
+        "knobs": [[0.5, 0.19, 0.0075, "", "pilotTurn"]],
+        "switches": [[0.11, 0.38, "", "pilotOn"]],
+        "buttons": [[0.26 + 0.12 * k, 0.575, "", n] for k, n in enumerate(("pilotHeading", "pilotNav", "pilotApproach", "pilotBack", "pilotAltitude"))],
+        "wheels": [[0.885, 0.42, "pilotNose"]],
         "lamps": [],
     },
 }  # fmt: skip
+# From the top down, with a small gap between them.
+STACK, STACK_TOP, STACK_GAP = ("audio", "navcom1", "navcom2", "dme", "transponder"), 0.1975, 0.0033
 for _n, _com, _nav in ((1, "119.00", "115.80"), (2, "122.80", "113.90")):
     RADIOS[f"navcom{_n}"] = {
-        "size": [0.163, 0.068],
+        "size": [0.163, 0.060],
         "words": [["COM", 0.055, 0.80, 0.085], ["NAV", 0.945, 0.80, 0.085], [f"NAV/COM {_n}", 0.5, 0.80, 0.065],
                   ["VOL", 0.10, 0.05, 0.055], ["SQ", 0.305, 0.05, 0.055], ["VOL", 0.695, 0.05, 0.055], ["ID", 0.90, 0.05, 0.055]],
         "windows": [[0.13, 0.68, 0.40, 0.92, _com, True], [0.60, 0.68, 0.87, 0.92, _nav, True]],
-        "knobs": [[0.20, 0.42, 0.0078, "MHZ"], [0.40, 0.42, 0.0078, "KHZ"], [0.60, 0.42, 0.0078, "MHZ"], [0.80, 0.42, 0.0078, "KHZ"],
+        "knobs": [[0.20, 0.42, 0.0074, "MHZ", f"com{_n}Mhz"], [0.40, 0.42, 0.0074, "KHZ", f"com{_n}Khz"],
+                  [0.60, 0.42, 0.0074, "MHZ", f"nav{_n}Mhz"], [0.80, 0.42, 0.0074, "KHZ", f"nav{_n}Khz"],
                   [0.10, 0.19, 0.0043, ""], [0.305, 0.19, 0.0043, ""], [0.695, 0.19, 0.0043, ""], [0.90, 0.19, 0.0043, ""]],
         "switches": [],
         "lamps": [],
@@ -96,7 +113,7 @@ def picture(cabin, frame, cell, area, x0, y0, x1, y1, kind=PRINT, lift=0.0002):
     cabin.add(verts, [(0, 1, 2), (0, 2, 3)], ((1, 1, 1), 0.5, kind), "cabin", uv, normals=[n] * 6)
 
 
-def radio(cabin, f, name, x, y):
+def radio(cabin, f, name, x, y, pivots):
     """One unit: face with its print, windows, knobs, switches and lamps. `y` is its middle."""
     r = RADIOS[name]
     w, h = r["size"]
@@ -118,33 +135,61 @@ def radio(cabin, f, name, x, y):
     for u0, v0, u1, v1, _, lit in r["windows"]:
         d = g @ Matrix.Translation((0, 0, -0.0026))
         picture(cabin, d, name, (u0, v0, u1, v1), *at(u0, v0), *at(u1, v1), LAMP if lit else PRINT, 0)
-    for u, v, radius, _ in r["knobs"]:
+    for u, v, radius, _, *part in r["knobs"]:
         px, py = at(u, v)
-        big = radius > 0.007
-        knob(cabin, g, px, py, radius, 0.0125 if big else 0.009, KNOB, flutes=14 if big else 10, mark=radius > 0.006)
+        big = radius > 0.0069
+        own = part[0] if part else "cabin"
+        knob(cabin, g, px, py, radius, 0.0125 if big else 0.009, KNOB, own, flutes=14 if big else 10, mark=radius > 0.0048)
+        if part:
+            pivot(pivots, own, g, px, py)
         if big and name.startswith("navcom"):
             # A second, smaller knob on the same axis.
-            knob(cabin, g @ Matrix.Translation((0, 0, 0.0122)), px, py, radius * 0.62, 0.0075, STEEL, flutes=10)
-    for u, v, _ in r["switches"]:
-        toggle(cabin, g, *at(u, v), name == "audio")
-    for u, v, _, _ in r["lamps"]:
+            knob(cabin, g @ Matrix.Translation((0, 0, 0.0122)), px, py, radius * 0.62, 0.0075, STEEL, own, flutes=10)
+    for u, v, _, *part in r["switches"]:
+        toggle(cabin, g, *at(u, v), name == "audio", part[0] if part else "cabin", pivots)
+    for u, v, _, part in r.get("buttons", ()):
+        push_button(cabin, g, *at(u, v), part, pivots)
+    for u, v, part in r.get("wheels", ()):
+        # It stands out of a slot; turning its upper edge toward the pilot lets the nose down.
+        px, py = at(u, v)
+        cabin.add_mesh(plate([box(-0.0046, -0.0108, 0.0046, 0.0108, 0.001)], 0.0012, 0.0003), g @ Matrix.Translation((px, py, 0.0008)), DARK)
+        axle = g @ Matrix.Translation((px, py, -0.0040)) @ Matrix.Rotation(math.pi / 2, 4, "Y")
+        wheel(cabin, axle, 0.0108, 0.0066, part, ridges=16)
+        pivots[part] = {"at": list(axle.translation), "axis": way(g, (1, 0, 0))}
+    for u, v, _, _, *part in r["lamps"]:
         px, py = at(u, v)
         d = 0.0031 / h
         e = 0.0031 / w
         ring(cabin, [(0.0042, 0), (0.004, 0.0013), (0.0031, 0.0013), (0.003, 0.0006)], g @ Matrix.Translation((px, py, 0)), BEZEL, sides=24)
-        picture(cabin, g, name, (u - e, v - d, u + e, v + d), px - 0.0031, py - 0.0031, px + 0.0031, py + 0.0031, lift=0.0007)
+        if part:
+            ring(cabin, [(0.0031, 0.0004), (0.0026, 0.0016), (0.0014, 0.0024), (0.0001, 0.0026)], g @ Matrix.Translation((px, py, 0)), ((0.16, 0.05, 0.004), 0.2, PLASTIC), part[0], 24, smooth=2)
+            pivot(pivots, part[0], g, px, py)
+        else:
+            picture(cabin, g, name, (u - e, v - d, u + e, v + d), px - 0.0031, py - 0.0031, px + 0.0031, py + 0.0031, lift=0.0007)
     for sx in (-1, 1):
         if name != "audio":
             screw(cabin, g, sx * (w / 2 - 0.0045), h / 2 - 0.0045, 0.0021, STEEL)
             screw(cabin, g, sx * (w / 2 - 0.0045), -h / 2 + 0.0045, 0.0021, STEEL)
 
 
-def toggle(cabin, f, x, y, up):
+def push_button(cabin, f, x, y, part, pivots):
+    """A small square key in a frame."""
+    g = f @ Matrix.Translation((x, y, 0))
+    edge = [box(-0.0058, -0.0036, 0.0058, 0.0036, 0.0009, 1), box(-0.0050, -0.0028, 0.0050, 0.0028, 0.0006, 1)]
+    cabin.add_mesh(plate(edge, 0.0016, 0.0003, 0), g @ Matrix.Translation((0, 0, 0.0014)), BEZEL, wear=0.6)
+    cabin.add_mesh(plate([box(-0.0047, -0.0025, 0.0047, 0.0025, 0.0007, 2)], 0.0042, 0.0006, 1), g @ Matrix.Translation((0, 0, 0.0036)), CREAM, part, wear=0.7)
+    pivot(pivots, part, g)
+
+
+def toggle(cabin, f, x, y, up, part="cabin", pivots=None):
     """A small bat switch, or a rocker for the larger ones."""
     g = f @ Matrix.Translation((x, y, 0))
     ring(cabin, [(0.0032, 0), (0.0031, 0.0011), (0.0022, 0.0013), (0.0016, 0.0009)], g, STEEL, sides=18, wear=0.4)
-    lean = g @ Matrix.Rotation(-0.32 if up else 0.32, 4, "X")
-    ring(cabin, [(0.0009, 0), (0.0011, 0.004), (0.0016, 0.0078), (0.0013, 0.0092), (0.0001, 0.0095)], lean, STEEL, sides=12)
+    # One that moves is built upright; its place comes from the switch.
+    lean = g if pivots is not None and part != "cabin" else g @ Matrix.Rotation(-0.32 if up else 0.32, 4, "X")
+    if part != "cabin":
+        pivot(pivots, part, g, axis=(1, 0, 0))
+    ring(cabin, [(0.0009, 0), (0.0011, 0.004), (0.0016, 0.0078), (0.0013, 0.0092), (0.0001, 0.0095)], lean, STEEL, part, 12)
 
 
 def push_pull(cabin, f, x, y, look, part, radius, rim, length=0.019):
@@ -199,7 +244,7 @@ def way(frame, axis):
     return list((frame.to_3x3() @ Vector(axis)).normalized())
 
 
-def upper_right(cabin):
+def upper_right(cabin, pivots):
     f = on_panel(UPPER)
     edge = [
         (-0.0305, -0.0385), (0.2785, -0.0385), (0.2655, -0.005), (0.2585, 0.017), (0.2515, 0.035), (0.2445, 0.055),
@@ -212,11 +257,11 @@ def upper_right(cabin):
     for x, y in ((0.246, -0.028), (0.226, 0.062), (0.146, 0.180), (0.146, 0.062), (0.146, -0.028)):
         screw(cabin, f, x, y, 0.0033)
     cabin.add_mesh(plate([box(-0.034, -0.04, 0.14, 0.2, 0.001, 1)], 0.002, 0.0003, 0), f @ Matrix.Translation((0, 0, -0.011)), DARK)
-    y = 0.1975
-    for name in ("audio", "navcom1", "navcom2", "transponder"):
+    y = STACK_TOP
+    for name in STACK:
         h = RADIOS[name]["size"][1]
-        radio(cabin, f, name, 0.0532, y - h / 2)
-        y -= h + 0.0032
+        radio(cabin, f, name, 0.0532, y - h / 2, pivots)
+        y -= h + STACK_GAP
 
 
 def lower_right(cabin, pivots):
@@ -232,7 +277,9 @@ def lower_right(cabin, pivots):
     cabin.add_mesh(plate([edge, *holes], 0.0032, 0.0007), f, BLACK_PAINT, wear=0.8)
     for x, y in ((-0.018, -0.052), (0.125, -0.052), (-0.018, -0.165), (0.125, -0.165), (0.295, -0.052), (0.295, -0.165), (0.530, -0.052), (0.530, -0.165)):
         screw(cabin, f, x, y, 0.0036)
-    radio(cabin, f, "autopilot", 0.05375, -0.1095)
+    radio(cabin, f, "autopilot", 0.05375, -0.1095, pivots)
+    # Nothing shines through the gap around it.
+    cabin.add_mesh(plate([box(-0.0290, -0.1415, 0.1365, -0.0775, 0.001, 1)], 0.002, 0.0003, 0), f @ Matrix.Translation((0, 0, -0.011)), DARK)
     collar = f @ Matrix.Translation((0.2576, -0.0905, 0))
     ring(cabin, [(0.0255, 0), (0.025, 0.0022), (0.0235, 0.003), (0.0195, 0.003), (0.0187, 0.002), (0.0185, -0.012)], collar, KNOB, wear=0.8)
 
@@ -448,7 +495,7 @@ def compass(cabin, pivots):
 
 
 def right_side(cabin, pivots):
-    upper_right(cabin)
+    upper_right(cabin, pivots)
     step(cabin)
     lower_right(cabin, pivots)
     shelf_right(cabin, pivots)

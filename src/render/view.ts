@@ -855,6 +855,7 @@ export class WorldView {
     this.terrain.land.update(renderer, this.shared.uSunDir.value);
     if (shot.inside) {
       this.timers.part('cabin shadow');
+      this.cockpit.refresh(renderer);
       this.cockpit.updateShadow(renderer);
     }
     const sunHeight = shared.uSunDir.value.y;

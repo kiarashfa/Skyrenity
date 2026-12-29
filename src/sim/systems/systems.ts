@@ -1,4 +1,5 @@
 import { density, type Moisture } from '../flight/air.ts';
+import { magneticField } from '../nav/magnetic.ts';
 import type { FlightModel } from '../flight/model.ts';
 import type { Consumer, SystemsData } from './data.ts';
 import { Electrical } from './electrical.ts';
@@ -13,6 +14,8 @@ import { Pressures } from './pressure.ts';
 const LEAST_RPM = 250;
 /** Strokes of the primer beyond the right number that flood the engine. */
 const TOO_MUCH = 5;
+/** Seconds after which the magnetic field is looked up again. */
+const FIELD = 5;
 /** Seconds that carburetor heat stays on after the last ice is gone. */
 const LINGER = 20;
 
@@ -43,6 +46,9 @@ export class Systems {
   private cranked = 0;
   private caught = 99;
   private weighed = 0;
+  private felt = 0;
+  /** The magnetic field moves slowly over the years. */
+  year = 2027;
 
   constructor(
     readonly data: SystemsData,
@@ -67,6 +73,7 @@ export class Systems {
     this.caught = 99;
     this.fuel.fill(this.start.leftKg, this.start.rightKg);
     this.electrical.reset();
+    this.gyros.field = magneticField(model.position, this.year);
     this.gyros.reset(model.euler);
     this.pressures.reset(model.air.pressurePa, model.calibrated);
     this.ice.mm = this.ice.frost = this.engine.carbIce = 0;
@@ -99,6 +106,11 @@ export class Systems {
 
     const flapsMove = Math.abs(controls.flaps * model.data.controls.flapsMax - flaps) > 0.005;
     this.electrical.step(panel, rpm, this.consumers(flapsMove), dt);
+    this.felt += dt;
+    if (this.felt > FIELD) {
+      this.felt = 0;
+      this.gyros.field = magneticField(model.position, this.year);
+    }
     const push = { x: sums.fx, y: sums.fy, z: sums.fz };
     this.gyros.step(rpm, euler, push, model.position.lat, dt);
 

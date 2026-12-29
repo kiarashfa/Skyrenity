@@ -16,6 +16,7 @@
   } from '../camera/settings.ts';
   import { loadSettings, saveSettings } from '../audio/settings.ts';
   import CheckPanel from './Checklist.svelte';
+  import StationPanel from './Stations.svelte';
   import Devices from './Devices.svelte';
   import Loading from './Loading.svelte';
   import Stored from './Stored.svelte';
@@ -55,6 +56,8 @@
     ['2', 'Checklist'],
     ['3', 'Start the engine by itself'],
     ['4', 'Hide the yokes'],
+    ['5', 'Autopilot: hold heading and height'],
+    ['6', 'Stations nearby, for NAV 1'],
   ];
   const aimHelp = [['Move', 'Point where you want to fly']];
   const mouseHelp = [
@@ -522,6 +525,13 @@
       onclose={() => simulator?.showChecklist(false)}
     />
   {/if}
+  {#if phase === 'flying' && hud?.stations}
+    <StationPanel
+      lines={hud.stations}
+      ontune={(key) => simulator?.tune(key)}
+      onclose={() => simulator?.showStations(false)}
+    />
+  {/if}
   {#if phase === 'flying' && hud}
     <div class={['hud', hud.inside && 'top']}>
       <span><b>{hud.speedKt.toFixed(0)}</b> kt</span>
@@ -556,6 +566,7 @@
         <span><b>{(hud.levers.propeller * 100).toFixed(0)}</b>% propeller</span>
         <span>cowl flaps <b>{hud.levers.cowlFlaps ? 'open' : 'closed'}</b></span>
       {/if}
+      {#if hud.pilot}<span>autopilot <b>{hud.pilot}</b></span>{/if}
       <span>{hud.help}</span>
     </div>
     <div class="notes" role="status">

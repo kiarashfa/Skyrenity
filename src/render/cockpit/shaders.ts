@@ -4,7 +4,7 @@ import { GLSL_PANEL_LIGHT } from './panel-light.ts';
 import { GLSL_TRIM } from './trim.ts';
 
 /** Number of parts that can move on their own. */
-export const PARTS = 64;
+export const PARTS = 112;
 
 /** What surfaces are made of, in the order of the model file. */
 const KINDS = [
@@ -302,7 +302,7 @@ void main() {
     float around = dot(uAround[1], vec3(0.3)) * 1.7 + 0.014;
     float facing = 0.35 + 0.65 * pow(1.0 - nv, 1.5);
     light = mix(light, light * 0.6 + vec3(0.06, 0.55, 1.0) * around * (0.4 + facing), min(1.0, vGlow));
-  } else if (vGlow < 0.0) light += vec3(1.0, 0.07, 0.03) * -vGlow * (0.5 + 0.5 * nv);
+  } else if (vGlow < 0.0) light += vTint.rgb / max(vTint.r, 0.01) * -vGlow * (0.5 + 0.5 * nv);
   color = vec4(light, 1.0);
 }`;
 

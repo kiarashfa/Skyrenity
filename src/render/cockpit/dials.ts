@@ -208,6 +208,29 @@ function course(c: Pen, r: number): void {
   write(c, 'GS', -r * 0.28, r * 0.19, r * 0.08);
 }
 
+/** The disc behind the needles of a course indicator, which has its own card and flags. */
+function courseDisc(c: Pen, r: number): void {
+  const dot = r * 0.1385;
+  for (let k = -5; k <= 5; k++) {
+    if (!k) continue;
+    for (const [x, y] of [
+      [k, 0],
+      [0, k],
+    ] as const) {
+      c.beginPath();
+      c.arc(x * dot, y * dot, r * 0.026, 0, 7);
+      c.fill();
+    }
+  }
+  c.lineWidth = r * 0.022;
+  c.beginPath();
+  c.arc(0, 0, dot, 0, 7);
+  c.stroke();
+  // Around the arrow that says whether the course leads to the station or away from it.
+  write(c, 'TO', r * 0.52, -r * 0.65, r * 0.115);
+  write(c, 'FR', r * 0.52, -r * 0.13, r * 0.115);
+}
+
 function turnFace(c: Pen, r: number): void {
   for (const s of [-1, 1]) {
     // Level wings, and a turn of three degrees a second.
@@ -296,7 +319,7 @@ function placard(c: Pen, cells: Cells, name: string, text: string): void {
   const cell = cells[name];
   if (!cell) return;
   const [x, y, w, h] = cell;
-  c.fillStyle = '#0d0d0e';
+  c.fillStyle = name.startsWith('flag') ? '#c23a1e' : '#0d0d0e';
   c.fillRect(x, y, w, h);
   c.fillStyle = INK;
   let px = Math.round(h * 0.72);
@@ -307,11 +330,9 @@ function placard(c: Pen, cells: Cells, name: string, text: string): void {
   c.fillText(text, x + w / 2, y + h / 2 + px * 0.05);
 }
 
-/** Shows another pressure in the window of the altimeter. */
-export function printSetting(sheet: PrintSheet, print: Prints, inHg: number): void {
-  const c = print.image.getContext('2d')!;
-  inCell(c, sheet.cells, 'altitude', (r) => altitude(c, r, inHg.toFixed(2)));
-  print.needsUpdate = true;
+/** The altimeter with a pressure in its window. */
+export function drawSetting(c: Pen, cells: Cells, inHg: number): void {
+  inCell(c, cells, 'altitude', (r) => altitude(c, r, inHg.toFixed(2)));
 }
 
 export type Prints = THREE.CanvasTexture<OffscreenCanvas>;
@@ -328,7 +349,8 @@ export function drawPrints(sheet: PrintSheet, faces: PanelFaces): Prints {
   }
   inCell(c, cells, 'altitude', (r) => altitude(c, r));
   inCell(c, cells, 'heading', (r) => heading(c, r));
-  inCell(c, cells, 'course', (r) => course(c, r));
+  if (cells['courseDisc']) inCell(c, cells, 'courseDisc', (r) => courseDisc(c, r));
+  else inCell(c, cells, 'course', (r) => course(c, r));
   inCell(c, cells, 'turn', (r) => turnFace(c, r));
   inCell(c, cells, 'clock', (r) => clock(c, r));
   inCell(c, cells, 'fuelSelector', (r) => fuelSelector(c, r));

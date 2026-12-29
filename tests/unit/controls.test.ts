@@ -16,6 +16,7 @@ import { Assist, noWishes } from '../../src/sim/flight/assist.ts';
 import { HELP, type HelpLevel } from '../../src/sim/flight/help.ts';
 import { FlightModel } from '../../src/sim/flight/model.ts';
 import { geoDeg } from '../../src/sim/math/geo.ts';
+import { Avionics } from '../../src/sim/nav/avionics.ts';
 import { Instruments } from '../../src/sim/systems/instruments.ts';
 import { Systems } from '../../src/sim/systems/systems.ts';
 
@@ -34,12 +35,15 @@ function parked(level: HelpLevel = 'real') {
   systems.reset(model, true);
   const instruments = new Instruments();
   instruments.update(model, systems, 0);
+  const avionics = new Avionics();
   let landing = false;
   const hands = new Hands({
     systems,
     assist,
     wish,
     instruments,
+    avionics,
+    sensed: () => avionics.sensed(model, systems, instruments.readings.altitudeFt),
     landingLight: { read: () => landing, write: (on) => (landing = on) },
     pressure: (pa) => (instruments.settingPa = pa),
   });
@@ -63,6 +67,7 @@ function parked(level: HelpLevel = 'real') {
       brake: wish.brake > 0.5,
       settingOff: 0,
       headingOff: ((read.heading - read.compass) * 180) / Math.PI,
+      autopilot: avionics.autopilot.on,
     };
   };
   const byHand = !assist.help.engine;

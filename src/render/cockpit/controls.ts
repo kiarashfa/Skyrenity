@@ -13,6 +13,9 @@ const rocker: Move = { turn: (v) => (v - 0.5) * 0.38 };
 const pull = (way: number): Move => ({ out: (v) => v * way });
 const dial: Move = { turn: (v) => (v - 0.5) * 270 * DEG };
 const free: Move = { turn: (v) => v };
+/** A knob with a few places that lie around it like those printed on its face. */
+const places = (count: number): Move => ({ turn: (v) => (v / (count - 1) - 0.5) * 150 * DEG });
+const key = pull(-0.0014);
 /** Places of the key: off, right, left, both, start. */
 export const KEY_TURNS = [-60, -30, 0, 30, 58];
 
@@ -44,6 +47,32 @@ export const MOVES = {
   rudderTrim: free,
   // Forward is both, seen from above.
   fuelSelector: { turn: (v) => v * 90 * DEG },
+  courseKnob1: free,
+  courseKnob2: free,
+  markKnob: free,
+  com1Mhz: free,
+  com1Khz: free,
+  nav1Mhz: free,
+  nav1Khz: free,
+  com2Mhz: free,
+  com2Khz: free,
+  nav2Mhz: free,
+  nav2Khz: free,
+  dmeSwitch: places(3),
+  codeMode: places(4),
+  code1: free,
+  code2: free,
+  code3: free,
+  code4: free,
+  codeIdent: key,
+  pilotOn: { turn: (v) => (v - 0.5) * 0.64 },
+  pilotHeading: key,
+  pilotNav: key,
+  pilotApproach: key,
+  pilotBack: key,
+  pilotAltitude: key,
+  pilotTurn: { turn: (v) => v * 70 * DEG },
+  pilotNose: free,
 } satisfies Record<string, Move>;
 
 export type MovedPart = keyof typeof MOVES;

@@ -4,10 +4,10 @@ import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { SunShadow } from '../sun-shadow.ts';
 import {
   drawPrints,
+  drawSetting,
   type PanelFaces,
   pointerAngle,
   type Prints,
-  printSetting,
   type Scale,
 } from './dials.ts';
 import { type ControlPart, type MovedPart, moveOf, MOVES, type Found, Picker } from './controls.ts';
@@ -15,6 +15,7 @@ import { drawFrames } from './frames.ts';
 import { grainTexture } from './grain.ts';
 import { Blocks } from './blocks.ts';
 import type { CockpitModel } from './load.ts';
+import { drawRadio, type RadioState } from './radios.ts';
 import { drawPanelLight, type PanelLamps } from './panel-light.ts';
 import {
   CABIN_DEPTH,
@@ -63,8 +64,22 @@ export interface CockpitPose {
   trim: number;
   /** Time of day on the clock, hours. */
   hour: number;
+  /** Course indicators: the course on top, needles from -1 to 1, the way to or from, and trust. */
+  courses: CoursePose[];
+  /** The mark that the autopilot steers for, and the needle to a station against the nose, rad. */
+  mark: number;
+  bearing: number;
   /** Switches, knobs and valves; what the values mean is said in `MOVES`. */
   controls: Partial<Record<MovedPart, number>>;
+}
+
+export interface CoursePose {
+  course: number;
+  needle: number;
+  glide: number;
+  to: number;
+  good: boolean;
+  glideGood: boolean;
 }
 
 export const restingCockpit = (): CockpitPose => ({
@@ -96,6 +111,9 @@ export const restingCockpit = (): CockpitPose => ({
   flaps: 0,
   trim: 0,
   hour: 12,
+  courses: [],
+  mark: 0,
+  bearing: Math.PI / 2,
   controls: {},
 });
 
@@ -150,6 +168,9 @@ const SLIDE_OF = {
   fuelRight: 'fuelRight',
   ampere: 'amps',
 } as const;
+/** Way of a course needle from the middle to its last dot, and how far a flag sinks, m. */
+const DOTS = 0.01206;
+const FLAG = -0.0014;
 /** Distance between two marks, m. */
 const SLIDE = 0.0036;
 /** The small aircraft leans 20 degrees in a turn of three degrees a second. */
@@ -220,6 +241,19 @@ export function placeParts(
   set('clockHour', (-p.hour / 12) * 2 * Math.PI);
   set('clockMinute', -(p.hour % 1) * 2 * Math.PI);
   set('headingCard', p.heading);
+  // Marks on a card go around with it.
+  set('headingMark', p.heading - p.mark);
+  set('bearingCard', p.heading);
+  set('bearing', -p.bearing);
+  p.courses.forEach((c, k) => {
+    const n = k + 1;
+    set(`courseCard${n}`, c.course);
+    set(`course${n}`, 0, c.needle * DOTS);
+    set(`glide${n}`, 0, c.glide * DOTS);
+    set(`navFlag${n}`, 0, c.good ? FLAG : 0);
+    set(`glideFlag${n}`, 0, c.glideGood ? FLAG : 0);
+    set(`toFrom${n}`, c.to < 0 ? Math.PI : 0, c.to === 0 ? FLAG * 1.3 : 0);
+  });
   set('turn', -Math.max(-40 * DEG, Math.min(40 * DEG, p.turn * TURN_GAIN)));
   set('slip', p.slip);
   set('horizonRing', p.bank);
@@ -262,10 +296,15 @@ export class Cockpit {
   /** Parts that are lit up, 0 to 1, and the warning lamp. */
   readonly glow = new Map<ControlPart, number>();
   highVoltage = 0;
+  /** The small lamp of the transponder. */
+  answers = 0;
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
   private readonly textures: THREE.Texture[];
   private readonly print: Prints;
   private setting = 29.92;
+  /** What the radios show, and pieces of the printed picture that wait to be sent. */
+  private readonly shown = new Map<string, string>();
+  private readonly patches: { picture: Prints; at: THREE.Vector2 }[] = [];
 
   constructor(
     private readonly shared: Shared,
@@ -393,7 +432,44 @@ export class Cockpit {
   setPressure(inHg: number): void {
     if (Math.abs(inHg - this.setting) < 0.005) return;
     this.setting = inHg;
-    printSetting(this.model.prints, this.print, inHg);
+    this.patch('altitude', (c, cells) => drawSetting(c, cells, inHg));
+  }
+
+  /** Digits and lamps of a radio. Only what has changed is drawn again. */
+  showRadio(name: string, state: RadioState): void {
+    const text = JSON.stringify(state);
+    if (this.shown.get(name) === text) return;
+    this.shown.set(name, text);
+    const face = this.model.prints.radios[name];
+    if (face) this.patch(name, (c, cells) => drawRadio(c, cells[name]!, face, state));
+  }
+
+  /** Draws one cell of the printed picture anew. Sending all of it would take too long. */
+  private patch(
+    name: string,
+    draw: (
+      c: OffscreenCanvasRenderingContext2D,
+      cells: Record<string, [number, number, number, number]>,
+    ) => void,
+  ): void {
+    const cell = this.model.prints.cells[name];
+    if (!cell) return;
+    const [x, y, w, h] = cell;
+    const canvas = new OffscreenCanvas(w, h);
+    draw(canvas.getContext('2d')!, { [name]: [0, 0, w, h] });
+    const picture = new THREE.CanvasTexture(canvas);
+    picture.flipY = false;
+    picture.colorSpace = THREE.SRGBColorSpace;
+    picture.generateMipmaps = false;
+    this.patches.push({ picture, at: new THREE.Vector2(x, y) });
+  }
+
+  /** Sends what has been drawn since the last picture. */
+  refresh(renderer: THREE.WebGLRenderer): void {
+    for (const { picture, at } of this.patches.splice(0)) {
+      renderer.copyTextureToTexture(picture, this.print, null, at);
+      picture.dispose();
+    }
   }
 
   setProjection(m: THREE.Matrix4): void {
@@ -445,6 +521,7 @@ export class Cockpit {
     for (const m of this.parts) m.elements[3] = 0;
     for (const [part, v] of this.glow) mark(part, v);
     if (this.highVoltage > 0) mark('highVoltage', -this.highVoltage);
+    if (this.answers > 0) mark('codeLamp', -this.answers);
     if (!this.yokesHidden) return;
     for (const name of ['yokeLeft', 'yokeRight']) {
       const k = parts.indexOf(name);

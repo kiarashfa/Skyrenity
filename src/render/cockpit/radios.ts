@@ -17,6 +17,16 @@ export interface RadioFace {
 }
 export type Radios = Record<string, RadioFace>;
 
+/** What a radio shows now. */
+export interface RadioState {
+  /** Text of each display, in the order of the windows. */
+  texts?: string[];
+  /** Letters that a wheel brings up. */
+  digits?: string;
+  /** Lit words of a display: 0 is dark, 1 waits, 2 is on. */
+  lights?: Record<string, number>;
+}
+
 type Pen = OffscreenCanvasRenderingContext2D;
 
 const INK = '#d9d6ca';
@@ -89,7 +99,22 @@ function write(c: Pen, text: string, x: number, y: number, px: number): void {
   c.fillText(text, x, y + px * 0.05);
 }
 
-function drawRadio(c: Pen, cell: [number, number, number, number], r: RadioFace): void {
+/** Words of a display with lamps behind them: a row of modes, and a second one below. */
+function litWords(c: Pen, text: string, lights: Record<string, number>, at: Box): void {
+  const [x0, y0, w, h] = at;
+  const first = text.split(' ').filter((t) => t !== 'GS');
+  const draw = (word: string, x: number, y: number) => {
+    c.fillStyle = ['#2b1409', '#8a3d12', '#ff9a3c'][lights[word] ?? 0]!;
+    write(c, word, x, y, h * 0.36);
+  };
+  first.forEach((word, k) => draw(word, x0 + w * (0.1 + 0.2 * k), y0 + h * 0.3));
+  draw('AP', x0 + w * 0.1, y0 + h * 0.74);
+  draw('GS', x0 + w * 0.5, y0 + h * 0.74);
+}
+
+type Box = [x: number, y: number, width: number, height: number];
+
+export function drawRadio(c: Pen, cell: Box, r: RadioFace, state: RadioState = {}): void {
   const [x0, y0, w, h] = cell;
   const scale = w / r.size[0];
   const at = (u: number, v: number): [number, number] => [u * w, (1 - v) * h];
@@ -134,12 +159,12 @@ function drawRadio(c: Pen, cell: [number, number, number, number], r: RadioFace)
     const [x, y] = at(u, v);
     write(c, legend, x, y - 0.0088 * scale, h * 0.092);
   }
-  for (const [u, v, text] of r.digits ?? []) {
+  for (const [k, [u, v, text]] of (r.digits ?? []).entries()) {
     const [x, y] = at(u, v);
     c.fillStyle = '#050506';
     c.fillRect(x - h * 0.12, y - h * 0.13, h * 0.24, h * 0.26);
     c.fillStyle = INK;
-    write(c, text, x, y, h * 0.23);
+    write(c, state.digits?.[k] ?? text, x, y, h * 0.23);
   }
   for (const [u, v, color, letter] of r.lamps) {
     const [x, y] = at(u, v);
@@ -155,12 +180,14 @@ function drawRadio(c: Pen, cell: [number, number, number, number], r: RadioFace)
     write(c, letter, x, y, px * 1.15);
     c.fillStyle = INK;
   }
-  for (const [u0, v0, u1, v1, text, lit] of r.windows) {
+  for (const [k, [u0, v0, u1, v1, text, lit]] of r.windows.entries()) {
     const [a, b] = [at(u0, v1), at(u1, v0)];
     c.fillStyle = lit ? '#080303' : '#0a0a0b';
     c.fillRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
     const [x, y, tall] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, b[1] - a[1]];
-    if (lit) sevenBars(c, text, x, y, tall * 0.56);
+    if (lit && text.includes(' ')) {
+      litWords(c, text, state.lights ?? {}, [a[0], a[1], b[0] - a[0], tall]);
+    } else if (lit) sevenBars(c, state.texts?.[k] ?? text, x, y, tall * 0.56);
     else {
       c.fillStyle = '#5d5b54';
       c.save();

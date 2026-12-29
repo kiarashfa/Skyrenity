@@ -141,21 +141,26 @@ describe('gyros and compass', () => {
     const level = { heading: 1, pitch: 0, bank: 0 };
     gyros.reset(level);
     for (let t = 0; t < 3600; t++) gyros.step(2400, level, { x: 0, y: 0, z: -9.8 }, 0.65, 1);
-    expect(Math.abs(gyros.error.heading) / DEG).toBeGreaterThan(9);
-    expect(Math.abs(gyros.error.heading) / DEG).toBeLessThan(20);
+    // The panel counts from magnetic north.
+    const north = -gyros.field.declination;
+    const drift = Math.abs(gyros.error.heading - north) / DEG;
+    expect(drift).toBeGreaterThan(9);
+    expect(drift).toBeLessThan(20);
     gyros.align();
-    expect(gyros.error.heading).toBeCloseTo(0, 9);
+    expect(gyros.error.heading).toBeCloseTo(north, 9);
   });
 
   it('the compass is right in level flight and lags in a turn through north', () => {
     const { gyros } = aloft().systems;
-    const settle = (heading: number, bank: number) => {
+    const settle = (magnetic: number, bank: number) => {
+      const heading = magnetic + gyros.field.declination;
       const push = { x: 0, y: 0, z: -9.8 / Math.cos(bank) };
       gyros.reset({ heading, pitch: 0, bank });
       for (let t = 0; t < 8; t += 0.05) {
         gyros.step(2400, { heading, pitch: 0, bank }, push, 0.65, 0.05);
       }
-      return Math.atan2(Math.sin(gyros.compass - heading), Math.cos(gyros.compass - heading)) / DEG;
+      const off = gyros.compass - magnetic;
+      return Math.atan2(Math.sin(off), Math.cos(off)) / DEG;
     };
     for (const h of [0, 1, 2.5, 4]) expect(settle(h, 0)).toBeCloseTo(0, 1);
     // Turning right through north it shows too little, through south too much.

@@ -24,6 +24,8 @@ export interface Wishes {
   rudderTrim: number;
   /** A direction to fly to: heading and angle of climb, rad. Pitch and roll wishes go first. */
   aim: { heading: number; climb: number } | null;
+  /** Bank and pitch that the servos of an autopilot bring about, rad. They move yoke and trim wheel. */
+  servo: { bank: number; pitch: number } | null;
 }
 
 export const noWishes = (): Wishes => ({
@@ -40,6 +42,7 @@ export const noWishes = (): Wishes => ({
   cowlFlaps: 0,
   rudderTrim: 0,
   aim: null,
+  servo: null,
 });
 
 const between = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -137,7 +140,8 @@ export class Assist {
     const fast = m.calibrated / m.data.neverExceed;
     const firm = help.guard === 'firm';
 
-    if (!help.hold) this.byHand(m, wish, a, down, dt);
+    if (wish.servo && !down) this.follow(m, wish, wish.servo, a.bank, dt);
+    else if (!help.hold) this.byHand(m, wish, a, down, dt);
     else if (down) this.onGround(m, wish, a, dt);
     else {
       // Slow flight, close to the ground above all, asks for gentle hands.
@@ -212,6 +216,33 @@ export class Assist {
     const cowl = help.engine ? (m.calibrated < 44 ? 1 : 0) : wish.cowlFlaps;
     c.propeller += limit(lever - c.propeller, (help.engine ? 0.25 : 2) * dt);
     c.cowlFlaps += limit(cowl - c.cowlFlaps, 0.3 * dt);
+  }
+
+  /** The servos of an autopilot: they turn yoke and trim wheel, and leave the feet to the pilot. */
+  private follow(
+    m: FlightModel,
+    wish: Wishes,
+    goal: { bank: number; pitch: number },
+    bank: number,
+    dt: number,
+  ): void {
+    const { controls: c, help } = this;
+    const quick = Math.min(1.5, (45 / Math.max(15, m.calibrated)) ** 2);
+    this.pitch = goal.pitch;
+    this.bank = goal.bank;
+    const short = CAREFUL - m.wing.stallMargin;
+    if (help.guard !== 'off' && short > 0) this.pitch -= 1.5 * short;
+    const turn = 0.11 * (1 / Math.cos(Math.min(1, Math.abs(bank))) - 1);
+    const off = limit(this.pitch + turn - m.euler.pitch, 0.14);
+    this.pull = limit(this.pull + off * dt * HANDS.trim * quick);
+    c.pitch = limit(quick * (HANDS.firm * off - HANDS.calm * m.rates.y) + this.pull);
+    // A steady pull goes into the trim wheel, so that nothing leaps when the pilot takes over.
+    if (Math.abs(this.pull) > 0.02) c.trim = limit(c.trim + 0.05 * Math.sign(this.pull) * dt);
+    const tilt = this.bank - bank;
+    if (Math.abs(tilt) < 0.09) this.lean = limit(this.lean + tilt * dt, 0.3);
+    c.roll = limit(quick * (2.2 * tilt - 0.7 * m.rates.x) + this.lean, 0.8);
+    if (help.rudder) this.feet(m, wish, bank, dt);
+    else c.yaw = limit(wish.yaw + TAB * wish.rudderTrim);
   }
 
   private levels(wish: Wishes): boolean {

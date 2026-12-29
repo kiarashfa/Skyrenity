@@ -1,5 +1,7 @@
 import type { ControlPart } from '../render/cockpit/controls.ts';
 import type { Assist, Wishes } from '../sim/flight/assist.ts';
+import type { AutopilotButton, Sensed } from '../sim/nav/autopilot.ts';
+import { type Avionics, BANDS, type Transponder } from '../sim/nav/avionics.ts';
 import type { Instruments } from '../sim/systems/instruments.ts';
 import type { PanelState } from '../sim/systems/panel.ts';
 import type { Systems } from '../sim/systems/systems.ts';
@@ -19,11 +21,13 @@ export interface Control {
   says(): string;
   /** How far one notch of the wheel goes. */
   notch?: number;
+  /** A dial that goes in steps: angle of one of them, rad. */
+  step?: number;
   /** Number of places of a choice. */
   places?: number;
   /** A drag to the right or up makes it less. */
   inward?: boolean;
-  /** A click goes all the way instead of nothing. */
+  /** A click goes all the way, or one step on, instead of nothing. */
   clicks?: boolean;
   /** The co-pilot works it at this help level. */
   coPilot?(): boolean;
@@ -31,6 +35,13 @@ export interface Control {
 
 const KEY = ['off', 'right', 'left', 'both'] as const;
 const TANKS = ['left', 'both', 'right'] as const;
+const CODE_MODES: Transponder[] = ['off', 'standby', 'on', 'altitude'];
+const DME_PLACES = ['off', 0, 1] as const;
+const DEG = Math.PI / 180;
+/** Directions from 1 to 360. */
+const degrees = (a: number) => (Math.round(a / DEG) + 720) % 360 || 360;
+const three = (a: number) => String(degrees(a)).padStart(3, '0');
+
 /** Flap lever stops, as shares of full. */
 export const FLAP_STOPS = [0, 1 / 3, 2 / 3, 1];
 
@@ -43,6 +54,10 @@ export class Hands {
   static readonly TAKEN = 'The co-pilot sets this. L changes the help.';
   /** Angles of the knobs that turn without end, rad. */
   private readonly turned = { altimeter: 0, heading: 0 };
+  /** Part of a step that a slow pull has gathered so far. */
+  private gathered = { part: '', steps: 0 };
+  /** Seconds that the key of the transponder stays in. */
+  private keyed = 0;
   /** The plunger of the primer: out and on its way in again, seconds. */
   private stroke = 0;
   readonly controls: Record<ControlPart, Control>;
@@ -53,12 +68,15 @@ export class Hands {
       assist: Assist;
       wish: Wishes;
       instruments: Instruments;
+      avionics: Avionics;
+      /** What the autopilot sees at this moment. */
+      sensed(): Sensed;
       landingLight: { read(): boolean; write(on: boolean): void };
       /** The pressure in the window of the altimeter has changed. */
       pressure(pa: number): void;
     },
   ) {
-    const { assist, wish, systems, instruments } = of;
+    const { assist, wish, systems, instruments, avionics } = of;
     const panel = () => systems.panel;
     type Flag = {
       [K in keyof PanelState]: PanelState[K] extends boolean ? K : never;
@@ -163,7 +181,7 @@ export class Hands {
       altimeterKnob: {
         name: 'Altimeter setting',
         kind: 'dial',
-        notch: 1,
+        step: this.step,
         read: () => this.turned.altimeter,
         write: (v) => {
           // One step of the wheel is a hundredth of an inch.
@@ -178,14 +196,13 @@ export class Hands {
       headingKnob: {
         name: 'Heading indicator',
         kind: 'dial',
-        notch: 1,
+        step: this.step,
         read: () => this.turned.heading,
         write: (v) => {
           systems.gyros.error.heading += ((v - this.turned.heading) / this.step) * 0.0175;
           this.turned.heading = v;
         },
         says: () => {
-          const degrees = (a: number) => (Math.round((a * 180) / Math.PI) + 720) % 360 || 360;
           const { heading, compass } = instruments.readings;
           return `${degrees(heading)}°, compass ${degrees(compass)}°`;
         },
@@ -254,7 +271,198 @@ export class Hands {
         },
         coPilot: () => assist.help.hold,
       },
+      ...this.radios(avionics),
+      ...this.autopilot(avionics),
     };
+  }
+
+  /** A knob that turns without end and does something at every step. */
+  private stepped(name: string, step: number, move: (by: number) => void, says: () => string) {
+    let turned = 0;
+    return {
+      name,
+      kind: 'dial' as const,
+      step,
+      clicks: true,
+      read: () => turned,
+      write: (v: number) => {
+        const by = Math.round((v - turned) / step);
+        if (!by) return;
+        turned += by * step;
+        move(by);
+      },
+      says,
+    };
+  }
+
+  private radios(a: Avionics) {
+    const mhz = (khz: number) => (Math.floor(khz / 10) / 100).toFixed(2);
+    /** Moves a frequency around within its band; each knob leaves the other half alone. */
+    const around = (khz: number, by: number, band: keyof typeof BANDS, whole: boolean) => {
+      const { from, to, step } = BANDS[band];
+      const [first, last] = [Math.floor(from / 1000), Math.floor(to / 1000)];
+      const [big, small] = [Math.floor(khz / 1000), khz % 1000];
+      const count = last - first + 1;
+      if (whole) return (first + ((((big - first + by) % count) + count) % count)) * 1000 + small;
+      return big * 1000 + ((((small + by * step) % 1000) + 1000) % 1000);
+    };
+    const com = (k: 0 | 1, whole: boolean) =>
+      this.stepped(
+        `COM ${k + 1}, ${whole ? 'MHz' : 'kHz'}`,
+        0.35,
+        (by) => (a.com[k] = around(a.com[k], by, 'com', whole)),
+        () => `${mhz(a.com[k])} MHz`,
+      );
+    const nav = (k: 0 | 1, whole: boolean) =>
+      this.stepped(
+        `NAV ${k + 1}, ${whole ? 'MHz' : 'kHz'}`,
+        0.35,
+        (by) => a.nav[k].tune(around(a.nav[k].frequency, by, 'nav', whole)),
+        () => `${mhz(a.nav[k].frequency)} MHz, ${this.heard(a, k)}`,
+      );
+    const course = (k: 0 | 1) =>
+      this.stepped(
+        `Course ${k + 1}`,
+        6 * DEG,
+        (by) => {
+          const g = a.indicators[k];
+          g.course = Math.round(g.course / DEG + by) * DEG;
+        },
+        () => {
+          const g = a.indicators[k];
+          const beam = a.nav[k].signal.station?.kind === 'ils';
+          const way = beam
+            ? 'on a landing beam'
+            : { '1': 'to', '0': 'no signal', '-1': 'from' }[g.to];
+          return `${three(g.course)}°, ${way}`;
+        },
+      );
+    const digit = (k: number) =>
+      this.stepped(
+        `Transponder, digit ${k + 1}`,
+        Math.PI / 4,
+        (by) => {
+          const { code } = a.transponder;
+          code[k] = (((code[k]! + by) % 8) + 8) % 8;
+        },
+        () => a.transponder.code.join(''),
+      );
+    return {
+      com1Mhz: com(0, true),
+      com1Khz: com(0, false),
+      com2Mhz: com(1, true),
+      com2Khz: com(1, false),
+      nav1Mhz: nav(0, true),
+      nav1Khz: nav(0, false),
+      nav2Mhz: nav(1, true),
+      nav2Khz: nav(1, false),
+      courseKnob1: course(0),
+      courseKnob2: course(1),
+      code1: digit(0),
+      code2: digit(1),
+      code3: digit(2),
+      code4: digit(3),
+      codeMode: {
+        name: 'Transponder',
+        kind: 'choice',
+        places: 4,
+        read: () => CODE_MODES.indexOf(a.transponder.mode),
+        write: (v) => (a.transponder.mode = CODE_MODES[Math.max(0, Math.min(3, Math.round(v)))]!),
+        says: () => a.transponder.mode,
+      },
+      codeIdent: {
+        name: 'Transponder ident',
+        kind: 'press',
+        read: () => +(this.keyed > 0),
+        write: () => {
+          this.keyed = 0.25;
+          a.transponder.ident = 18;
+        },
+        says: () => (a.transponder.ident > 0 && a.answers ? 'sending' : 'press'),
+      },
+      dmeSwitch: {
+        name: 'Distance to a station',
+        kind: 'choice',
+        places: 3,
+        read: () => DME_PLACES.indexOf(a.dme),
+        write: (v) => (a.dme = DME_PLACES[Math.max(0, Math.min(2, Math.round(v)))]!),
+        says: () => (a.dme === 'off' ? 'off' : `station of NAV ${a.dme + 1}`),
+      },
+    } satisfies Partial<Record<ControlPart, Control>>;
+  }
+
+  /** Name of the station that a radio receives. */
+  private heard(a: Avionics, k: 0 | 1): string {
+    const { station, strength } = a.nav[k].signal;
+    if (!station || strength < 0.15) return 'no station';
+    if (station.kind === 'vor') return `${station.of.id} ${station.of.name}`;
+    return `${station.of.id}, runway ${station.of.runway}`;
+  }
+
+  private autopilot(a: Avionics) {
+    const pilot = a.autopilot;
+    const button = (name: string, key: AutopilotButton): Control => {
+      const active = () => (key === 'altitude' ? pilot.nose === key : pilot.roll === key);
+      return {
+        name: `Autopilot, ${name}`,
+        kind: 'press',
+        read: () => +(active() || (key !== 'altitude' && pilot.armed === key)),
+        write: () => pilot.press(key, this.of.sensed()),
+        says: () =>
+          !pilot.on
+            ? 'autopilot is off'
+            : active()
+              ? 'on'
+              : key !== 'altitude' && pilot.armed === key
+                ? 'waits for the needle'
+                : 'off',
+      };
+    };
+    return {
+      markKnob: this.stepped(
+        'Heading mark',
+        6 * DEG,
+        (by) => (pilot.mark = Math.round(pilot.mark / DEG + by) * DEG),
+        () => `${three(pilot.mark)}°`,
+      ),
+      pilotOn: {
+        name: 'Autopilot',
+        kind: 'switch',
+        read: () => +pilot.on,
+        write: (v) => {
+          if (v < 0.5) pilot.off();
+          else if (!pilot.on) pilot.engage(this.of.sensed());
+        },
+        says: () => (pilot.on ? 'on' : 'off'),
+      },
+      pilotHeading: button('heading', 'heading'),
+      pilotNav: button('course of NAV 1', 'nav'),
+      pilotApproach: button('approach of NAV 1', 'approach'),
+      pilotBack: button('back course', 'back'),
+      pilotAltitude: button('height', 'altitude'),
+      pilotTurn: {
+        name: 'Autopilot, turn',
+        kind: 'dial',
+        notch: 0.1,
+        read: () => pilot.knob,
+        write: (v) => pilot.turn(Math.round(v * 20) / 20),
+        says: () =>
+          pilot.knob
+            ? `${Math.round(Math.abs(pilot.knob) * 100)}% ${pilot.knob > 0 ? 'right' : 'left'}`
+            : 'wings level',
+      },
+      pilotNose: this.stepped(
+        'Autopilot, nose',
+        0.2,
+        (by) => pilot.nod(by * 0.5 * DEG, this.of.sensed()),
+        () =>
+          pilot.nose === 'pitch'
+            ? 'holds the nose'
+            : pilot.nose === 'glide'
+              ? 'follows the way down'
+              : 'holds the height',
+      ),
+    } satisfies Partial<Record<ControlPart, Control>>;
   }
 
   /** Angle of an endless knob for one step of the wheel. */
@@ -267,6 +475,7 @@ export class Hands {
   }
 
   update(dt: number): void {
+    this.keyed = Math.max(0, this.keyed - dt);
     if (this.stroke > 0) this.stroke = this.stroke + dt / 0.7 < 1 ? this.stroke + dt / 0.7 : 0;
   }
 
@@ -284,6 +493,7 @@ export class Hands {
     if (c.kind === 'switch') return this.put(part, c.read() > 0.5 ? 0 : 1);
     if (c.kind === 'press') return this.put(part, 1);
     if (c.kind === 'slide' && c.clicks) return this.put(part, c.read() > 0.5 ? 0 : 1);
+    if (c.kind === 'dial' && c.clicks) return this.put(part, c.read() + (back ? -1 : 1) * c.step!);
     if (c.kind === 'choice') {
       const last = c.places! - 1;
       return this.put(part, Math.max(0, Math.min(last, c.read() + (back ? -1 : 1))));
@@ -302,8 +512,7 @@ export class Hands {
       return this.put(part, Math.max(0, Math.min(c.places! - 1, c.read() + way * notches)));
     }
     if (c.kind === 'dial') {
-      const one = part === 'altimeterKnob' || part === 'headingKnob' ? this.step : c.notch!;
-      return this.put(part, c.read() + notches * one);
+      return this.put(part, c.read() + notches * (c.step ?? c.notch!));
     }
     return this.put(part, c.read() + notches * (c.notch ?? 0.05));
   }
@@ -318,8 +527,14 @@ export class Hands {
       return this.put(part, c.read() + way * 3.2);
     }
     if (c.kind === 'dial') {
-      const fine = part === 'altimeterKnob' || part === 'headingKnob' ? 12 : 2.4;
-      return this.put(part, c.read() + (right + up) * fine);
+      if (!c.step) return this.put(part, c.read() + (right + up) * 2.4);
+      const { gathered } = this;
+      if (gathered.part !== part) this.gathered = { part, steps: 0 };
+      this.gathered.steps += (right + up) * 100;
+      const whole = Math.trunc(this.gathered.steps);
+      if (!whole) return c.coPilot?.() ? Hands.TAKEN : null;
+      this.gathered.steps -= whole;
+      return this.put(part, c.read() + whole * c.step);
     }
     return null;
   }

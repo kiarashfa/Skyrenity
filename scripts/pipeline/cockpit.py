@@ -85,7 +85,7 @@ from cabin_tools import (  # noqa: E402
     screw,
     to_mesh,
 )
-from cockpit_right import RADIOS, right_side  # noqa: E402
+from cockpit_right import RADIOS, STACK, STACK_GAP, STACK_TOP, right_side  # noqa: E402
 
 # A small aircraft as instruments show it: seen from behind and from above.
 def plane_behind(s):
@@ -136,10 +136,15 @@ def instruments(cabin, pivots):
         for feet in ("100", "1000", "10000"):
             turns(name + feet, gauge)
 
-    # The bearing indicator has no station: its needle is parked to the right.
-    f = dial("bearing", "heading")
+    # A card that turns with the heading, and a needle to the station of the second radio.
+    f = frames["bearing"] @ Matrix.Translation((0, 0, -0.0098))
+    printed(cabin, "heading", f, FACE, "bearingCard")
+    turns("bearingCard", "bearing")
+    turns("bearing", "bearing")
     arrow = [(-0.0008, -r * 0.62), (0.0008, -r * 0.62), (0.0008, r * 0.4), (0.0034, r * 0.4), (0, r * 0.66), (-0.0034, r * 0.4), (-0.0008, r * 0.4)]
-    hand(cabin, "cabin", f @ Matrix.Rotation(-math.pi / 2, 4, "Z"), arrow, ((0.62, 0.42, 0.03), 0.5, PLASTIC), 0.002)
+    hand(cabin, "bearing", f, arrow, ((0.62, 0.42, 0.03), 0.5, PLASTIC), 0.002)
+    top = [(-0.0016, r * 0.985), (0, r * 0.87), (0.0016, r * 0.985)]
+    cabin.add_mesh(plate([top], 0.0004, 0.00008, 0), f @ Matrix.Translation((0, 0, 0.0030)), ORANGE)
     ring(cabin, [(0.0042, 0), (0.004, 0.0032), (0.0001, 0.0034)], f, BEZEL, sides=28)
 
     f = dial("clock")
@@ -161,6 +166,11 @@ def instruments(cabin, pivots):
         a = Matrix.Rotation(k * math.pi / 4, 4, "Z")
         t = [(-0.0016, FACE * 0.985), (0, FACE * (0.87 if k == 0 else 0.92)), (0.0016, FACE * 0.985)]
         cabin.add_mesh(plate([t], 0.0004, 0.00008, 0), f @ a @ Matrix.Translation((0, 0, 0.0035)), ORANGE if k == 0 else WHITE)
+
+    # The mark that the autopilot steers for sits on the rim of the card.
+    notch = [(-0.0036, FACE * 0.86), (-0.0036, FACE * 0.965), (-0.0013, FACE * 0.965), (0, FACE * 0.905), (0.0013, FACE * 0.965), (0.0036, FACE * 0.965), (0.0036, FACE * 0.86)]
+    cabin.add_mesh(plate([notch[::-1]], 0.0008, 0.0002, 1), f @ Matrix.Translation((0, 0, 0.0015)), ((0.80, 0.24, 0.02), 0.45, PLASTIC), "headingMark")
+    turns("headingMark", "heading")
 
     # Turn coordinator: the aircraft leans with the turn, the ball rolls in its curved glass.
     f = dial("turn")
@@ -220,11 +230,8 @@ def instruments(cabin, pivots):
     base_ = [(-s * 0.34, -s * 0.995), (s * 0.34, -s * 0.995), (s * 0.2, -s * 0.66), (-s * 0.2, -s * 0.66)]
     cabin.add_mesh(plate([base_], 0.0012, 0.0004, 1), f @ Matrix.Translation((0, 0, -0.006)), BEZEL)
 
-    for name in ("course1", "course2"):
-        f = dial(name, "course")
-        for a in (0, math.pi / 2):
-            me = plate([box(-0.0004, -FACE * 0.5, 0.0004, FACE * 0.5, 0.0002, 1)], 0.0004, 0.0001, 0)
-            cabin.add_mesh(me, f @ Matrix.Rotation(a, 4, "Z") @ Matrix.Translation((0, 0, 0.0018)), WHITE)
+    for k in ("1", "2"):
+        course(cabin, frames[f"course{k}"] @ Matrix.Translation((0, 0, -0.0098)), k, pivots)
     for name, (x, y, z0) in LITTLE.items():
         # The same body as the large ones, smaller.
         f = frames[name] = on_panel(z0) @ Matrix.Translation((x, y, 0))
@@ -242,11 +249,49 @@ def instruments(cabin, pivots):
     for name in ("altitude", "heading", "course1", "course2", "clock", "altitude2", "bearing"):
         x, y, z0, face = GAUGES[name]
         d = 0.033 if face == FACE else 0.0262
-        part = {"altitude": "altimeterKnob", "heading": "headingKnob"}.get(name, "cabin")
+        part = {"altitude": "altimeterKnob", "heading": "headingKnob", "course1": "courseKnob1", "course2": "courseKnob2"}.get(name, "cabin")
         knob(cabin, on_panel(z0), x - d, y - d, 0.0062, 0.011, part=part, mark=part != "cabin")
         if part != "cabin":
             pivot(pivots, part, on_panel(z0), x - d, y - d)
+    x, y, z0, _ = GAUGES["heading"]
+    knob(cabin, on_panel(z0), x + 0.033, y - 0.033, 0.0062, 0.011, ((0.17, 0.042, 0.006), 0.42, PLASTIC), "markKnob", mark=False)
+    pivot(pivots, "markKnob", on_panel(z0), x + 0.033, y - 0.033)
     return frames
+
+
+# Where the flags and the arrow of a course indicator stand, shares of the face.
+FLAGS = {"navFlag": (-0.235, 0.21), "glideFlag": (-0.265, -0.19), "toFrom": (0.27, 0.19)}
+
+
+def course(cabin, f, k, pivots):
+    """
+    A course indicator. A disc with dots, over it the needles, over those the turning card, whose
+    ring hides their ends. Flags sink behind the disc when all is well.
+    """
+    at = lambda z: f @ Matrix.Translation((0, 0, z))
+    printed(cabin, "courseDisc", at(0.0012), FACE * 0.52, sides=48)
+    printed(cabin, "heading", at(0.0036), FACE, f"courseCard{k}", hole=FACE * 0.47)
+    ring(cabin, [(FACE * 0.485, 0.0037), (FACE * 0.470, 0.0038), (FACE * 0.470, 0.0012)], f, BEZEL, sides=64)
+    pivot(pivots, f"courseCard{k}", f)
+    for turn in (0, math.pi):
+        t = [(-0.0017, FACE * 0.985), (0, FACE * 0.86), (0.0017, FACE * 0.985)]
+        cabin.add_mesh(plate([t], 0.0004, 0.00008, 0), at(0.0046) @ Matrix.Rotation(turn, 4, "Z"), ORANGE)
+    long = FACE * 0.475
+    needles = [(f"course{k}", 0, (1, 0, 0), 0.0027)] + [("glide1", math.pi / 2, (0, 1, 0), 0.0021)] * (k == "1")
+    for part, turn, way, lift in needles:
+        me = plate([box(-0.00045, -long, 0.00045, long, 0.0002, 1)], 0.0004, 0.0001, 0)
+        cabin.add_mesh(me, at(lift) @ Matrix.Rotation(turn, 4, "Z"), WHITE, part)
+        pivot(pivots, part, f, axis=way)
+    for name, (u, v) in FLAGS.items():
+        if name == "glideFlag" and k == "2":
+            continue
+        g = at(0.0014) @ Matrix.Translation((u * FACE, v * FACE, 0))
+        if name == "toFrom":
+            arrow = [(-0.0030, -0.0022), (0.0030, -0.0022), (0, 0.0030)]
+            cabin.add_mesh(plate([arrow], 0.0003, 0.00006, 0), g @ Matrix.Translation((0, 0, 0.0002)), WHITE, name + k)
+        else:
+            label(cabin, "flag NAV" if name == "navFlag" else "flag GS", g, 0, 0, 0.0088, 0.0001, name + k)
+        pivot(pivots, name + k, g)
 
 
 def flight_panel(cabin, pivots):
@@ -279,6 +324,8 @@ def flight_panel(cabin, pivots):
     # The step between the two panels, and a dark wall behind the joints.
     ledge = Matrix.Translation((0, -0.0412, 1.9205)) @ Matrix.Rotation(-math.pi / 2, 4, "X")
     cabin.add_mesh(plate([box(-0.5455, -0.012, PLATE_RIGHT, 0.0095, 0.001, 1)], 0.003, 0.0005, 1), ledge, BLACK_PAINT, wear=0.6)
+    back = Matrix.Translation((0, -0.0415, 1.9100))
+    cabin.add_mesh(plate([box(-0.5455, -0.013, PLATE_RIGHT, 0.013, 0.001, 1)], 0.002, 0.0003, 0), back, ((0.004, 0.004, 0.0045), 0.7, PLASTIC))
     joint = Matrix.Translation((0, -0.1745, 1.918))
     cabin.add_mesh(plate([box(-0.5385, -0.006, PLATE_RIGHT, 0.006, 0.001, 1)], 0.003, 0.0005, 0), joint, BLACK_PAINT)
     # Rails cover the joint with the radios.
@@ -727,7 +774,9 @@ def on_the_walls(cabin, pivots):
 CONTROLS = (
     "alternator battery fuelPump pitotHeat navLights beacon strobes taxiLight landingLight ignition primer panelLights "
     "radioLights alternateStatic carbHeat mixtureLever defrost cabinHeat fuelShutoff parkingBrake altimeterKnob headingKnob "
-    "rudderTrim throttle propeller cowlLever flapLever trimWheel fuelSelector"
+    "rudderTrim throttle propeller cowlLever flapLever trimWheel fuelSelector "
+    "courseKnob1 courseKnob2 markKnob com1Mhz com1Khz nav1Mhz nav1Khz com2Mhz com2Khz nav2Mhz nav2Khz dmeSwitch codeMode "
+    "code1 code2 code3 code4 codeIdent pilotOn pilotHeading pilotNav pilotApproach pilotBack pilotAltitude pilotTurn pilotNose"
 ).split()
 EYE = Vector((-0.259, 0.400, 2.590))
 
@@ -1006,11 +1055,11 @@ def places():
     """Where the lamps of the panel shine: round gauges, and what is lit from within."""
     gauges = {k: [x, y, r] for k, (x, y, _, r) in GAUGES.items()} | {k: [x, y, 0.0131] for k, (x, y, _) in LITTLE.items()}
     boxes = {k: [x, -0.086, 0.0356, 0.0356] for k, x in WINDOWS.items()} | {"compass": [0, 0.424, 0.041, 0.019]}
-    y = 0.1975
-    for name in ("audio", "navcom1", "navcom2", "transponder"):
+    y = STACK_TOP
+    for name in STACK:
         w, h = RADIOS[name]["size"]
         boxes[name] = [0.0532, y - h / 2, w, h]
-        y -= h + 0.0032
+        y -= h + STACK_GAP
     boxes["autopilot"] = [0.05375, -0.1095, *RADIOS["autopilot"]["size"]]
     # The flap scale and the strip of switches glow too.
     boxes["flaps"] = [0.186, -0.109, 0.057, 0.105]

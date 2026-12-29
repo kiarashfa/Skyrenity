@@ -15,6 +15,8 @@
     onagain: () => void;
     onsettings: () => void;
     onend: () => void;
+    /** Shows the last landing, or null when there was none. */
+    ondebrief: (() => void) | null;
     onhour: (hour: number) => void;
     onweather: (choice: WeatherChoice) => void;
     onhelp: (help: Help) => void;
@@ -45,6 +47,9 @@
   <h2>Paused</h2>
   <button type="button" class="item" data-first onclick={p.onresume}>Fly on<kbd>P</kbd></button>
   <button type="button" class="item" onclick={p.onagain}>Start again<kbd>R</kbd></button>
+  {#if p.ondebrief}
+    <button type="button" class="item" onclick={p.ondebrief}>The last landing</button>
+  {/if}
   <button type="button" class="item" onclick={p.onsettings}>Settings</button>
   <a class="item" href={`${p.base}handbook/`} target="_blank">Handbook</a>
   <button type="button" class="item" onclick={p.onend}>End the flight</button>

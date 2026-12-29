@@ -210,7 +210,7 @@
     {@const b = map.axes[t.id]}
     <div class="row">
       <span class="name">{t.name}</span>
-      <span class="bar" class:lever={AXIS_TASKS[t.id] === 'lever'} aria-hidden="true">
+      <span class={['bar', AXIS_TASKS[t.id] === 'lever' && 'lever']} aria-hidden="true">
         {#if live[t.id] !== undefined}
           <i
             style:left="{AXIS_TASKS[t.id] === 'lever' ? live[t.id]! * 100 : 50 + live[t.id]! * 50}%"

@@ -6,6 +6,7 @@
     type FlightPlan,
     minutesOf,
     readPlan,
+    runwayOf,
     spotOf,
     startOf,
     wayBetween,
@@ -23,7 +24,7 @@
     type ViewSettings,
   } from '../camera/settings.ts';
   import { CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
-  import { HOURS, NOW, timeOf } from '../data/hours.ts';
+  import { HOURS, timeOf } from '../data/hours.ts';
   import { SKY_LIST } from '../data/skies.ts';
   import { load, save } from '../platform/store.ts';
   import { readSwitches, type Switches } from '../platform/switches.ts';
@@ -31,7 +32,13 @@
   import { askLive } from '../world/live-weather.ts';
   import { fromOwn, readChoice, type WeatherChoice } from '../world/own-weather.ts';
   import { SKIES, type Weather } from '../world/weather.ts';
+  import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
+  import type { Landed } from '../game/flight-watch.ts';
+  import { scoreLanding } from '../game/landing.ts';
+  import { flightsOf, join, readEntry } from '../game/logbook.ts';
+  import { allFlights } from '../platform/records.ts';
   import CheckPanel from './Checklist.svelte';
+  import Debrief from './Debrief.svelte';
   import FailurePanel from './Failures.svelte';
   import Home from './Home.svelte';
   import Loading from './Loading.svelte';
@@ -47,7 +54,8 @@
   import StationPanel from './Stations.svelte';
   import WeatherPicker from './Weather.svelte';
 
-  type Screen = 'home' | 'setup' | 'settings' | 'loading' | 'flight' | 'report' | 'message';
+  type Screen =
+    'home' | 'setup' | 'settings' | 'loading' | 'flight' | 'debrief' | 'report' | 'message';
 
   let { begin }: { begin: 'home' | 'setup' } = $props();
 
@@ -110,6 +118,14 @@
   let levers = $state<boolean | null>(null);
   let told = $state(false);
   let telling = 0;
+  /** The last landing of this flight, and whether its news is still on the screen. */
+  let landed = $state.raw<Landed | null>(null);
+  let newLanding = $state(false);
+  let fading = 0;
+  let seen = false;
+  let best = $state<number | null>(null);
+  let debrief = $state<Debrief>();
+  const points = $derived(landed && scoreLanding(landed.landing, CARDINAL_LANDING));
 
   const paused = $derived(screen === 'flight' && !!hud?.paused && !hud.over);
   const ended = $derived(screen === 'flight' && !!hud?.over);
@@ -266,7 +282,10 @@
     if (moving) return stage?.stop();
     if (screen === 'setup') void toHome();
     else if (screen === 'settings') leaveSettings();
-    else if (paused) simulator?.pause(false);
+    else if (screen === 'debrief') {
+      if (hud?.over) void end();
+      else intoFlight();
+    } else if (paused) simulator?.pause(false);
   }
 
   let settingsFrom: 'home' | 'flight' = 'home';
@@ -277,6 +296,80 @@
   }
   function leaveSettings() {
     void show(settingsFrom);
+  }
+
+  // ---- After a landing ---------------------------------------------------------------------------
+
+  function hasLanded(l: Landed) {
+    landed = l;
+    newLanding = true;
+    seen = false;
+    clearTimeout(fading);
+    fading = window.setTimeout(() => (newLanding = false), l.landing.go ? 8000 : 20_000);
+  }
+
+  /** Points of the best landing with the same help before this one. */
+  async function bestBefore(l: Landed): Promise<number | null> {
+    const raw = await allFlights().catch(() => []);
+    const flights = flightsOf(join(raw.flatMap((r) => readEntry(r) ?? [])));
+    const own = simulator?.landings.map((x) => x.landing) ?? [];
+    const others = flights
+      .flatMap((f) => f.landings)
+      .concat(own.slice(0, -1))
+      // The present flight is in the logbook already.
+      .filter((x) => x.help === l.landing.help && !same(x, l.landing));
+    const all = others.flatMap((x) => scoreLanding(x, CARDINAL_LANDING)?.total ?? []);
+    return all.length ? Math.max(...all) : null;
+  }
+  const same = (a: Landed['landing'], b: Landed['landing']) =>
+    a.t === b.t && a.past === b.past && a.sink === b.sink;
+
+  async function openDebrief() {
+    if (!landed || !simulator) return;
+    simulator.pause(true);
+    document.exitPointerLock?.();
+    seen = true;
+    newLanding = false;
+    best = null;
+    void bestBefore(landed).then((b) => (best = b));
+    maps++;
+    await show('debrief');
+    openMap(true);
+  }
+
+  /** From the debrief back into the aircraft. */
+  function intoFlight() {
+    stage?.close();
+    screen = 'flight';
+    (document.activeElement as HTMLElement | null)?.blur();
+    simulator?.pause(false);
+  }
+  function flyAgain() {
+    const strip = landed?.strip;
+    if (!strip || !simulator) return;
+    landed = null;
+    plan = { ...plan, to: null };
+    simulator.approach(strip);
+    intoFlight();
+  }
+
+  function showLanding() {
+    const r = stage?.relief;
+    if (!r || !landed) return;
+    const w = skyOfChoice(weather);
+    r.light(lightAt(simulator?.time ?? timeOf(hour), w.cover, w.fog), true);
+    r.craft.show = 0;
+    const s = landed.strip;
+    if (!s) {
+      const { latDeg, lonDeg } = simulator!.place;
+      Object.assign(r.craft, { ...r.at(latDeg, lonDeg), h: 0, show: 1 });
+      void stage!.travel({ ...r.at(latDeg, lonDeg), h: 0, dist: 9000, tilt: 40 }, 1.6);
+      return;
+    }
+    const a = spotOf(s.airport)!;
+    void r.near(0, a.id.toLowerCase(), r.at(a.lat, a.lon));
+    stage!.showLanding(landed, { right: size.w > 720 ? 300 * scale : 0 });
+    debrief?.tell();
   }
 
   // ---- Choices ------------------------------------------------------------------------------------
@@ -362,6 +455,8 @@
     hud = null;
     credited = changing = false;
     map = levers = null;
+    landed = null;
+    newLanding = false;
     stats = switches.stats;
     flight++;
     void show('loading');
@@ -386,7 +481,13 @@
           canvas!,
           switches,
           {
-            ...{ start, name: from.id, fall: down },
+            ...{ start, fall: down },
+            plan: {
+              from: from.id,
+              runway: runwayOf(plan, windOf(sky))?.name ?? null,
+              to: plan.to,
+            },
+            sky: weather.source === 'preset' ? weather.id : weather.source,
             timeUtc: timeOf(hour),
             mouse: prefs.mouse,
             help: { ...$state.snapshot(prefs.help) },
@@ -411,6 +512,7 @@
               if (stage?.ready && !falling) stage.relief!.reveal(0.3 + share * 5.4);
             },
             ready: ok,
+            landed: hasLanded,
             report: (r) => {
               report = r;
               screen = 'report';
@@ -505,8 +607,15 @@
     changing = false;
   }
 
+  /** From the pause: first what the last landing was like, then back to the map. */
+  function endFlight() {
+    if (landed && !seen) void openDebrief();
+    else void end();
+  }
+
   /** The flight is over: back to the map. */
   async function end() {
+    landed = null;
     drop();
     flight++;
     maps++;
@@ -523,6 +632,8 @@
       base,
       () => {
         if (screen === 'setup' && stage?.relief) pins?.place(stage.relief, size.w, size.h);
+        const strip = landed?.strip;
+        if (screen === 'debrief' && strip) debrief?.place((m) => stage!.screenOf(strip, m));
       },
       calm,
     );
@@ -530,6 +641,10 @@
     void mine.open().then(() => {
       if (mine !== stage || mine.failed) return;
       shine(true);
+      if (shown && screen === 'debrief') {
+        mine.run(true);
+        return showLanding();
+      }
       if (!shown || screen !== 'setup') return;
       mine.swing = true;
       Object.assign(mine.relief!.pose, { dist: 125_000, tilt: 58 });
@@ -579,6 +694,10 @@
       e.stopImmediatePropagation();
     }
     if (paused) return;
+    if (e.code === 'Enter' && newLanding && !changing) {
+      e.preventDefault();
+      return void openDebrief();
+    }
     if (e.code === 'KeyJ') openWeather(!changing);
     if (e.code === 'KeyU') {
       pickLook(view.look === 'cinematic' ? 'natural' : 'cinematic');
@@ -675,11 +794,14 @@
   {#key flight}
     <canvas
       bind:this={canvas}
-      class="world"
-      class:unseen={screen !== 'flight' &&
-        screen !== 'report' &&
-        !falling &&
-        !(screen === 'settings' && hud)}
+      class={[
+        'world',
+        screen !== 'flight' &&
+          screen !== 'report' &&
+          !falling &&
+          !(screen === 'settings' && hud) &&
+          'unseen',
+      ]}
     ></canvas>
   {/key}
   <!-- A canvas whose drawing was given back cannot be used again. -->
@@ -696,8 +818,7 @@
   {#if screen === 'home' || (screen === 'settings' && !hud) || moving || begin === 'home'}
     <video
       bind:this={film}
-      class="film"
-      class:away={screen !== 'home' && !(screen === 'settings' && !hud) && !moving}
+      class={['film', screen !== 'home' && !(screen === 'settings' && !hud) && !moving && 'away']}
       src={`${base}home/bay.mp4`}
       poster={`${base}home/bay.avif`}
       preload={begin === 'home' ? 'auto' : 'none'}
@@ -804,6 +925,20 @@
     {/if}
   </div>
 
+  {#if screen === 'debrief' && landed}
+    <Debrief
+      bind:this={debrief}
+      {landed}
+      {best}
+      units={prefs.units}
+      open={!!hud && !hud.over}
+      onmoment={(m) => landed?.strip && stage?.standOn(landed.strip, m)}
+      onagain={flyAgain}
+      onflyon={intoFlight}
+      ondone={end}
+    />
+  {/if}
+
   {#if screen === 'flight' && effects?.bars}
     <div class="bars" aria-hidden="true"></div>
   {/if}
@@ -872,6 +1007,21 @@
           {#if news && (changing || fresh)}<p>{news}</p>{/if}
         </div>
       {/if}
+      {#if newLanding && landed && !paused && !ended && !changing}
+        <div class="landed panel" role="status">
+          {#if points}
+            <b>{points.total}</b>
+            <p>
+              points at {spotOf(landed.landing.airport)?.name}, runway {landed.landing.runway}
+              <span><kbd>Enter</kbd> shows how it was</span>
+            </p>
+          {:else}
+            <p>
+              Down in one piece, but beside a runway <span><kbd>Enter</kbd> shows how it was</span>
+            </p>
+          {/if}
+        </div>
+      {/if}
       {#if changing && !paused}
         <div class="quick panel scrolls" data-layer>
           <div class="tabs" role="group" aria-label="What to change">
@@ -899,7 +1049,8 @@
           onresume={() => simulator?.pause(false)}
           onagain={() => simulator?.again()}
           onsettings={openSettings}
-          onend={end}
+          onend={endFlight}
+          ondebrief={landed ? () => void openDebrief() : null}
           onhour={setHour}
           onweather={setWeather}
           onhelp={(help) => setPrefs({ help })}
@@ -1069,6 +1220,36 @@
     background: var(--bad);
     color: #fff;
     font-size: 21px;
+  }
+  .landed {
+    position: absolute;
+    bottom: 118px;
+    left: 50%;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    padding: 10px 22px 12px;
+    line-height: 1.35;
+    white-space: nowrap;
+    translate: -50% 0;
+  }
+  .landed b {
+    font-size: 42px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    line-height: 1;
+  }
+  .landed span {
+    display: block;
+    color: var(--soft);
+    font-size: 15px;
+  }
+  .landed kbd {
+    padding: 0 6px 1px;
+    border: 1px solid #fff8ec59;
+    border-radius: 5px;
+    font: inherit;
+    font-weight: 600;
   }
   .quick {
     position: absolute;

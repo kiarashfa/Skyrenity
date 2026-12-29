@@ -444,6 +444,64 @@ export class Relief {
     this.bow = { group, way: curve, flyer };
   }
 
+  /** A flown way as a line with a curtain down to the ground, and the way it should have been. */
+  trail(
+    flown: readonly MapPoint[],
+    ideal: readonly MapPoint[],
+    /** Corners of the runway, one after the other. */
+    runway: readonly [MapPoint, MapPoint, MapPoint, MapPoint],
+  ): void {
+    this.clearTrail();
+    if (flown.length < 4 || !this.ready) return;
+    const group = new THREE.Group();
+    const part = (g: THREE.BufferGeometry, color: string, opacity: number) => {
+      const paint = { color, opacity, transparent: true, depthWrite: false };
+      const m = new THREE.Mesh(
+        g,
+        new THREE.MeshBasicMaterial({ ...paint, side: THREE.DoubleSide }),
+      );
+      m.renderOrder = 8;
+      m.frustumCulled = false;
+      group.add(m);
+    };
+    const line = (points: readonly MapPoint[], thick: number) => {
+      const curve = new THREE.CatmullRomCurve3(points.map((p) => this.point(p)));
+      return new THREE.TubeGeometry(curve, points.length * 2, thick * this.unit(points[0]!.v), 6);
+    };
+    const wall: number[] = [];
+    flown.forEach((p, k) => {
+      if (!k) return;
+      const [a, b] = [this.point(flown[k - 1]!), this.point(p)];
+      const [c, d] = [flown[k - 1]!, p].map(({ u, v }) => this.point({ u, v })) as [
+        THREE.Vector3,
+        THREE.Vector3,
+      ];
+      for (const q of [a, c, b, b, c, d]) wall.push(q.x, q.y, q.z);
+    });
+    const curtain = new THREE.BufferGeometry();
+    curtain.setAttribute('position', new THREE.Float32BufferAttribute(wall, 3));
+    const [a, b, c, d] = runway.map((p) => this.point(p)) as THREE.Vector3[];
+    const field = new THREE.BufferGeometry().setFromPoints([a!, b!, c!, a!, c!, d!]);
+    part(field, '#fff8ec', 0.5);
+    part(curtain, '#ffcf87', 0.2);
+    part(line(flown, 9), '#ffcf87', 1);
+    if (ideal.length > 1) part(line(ideal, 4), '#ffffff', 0.9);
+    this.scene.add(group);
+    this.flown = group;
+  }
+  private flown: THREE.Group | null = null;
+
+  private clearTrail(): void {
+    if (!this.flown) return;
+    this.scene.remove(this.flown);
+    this.flown.traverse((m) => {
+      if (!(m instanceof THREE.Mesh)) return;
+      (m.geometry as THREE.BufferGeometry).dispose();
+      (m.material as THREE.Material).dispose();
+    });
+    this.flown = null;
+  }
+
   /** Middle of the bow on the screen, or null. */
   get top(): { x: number; y: number } | null {
     return this.bow && this.onScreen(this.bow.way.getPoint(0.5));
@@ -555,6 +613,7 @@ export class Relief {
     this.disposed = true;
     this.ready = false;
     this.route(null, null);
+    this.clearTrail();
     this.scene.traverse((m) => {
       if (!(m instanceof THREE.Mesh)) return;
       (m.geometry as THREE.BufferGeometry).dispose();

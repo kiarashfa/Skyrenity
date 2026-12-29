@@ -43,19 +43,21 @@
     >
     <button
       type="button"
-      class:on={over === 'settings'}
+      class={[over === 'settings' && 'on']}
       disabled={!live}
       onclick={onsettings}
       {...pick('settings')}
     >
       Settings
     </button>
-    <a href={`${base}handbook/`} class:on={over === 'handbook'} {...pick('handbook')}>Handbook</a>
-    <a href={`${base}about/`} class:on={over === 'about'} {...pick('about')}>About</a>
+    <a href={`${base}handbook/`} class={[over === 'handbook' && 'on']} {...pick('handbook')}
+      >Handbook</a
+    >
+    <a href={`${base}about/`} class={[over === 'about' && 'on']} {...pick('about')}>About</a>
   </nav>
   <p class="text">{TEXTS[over]}</p>
   <p class="computer">Flying needs a computer with a keyboard, and Chrome or Edge.</p>
-  <p class="map" class:here={share >= 1} class:waiting role="status">
+  <p class={['map', share >= 1 && 'here']} class:waiting role="status">
     <i style:--part={share}></i>
     {share < 1 ? 'Getting the map ready' : ''}
   </p>

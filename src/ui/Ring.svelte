@@ -142,7 +142,7 @@
         <rect x="510" y="40" width="420" height="130" fill="url(#ring-fade)" stroke="none" />
       </mask>
     </defs>
-    <g class:off={!scales}>
+    <g class={[!scales && 'off']}>
       <path d={arc(-116, -64) + ticks(-116, -64)} opacity="0.75" />
       <path d={arc(116, 64) + ticks(116, 64)} opacity="0.75" />
       {#if best}<path d={arc(best[0]!, best[1]!, R - 6)} stroke="#8fe0a8" stroke-width="6" />{/if}
@@ -156,7 +156,7 @@
       <path bind:this={high} d={inner} class="amber" />
       <path bind:this={climb} stroke="#ffcf87" stroke-width="5" />
     </g>
-    <g class:off={step < 2}>
+    <g class={[step < 2 && 'off']}>
       <g mask="url(#ring-mask)">
         <path d={arc(-26, 26)} opacity="0.75" />
         <g bind:this={card} class="card">
@@ -185,16 +185,18 @@
 
   <div class={['block', 'left', step < 1 && 'off']}>
     <b bind:this={speed}></b><span>{metric ? 'km/h' : 'kt'}</span>
-    <p class:off={!(step > 3 || soon('power'))}>Power <b>{nice(hud.power * 100)}%</b></p>
-    <p class:off={!(step > 3 || (step > 1 && hud.flapsDeg > 1) || soon('flaps'))}>
+    <p class={[!(step > 3 || soon('power')) && 'off']}>Power <b>{nice(hud.power * 100)}%</b></p>
+    <p class={[!(step > 3 || (step > 1 && hud.flapsDeg > 1) || soon('flaps')) && 'off']}>
       Flaps <b>{nice(hud.flapsDeg)}°</b>
     </p>
-    <p class:off={!(step > 3 || soon('trim'))}>Trim <b>{trim}</b></p>
+    <p class={[!(step > 3 || soon('trim')) && 'off']}>Trim <b>{trim}</b></p>
   </div>
   <div class={['block', 'right', step < 1 && 'off']}>
     <b bind:this={height}></b><span>{metric ? 'm' : 'ft'}</span>
-    <p class:off={!(step > 3 || (step > 1 && Math.abs(hud.climbFpm) > 250))}><b>{rate}</b></p>
-    <p class:off={step < 4}>
+    <p class={[!(step > 3 || (step > 1 && Math.abs(hud.climbFpm) > 250)) && 'off']}>
+      <b>{rate}</b>
+    </p>
+    <p class={[step < 4 && 'off']}>
       <svg
         class="wind"
         viewBox="0 0 16 16"
@@ -206,7 +208,7 @@
       <b>{nice(hud.windKt * kmh)}</b>
       {metric ? 'km/h' : 'kt'} wind
     </p>
-    <p class:off={step < 4}><b>{nice(Math.round(hud.rpm / 10) * 10)}</b> rpm</p>
+    <p class={[step < 4 && 'off']}><b>{nice(Math.round(hud.rpm / 10) * 10)}</b> rpm</p>
   </div>
 </div>
 
@@ -236,7 +238,7 @@
   <div class={['step', 'panel', told && 'on']} role="status">
     {#if told}
       <span aria-hidden="true">
-        {#each STEPS.slice(1) as s, k (s)}<i class:on={k < step}></i>{/each}
+        {#each STEPS.slice(1) as s, k (s)}<i class={[k < step && 'on']}></i>{/each}
       </span>
       {STEPS[step]}
     {/if}

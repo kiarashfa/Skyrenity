@@ -49,6 +49,11 @@ import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
 import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/help.ts';
 import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
 import { FlightRecorder } from '../sim/flight/recorder.ts';
+import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
+import { FlightWatch, type Landed } from '../game/flight-watch.ts';
+import { fromStrip, pathAbove, type Strip } from '../game/runways.ts';
+import { FlightLog } from './flight-log.ts';
+import { approachTo, STRIPS } from './flight-plan.ts';
 import { Avionics } from '../sim/nav/avionics.ts';
 import type { Ils, Vor } from '../sim/nav/stations.ts';
 import { geoOf, NM, wayTo } from '../sim/nav/waves.ts';
@@ -250,6 +255,24 @@ export class Simulator {
   private pads!: Gamepads;
   private devices!: Devices;
   private readonly recorder = new FlightRecorder();
+  private readonly watch = new FlightWatch(
+    STRIPS,
+    CARDINAL_LANDING,
+    { kg: AIRCRAFT.mass.maxKg, flaps: AIRCRAFT.controls.flapsMax },
+    () => helpName(this.assist.help),
+    (l) => {
+      this.log.write('open');
+      this.on.landed(l);
+    },
+  );
+  private readonly log = new FlightLog(this.watch, () => ({
+    fuel: Math.max(0, this.fuelAtStart - this.fuelNow),
+    night: Math.round(this.night),
+    help: helpName(this.assist.help),
+  }));
+  private fuelAtStart = 0;
+  /** Seconds of night in the air. */
+  private night = 0;
   /** Where the mouse points: heading and angle of climb, rad. */
   private readonly aim = { heading: 0, climb: 0 };
   /** The mouse as a yoke, when nobody holds the aircraft for the pilot: right and back positive. */
@@ -355,8 +378,8 @@ export class Simulator {
     private readonly switches: Switches,
     private readonly begin: {
       start: Start;
-      /** Name of the start, for the recorder. */
-      name: string;
+      /** Where it begins and where it goes, for the logbook. */
+      plan: { from: string; runway: string | null; to: string | null };
       /** The camera comes down from the map: nothing is drawn until `fall` is called. */
       fall: boolean;
       timeUtc: number;
@@ -365,6 +388,8 @@ export class Simulator {
       /** The sky to begin with; `live` keeps it like the weather outside. */
       weather: Weather;
       live: boolean;
+      /** Name of that sky. */
+      sky: string;
       /** Engine off and everything dark, when the flight begins on the ground. */
       cold: boolean;
     },
@@ -381,6 +406,8 @@ export class Simulator {
       /** What the display outside the cockpit shows, for every picture. */
       gauge: (g: Gauge) => void;
       ready: () => void;
+      /** A landing is over: the aircraft taxis, or it has taken off again. */
+      landed: (l: Landed) => void;
       report: (r: BenchReport) => void;
       lost: () => void;
     },
@@ -582,6 +609,7 @@ export class Simulator {
       },
     );
     this.watcher.observe(this.canvas);
+    window.addEventListener('pagehide', this.leave);
     this.updateSun();
     this.world = new LiveWorld(this.view.terrain.ground, this.airports.near, this.view);
     this.setPressure(this.view.weather.pressureHpa * 100);
@@ -631,6 +659,9 @@ export class Simulator {
   }
   private shaking = 0;
   private readonly shake = new Shake();
+
+  /** Whoever closes the page keeps the flight in the logbook. */
+  private readonly leave = () => this.log.write(this.ending);
 
   /** Middle of the flight, for asking about the weather there. */
   get place(): { latDeg: number; lonDeg: number } {
@@ -817,6 +848,30 @@ export class Simulator {
     this.publish();
   }
 
+  /** Every landing since the start, the latest last. */
+  get landings(): readonly Landed[] {
+    return this.watch.landings;
+  }
+
+  /** Flies the approach to a runway once more, at once: the ground around it is still here. */
+  approach(strip: Strip): void {
+    // Where hills stand before the runway, the way is shorter.
+    const free = (way: number) => {
+      for (let past = -way; past < -500; past += 150) {
+        const above = pathAbove(past, strip.length);
+        const at = fromStrip(strip, { past, side: 0, above });
+        // Close to the runway the way is low by itself.
+        if (at.height - this.world.groundHeight(at) < Math.min(50, above * 0.6)) return false;
+      }
+      return true;
+    };
+    const way = [3400, 2600, 1900, 1300].find(free) ?? 1300;
+    this.begin.start = approachTo(strip, way);
+    this.begin.plan = { from: strip.airport, runway: strip.name, to: null };
+    this.begin.cold = false;
+    this.again();
+  }
+
   again(): void {
     if (!this.fixed) this.restart();
     this.publish();
@@ -853,6 +908,9 @@ export class Simulator {
   }
 
   /** Runs the clock forward or back to another time. */
+  get time(): number {
+    return this.timeUtc;
+  }
   setTime(utc: number): void {
     // Whole days pass at once, and the rest goes the short way.
     const days = Math.round((utc - this.timeUtc) / DAY) * DAY;
@@ -948,8 +1006,22 @@ export class Simulator {
     aim.climb = limit(aim.climb, 35 * DEG);
   }
 
+  private get fuelNow(): number {
+    const { leftKg, rightKg } = this.systems.fuel;
+    return leftKg + rightKg;
+  }
+
+  /** How this flight ends in the logbook. */
+  private get ending(): 'crashed' | 'landed' | 'left' {
+    if (this.over) return 'crashed';
+    const { landings } = this.watch;
+    const down = this.model?.wheels.some((w) => w.onGround);
+    return down && landings.length && !landings.at(-1)!.landing.go ? 'landed' : 'left';
+  }
+
   /** Puts the aircraft back where the flight began, ready to go. */
   private restart(): void {
+    this.log.close(this.ending);
     const { model, assist, wish } = this;
     const { at, heading, flying } = this.begin.start;
     Object.assign(wish, noWishes());
@@ -1018,7 +1090,14 @@ export class Simulator {
     if (!flying) wish.propeller = wish.cowlFlaps = 1;
     this.aimAhead();
     this.cabin.reset(model);
-    this.recorder.note('start', `${this.begin.name}, ${helpName(assist.help)}`);
+    this.watch.reset();
+    this.night = 0;
+    this.fuelAtStart = this.fuelNow;
+    this.log.begin({
+      ...{ aircraft: AIRCRAFT.id, ...this.begin.plan, air: flying !== null },
+      ...{ hour: this.timeUtc, sky: this.begin.sky, help: helpName(assist.help) },
+    });
+    this.recorder.note('start', `${this.begin.plan.from}, ${helpName(assist.help)}`);
   }
 
   private fly(dt: number): void {
@@ -1075,6 +1154,7 @@ export class Simulator {
       assist.update(model, wish, STEP);
       model.step(assist.controls, STEP);
       this.recorder.step(model, wish, STEP);
+      this.watch.step(model, wish.throttle, STEP);
       this.moveHead();
       this.now = { at: { ...model.position }, attitude: model.attitude };
       const wet = model.heightOverGround < 3 && this.world.surface(model.position) === 'water';
@@ -1085,6 +1165,8 @@ export class Simulator {
     this.runSystems(dt);
     if (this.over) {
       this.owed = 0;
+      this.watch.stop();
+      this.log.write('crashed');
       this.recorder.note('end', this.over);
     }
   }
@@ -1473,6 +1555,8 @@ export class Simulator {
       // With the engine running, the lists about starting it are behind.
       const { index } = this.checklists;
       if (index < 2 && this.systems.running && !this.startUp.busy) this.checklists.go(2);
+      if (this.view.isDark && !still && !this.model.wheels.some((w) => w.onGround))
+        this.night += 0.13;
       if (this.checking) {
         this.check = this.checklists.update(this.checkState(), !this.assist.help.engine, 0.13);
       }
@@ -2036,6 +2120,8 @@ export class Simulator {
 
   dispose(): void {
     this.stopTelling();
+    if (!this.disposed) this.log.close(this.ending);
+    window.removeEventListener('pagehide', this.leave);
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.watcher.disconnect();

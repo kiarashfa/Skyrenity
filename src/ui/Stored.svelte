@@ -1,12 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { flightsOf, readEntry } from '../game/logbook.ts';
+  import { allFlights, removeFlights } from '../platform/records.ts';
   import { removePack, type StoredPack, storedPacks } from '../platform/data-store.ts';
   import { PACKS } from '../platform/packs.ts';
 
   let packs = $state<StoredPack[]>([]);
+  let flights = $state<string[]>([]);
+  /** Asked once more, because flights cannot be loaded again. */
+  let sure = $state(false);
   const day = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric' });
 
   async function look() {
+    const raw = await allFlights().catch(() => []);
+    flights = flightsOf(raw.flatMap((r) => readEntry(r) ?? [])).map((f) => f.id);
     packs = (await storedPacks().catch(() => [])).filter((p) => p.files > 0);
   }
 
@@ -15,9 +22,31 @@
     await look();
   }
 
+  async function removeAll() {
+    if (!sure) return void (sure = true);
+    sure = false;
+    await removeFlights(flights).catch(() => {});
+    await look();
+  }
   onMount(look);
 </script>
 
+{#if flights.length}
+  <fieldset>
+    <legend>Your flights</legend>
+    <div class="pack">
+      <span>
+        <b>{flights.length === 1 ? 'One flight' : `${flights.length} flights`}</b>
+        <small
+          >{sure
+            ? 'They cannot be brought back.'
+            : 'With every landing, in this browser only'}</small
+        >
+      </span>
+      <button type="button" onclick={removeAll}>{sure ? 'Remove for good' : 'Remove'}</button>
+    </div>
+  </fieldset>
+{/if}
 {#if packs.length}
   <fieldset>
     <legend>Kept on this computer</legend>
@@ -33,7 +62,7 @@
       </div>
     {/each}
     <p class="aside">
-      What you have flown over loads faster next time and works without a connection. Saved flights
+      What you have flown over loads faster next time and works without a connection. Your flights
       and settings are not touched.
     </p>
   </fieldset>

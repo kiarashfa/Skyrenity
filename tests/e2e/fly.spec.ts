@@ -132,6 +132,40 @@ test('stored regions are listed and can be removed', async ({ page }) => {
   expect(names).not.toContain('skyrenity-data/bay');
 });
 
+test('kept flights are counted, and removed only after a second question', async ({ page }) => {
+  await page.goto('./about/');
+  await page.evaluate(async () => {
+    const flight = { version: 1, from: 'KSFO', landings: [], began: 1, written: 2 };
+    const sums = { seconds: 60, aloft: 50, meters: 1, highest: 1, fastest: 1 };
+    await new Promise<void>((ok) => {
+      const r = indexedDB.open('skyrenity-save', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('flights', { keyPath: 'id' });
+      r.onsuccess = () => {
+        const t = r.result.transaction('flights', 'readwrite');
+        for (const id of ['a', 'b']) t.objectStore('flights').put({ id, ...flight, ...sums });
+        t.oncomplete = () => {
+          r.result.close();
+          ok();
+        };
+      };
+    });
+  });
+  await page.goto('./');
+  await button(page, 'Settings').click();
+  await button(page, 'Saved data').click();
+  const flights = page.getByRole('group', { name: 'Your flights' });
+  await expect(flights).toContainText('2 flights');
+  await flights.getByRole('button', { name: 'Remove' }).click();
+  await expect(flights).toContainText('cannot be brought back');
+  await flights.getByRole('button', { name: 'Remove for good' }).click();
+  await expect(flights).toBeHidden();
+  await page.reload();
+  await button(page, 'Settings').click();
+  await button(page, 'Saved data').click();
+  await expect(page.getByRole('heading', { name: 'Saved data' })).toBeVisible();
+  await expect(flights).toBeHidden();
+});
+
 test('a sky is chosen, changed by hand and kept for the next visit', async ({ page }) => {
   await ready(page);
   await button(page, 'Weather').click();

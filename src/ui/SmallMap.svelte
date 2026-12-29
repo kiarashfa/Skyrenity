@@ -47,7 +47,7 @@
   });
 </script>
 
-<div class="small" class:dark={hud.dark}>
+<div class={['small', hud.dark && 'dark']}>
   <canvas bind:this={canvas} width={SIZE * 2} height={SIZE * 2} aria-hidden="true"></canvas>
   <svg viewBox="-16 -16 32 32" aria-hidden="true">
     <path

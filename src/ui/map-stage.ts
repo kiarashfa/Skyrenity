@@ -2,6 +2,8 @@ import { spotOf, wayBetween } from '../app/flight-plan.ts';
 import { FALL, fallAt, mapShare, RISE, riseAt, type Sight } from '../camera/ways.ts';
 import { REGION, REGION_FILES } from '../data/map/index.ts';
 import { type MapLight, type MapPose, type MapPoint, Relief } from '../render/map/relief.ts';
+import type { Landed, Moment } from '../game/flight-watch.ts';
+import { fromStrip, pathAbove, type Strip } from '../game/runways.ts';
 import { DEG } from '../sim/math/geo.ts';
 import { sunDirection } from '../world/sun.ts';
 
@@ -271,6 +273,60 @@ export class MapStage {
         return t >= FALL.seconds;
       };
     });
+  }
+
+  /** Heights along an approach are drawn larger, so that a few feet can be seen. */
+  private drawn(strip: Strip, w: Pick<Moment, 'past' | 'side' | 'above'>): MapPoint {
+    const p = fromStrip(strip, { ...w, above: 0 });
+    const r = this.relief!;
+    const at = r.at(p.lat / DEG, p.lon / DEG);
+    return { ...at, h: Math.max(p.height, r.ground(at.u, at.v)) + 4 + Math.max(0, w.above) * 2.1 };
+  }
+
+  /** Shows an approach from its side, with the way as it should have been. */
+  showLanding({ strip, way }: Landed, room: { right: number }): void {
+    const r = this.relief;
+    if (!r?.ready || !strip || way.length < 4) return;
+    const look = { air: 0.28, dim: 0, tall: 1.6 };
+    Object.assign(r, look);
+    r.route(null, null);
+    r.trail(
+      way.map((w) => this.drawn(strip, w)),
+      way
+        .filter((w) => pathAbove(w.past, strip.length) > 0)
+        .map(({ past }) =>
+          this.drawn(strip, { past, side: 0, above: pathAbove(past, strip.length) }),
+        ),
+      [
+        [0, -0.5],
+        [strip.length, -0.5],
+        [strip.length, 0.5],
+        [0, 0.5],
+      ].map(([past, side]) =>
+        this.drawn(strip, { past: past!, side: side! * strip.width, above: 0 }),
+      ) as [MapPoint, MapPoint, MapPoint, MapPoint],
+    );
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    const wide = Math.max(1, 1.5 / (w / Math.max(1, h)));
+    const from = Math.max(-4100, way[0]!.past);
+    const to = way.at(-1)!.past;
+    const middle = this.drawn(strip, { past: (from + to) / 2, side: 0, above: 0 });
+    const turn = strip.course / DEG - 84;
+    const dist = Math.max(5200, (to - from) * 1.95) * wide;
+    const pose = { ...middle, dist, turn, tilt: 22, fov: 32, sx: room.right / 2, sy: -h * 0.02 };
+    Object.assign(r.pose, { ...pose, dist: dist * 1.8, tilt: 38, turn: turn - 14 });
+    void this.travel(pose, 2.2, look);
+  }
+
+  /** Puts the aircraft on a moment of the approach. */
+  standOn(strip: Strip, w: Moment): void {
+    if (this.relief)
+      Object.assign(this.relief.craft, { ...this.drawn(strip, w), turn: w.turn, show: 1 });
+  }
+
+  /** Place on the screen of a moment of the approach. */
+  screenOf(strip: Strip, w: Moment): { x: number; y: number } {
+    return this.relief!.project(this.drawn(strip, w));
   }
 
   /** Where the camera stands to show a flight. `room` is the part of the window left for the map, pixels. */

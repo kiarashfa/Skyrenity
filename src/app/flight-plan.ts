@@ -1,4 +1,5 @@
 import { type Airport, REGION, type RunwayEnd } from '../data/map/index.ts';
+import { fromStrip, pathAbove, SLOPE, type Strip } from '../game/runways.ts';
 import { DEG, geoDeg } from '../sim/math/geo.ts';
 import { windFrom } from '../world/air-flow.ts';
 import { KNOT, type Weather } from '../world/weather.ts';
@@ -148,5 +149,40 @@ export function readPlan(stored: unknown): FlightPlan {
     from,
     runway: ends.find((n) => n === p.runway) ?? null,
     to: to?.airport && to.id !== from ? to.id : null,
+  };
+}
+
+/** Every direction of landing in the region, from the threshold on. */
+export const STRIPS: readonly Strip[] = REGION.airports.flatMap((a) =>
+  a.runways.flatMap((r) =>
+    r.ends.map((e) => {
+      const strip: Strip = {
+        airport: a.ident,
+        name: e.name,
+        threshold: geoDeg(e.lat, e.lon, e.elevationFt * FT),
+        course: e.course * DEG,
+        length: r.lengthFt * FT,
+        width: r.widthFt * FT,
+      };
+      const past = e.displacedFt * FT;
+      // The far end lies higher or lower, so the threshold lies in between.
+      const other = r.ends.find((x) => x !== e)!;
+      const above = ((other.elevationFt - e.elevationFt) * FT * past) / strip.length;
+      return {
+        ...strip,
+        threshold: fromStrip(strip, { past, side: 0, above }),
+        length: strip.length - past,
+      };
+    }),
+  ),
+);
+
+/** On the way down to a runway, this far before its threshold, with flaps set. */
+export function approachTo(strip: Strip, way = 3400): Start {
+  const at = fromStrip(strip, { past: -way, side: 0, above: pathAbove(-way, strip.length) });
+  return {
+    at,
+    heading: strip.course,
+    flying: { calibrated: 36, climb: -36 * SLOPE, flaps: 0.5 },
   };
 }

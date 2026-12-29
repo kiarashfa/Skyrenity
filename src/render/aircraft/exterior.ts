@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { SPARK_FRAGMENT } from '../lamps/spark.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { SunShadow } from '../sun-shadow.ts';
+import { type CabinTrim, TrimUniforms } from '../cockpit/trim.ts';
+import { FittingPicker, type Fittings } from './fittings.ts';
 import type { ExteriorModel } from './load.ts';
 import { drawPaint, type PaintScheme, type SheetLines } from './paint.ts';
 import {
@@ -14,6 +16,7 @@ import {
   PARTS,
   SKIN_FRAGMENT,
   SKIN_VERTEX,
+  SPOTS,
 } from './shaders.ts';
 
 /** Where the moving parts stand. Angles in rad, rear edge down or right positive. */
@@ -29,9 +32,21 @@ export interface AircraftPose {
   propeller: { angle: number; speed: number };
   /** How far each wheel is pushed up, m, and how far it has rolled, rad: nose, left, right. */
   wheels: { up: number; rolled: number }[];
-  /** Brightness of the position lights and the beacon. */
-  /** Brightness of the position lights, of the red beacon and of the white flashes; landing light on or off. */
-  lamps: { position: number; beacon: number; strobe: number; landing: number };
+  /** Cowl flaps open, 0 to 1. */
+  cowlFlaps: number;
+  /** Where pilot and co-pilot look, right positive. */
+  heads: [number, number];
+  /** Brightness of the position lights, of the red beacon and of the white flashes; landing and taxi light, and the panel. */
+  lamps: {
+    position: number;
+    beacon: number;
+    strobe: number;
+    landing: number;
+    taxi: number;
+    panel: number;
+    /** The moving map is on. */
+    map: number;
+  };
 }
 
 export const restingPose = (): AircraftPose => ({
@@ -43,7 +58,9 @@ export const restingPose = (): AircraftPose => ({
   steer: 0,
   propeller: { angle: 0, speed: 0 },
   wheels: [0, 1, 2].map(() => ({ up: 0, rolled: 0 })),
-  lamps: { position: 0.6, beacon: 0, strobe: 0, landing: 0 },
+  cowlFlaps: 0,
+  heads: [0, 0],
+  lamps: { position: 0.6, beacon: 0, strobe: 0, landing: 0, taxi: 0, panel: 0, map: 0 },
 });
 
 /** The shutter stays open for this long, s. */
@@ -56,6 +73,8 @@ const TAB_SHARE = 0.6;
 const LEG = 0.99;
 
 const TIP = 0.9652;
+/** How far the cowl flaps open, rad. */
+const COWL = 0.27;
 
 /** The aircraft as seen from outside. It is drawn with three calls: skin, glass and propeller. */
 export class Exterior {
@@ -74,6 +93,13 @@ export class Exterior {
   /** Position lights, beacon, flashes and landing light, as they shine around. */
   private readonly seen = { value: 1 };
   private readonly shining = { value: new THREE.Vector4() };
+  private readonly more = { value: new THREE.Vector4() };
+  private readonly mapLit = { value: 0 };
+  private readonly spots = { value: Array.from({ length: SPOTS }, () => new THREE.Vector4()) };
+  private readonly trim = new TrimUniforms();
+  private readonly fittings: FittingPicker;
+  /** Corners of the skin that are drawn from the seat. */
+  private near: number;
   /** The glow around its lamps, seen from outside. */
   readonly glow: THREE.Points;
   /** Height above the ground, m. */
@@ -84,6 +110,8 @@ export class Exterior {
     uThird: { value: new THREE.Color() },
     uPaint: { value: null as THREE.Texture | null },
   };
+  /** The same points as the skin, all of them, for its shadow. */
+  private readonly shape = new THREE.BufferGeometry();
   private readonly shadowScene = new THREE.Scene();
   private readonly drawnFor = { sun: new THREE.Vector3(9, 9, 9), pose: '' };
 
@@ -97,6 +125,16 @@ export class Exterior {
   ) {
     this.shadow = new SunShadow(1024, 6.2, new THREE.Vector3(0, 0.1, 4.2), reversed);
     const part = { value: this.parts };
+    this.fittings = new FittingPicker(model.skin, model.fittings, model.inside);
+    this.near = model.inside;
+    const lamps = findLamps(model.skin);
+    lamps.forEach((at, k) => {
+      if (at) this.spots.value[k]!.set(at.x, at.y, at.z, 0);
+    });
+    // The skin is left out from the seat, but its shadow falls into the cabin.
+    const shade = this.shape;
+    for (const [name, a] of Object.entries(model.skin.attributes)) shade.setAttribute(name, a);
+    shade.setIndex(model.skin.getIndex());
     const light = {
       ...pick(shared, 'uSky', 'uGray', ...SHADOW_KEYS, ...LIGHT_KEYS),
       uSunColor: shared.uSunHere,
@@ -136,6 +174,12 @@ export class Exterior {
           uShadow: { value: this.shadow.depth },
           uShade: { value: model.shade },
           uInside: this.inside,
+          uCabinSkin: { value: model.parts.indexOf('cabinSkin') },
+          uMore: this.more,
+          uMapLit: this.mapLit,
+          uSpot: this.spots,
+          uSpotColor: { value: SPOT_COLORS },
+          uTrim: this.trim.uTrim,
           uLamps: this.lamps,
           uLampSeen: this.seen,
           uOver: this.over,
@@ -155,11 +199,11 @@ export class Exterior {
       ),
     );
     this.glow = new THREE.Points(
-      lampShape(model.skin),
+      lampShape(lamps, bulbs(model.skin)),
       program(
         CRAFT_LAMP_VERTEX,
         SPARK_FRAGMENT,
-        { ...pick(shared, 'uSpark'), uShining: this.shining },
+        { ...pick(shared, 'uSpark'), uShining: this.shining, uMore: this.more },
         {
           ...blended,
           blendDst: THREE.OneFactor,
@@ -176,11 +220,23 @@ export class Exterior {
 
     const depth = program(DEPTH_VERTEX, 'void main() {}', { uPart: part }, { colorWrite: false });
     this.caster = () => {
-      const m = new THREE.Mesh(model.skin, depth);
+      const m = new THREE.Mesh(shade, depth);
       m.frustumCulled = false;
       return m;
     };
     this.shadowScene.add(this.caster());
+  }
+
+  /** Covers the cabin as it is seen through the windows, with the same trim as from the seat. */
+  retrim(trim: CabinTrim): void {
+    this.trim.set(trim, 0);
+  }
+
+  /** Changes antennas, wheel fairings and what else can be chosen on the outside. */
+  refit(chosen: Fittings): void {
+    this.near = this.fittings.choose(chosen);
+    this.shape.setIndex(this.model.skin.getIndex());
+    this.drawnFor.pose = '';
   }
 
   repaint(scheme: PaintScheme): void {
@@ -211,6 +267,12 @@ export class Exterior {
     turn('aileronRight', p.aileronRight);
     turn('tab', p.tailplane * TAB_SHARE, turn('tailplane', p.tailplane));
     turn('rudder', p.rudder);
+    if ('cowlFlapLeft' in model.hinges) {
+      turn('cowlFlapLeft', p.cowlFlaps * COWL);
+      turn('cowlFlapRight', p.cowlFlaps * COWL);
+      turn('headPilot', -p.heads[0]);
+      turn('headCoPilot', -p.heads[1]);
+    }
     turn('spinner', p.propeller.angle);
     const swept = p.propeller.speed * SHUTTER;
     turn('blades', p.propeller.angle);
@@ -234,6 +296,15 @@ export class Exterior {
     this.seen.value = 0.25 + 0.75 * this.shared.uNight.value;
     this.lamps.value.set(p.lamps.position, p.lamps.beacon);
     this.shining.value.set(p.lamps.position, p.lamps.beacon / 5, p.lamps.strobe, p.lamps.landing);
+    this.more.value.set(p.lamps.strobe, p.lamps.landing, p.lamps.taxi, p.lamps.panel);
+    const night = this.shared.uNight.value;
+    // It is dimmed at night, like the one in the cabin.
+    this.mapLit.value = p.lamps.map * (1.3 - 1.0 * night);
+    const { position, beacon, strobe } = p.lamps;
+    [position, position, position, beacon / 5, strobe, strobe].forEach((v, k) => {
+      this.spots.value[k]!.w = v * night * SPOT_POWER[k]!;
+    });
+    this.model.skin.setDrawRange(0, inside ? this.near : Infinity);
     this.glow.visible = !inside;
     this.inside.value = inside ? 1 : 0;
     this.glass.visible = !inside;
@@ -250,6 +321,7 @@ export class Exterior {
       p.flaps,
       p.tailplane,
       p.rudder,
+      p.cowlFlaps,
       slow,
       ...p.wheels.map((w) => w.up),
     ]
@@ -269,42 +341,73 @@ export class Exterior {
   }
 }
 
-/** Finds the lamps in the shape and puts a point of light just outside of each; white flashes sit at the tips. */
-function lampShape(skin: THREE.BufferGeometry): THREE.BufferGeometry {
+/** Colors of the lamps that shine on the skin, and how strongly: tips, tail, beacon, flashes. */
+const SPOT_COLORS = [
+  new THREE.Color(1, 0.05, 0.02),
+  new THREE.Color(0.05, 1, 0.35),
+  new THREE.Color(1, 0.94, 0.84),
+  new THREE.Color(1, 0.06, 0.03),
+  new THREE.Color(1, 1, 1),
+  new THREE.Color(1, 1, 1),
+];
+const SPOT_POWER = [0.03, 0.03, 0.02, 0.12, 0.6, 0.6];
+
+/** Middle of all points of one kind that lie together. */
+function places(skin: THREE.BufferGeometry, kind: number): { at: THREE.Vector3; n: number }[] {
   const [place, info] = [skin.getAttribute('position'), skin.getAttribute('aInfo')];
-  const found: { kind: number; at: THREE.Vector3; n: number }[] = [];
+  const found: { at: THREE.Vector3; n: number }[] = [];
   const v = new THREE.Vector3();
   for (let k = 0; k < (info?.count ?? 0); k++) {
-    // As the shape numbers them: 4 red, 5 green, 6 white, 7 beacon.
-    const kind = Math.round(info.getY(k)) - 4;
-    if (kind < 0 || kind > 3) continue;
+    if (Math.round(info.getY(k)) !== kind) continue;
     v.fromBufferAttribute(place, k);
-    let f = found.find(
-      (o) => o.kind === kind && o.at.clone().divideScalar(o.n).distanceTo(v) < 0.4,
-    );
-    if (!f) found.push((f = { kind, at: new THREE.Vector3(), n: 0 }));
+    let f = found.find((o) => o.at.clone().divideScalar(o.n).distanceTo(v) < 0.4);
+    if (!f) found.push((f = { at: new THREE.Vector3(), n: 0 }));
     f.at.add(v);
     f.n++;
   }
-  const [places, kinds]: [number[], number[]] = [[], []];
-  const add = (kind: number, x: number, y: number, z: number) => {
-    places.push(x, y, z);
-    kinds.push(kind);
+  for (const f of found) f.at.divideScalar(f.n);
+  return found;
+}
+
+/** Red and green tip, white tail, beacon, left and right flash. The shape numbers its lamps from 4 on. */
+function findLamps(skin: THREE.BufferGeometry): (THREE.Vector3 | null)[] {
+  const tip = (kind: number) => places(skin, kind).find((f) => Math.abs(f.at.x) > 4)?.at ?? null;
+  const one = (kind: number) => places(skin, kind)[0]?.at ?? null;
+  const [red, green, tail, beacon] = [tip(4), tip(5), one(6), one(7)];
+  const flashes = places(skin, 11).map((f) => f.at);
+  const beside = (at: THREE.Vector3 | null) =>
+    at && new THREE.Vector3(at.x + Math.sign(at.x) * 0.05, at.y + 0.02, at.z + 0.12);
+  const flash = (side: number) => {
+    const at = flashes.find((f) => Math.sign(f.x) === side);
+    return at ? new THREE.Vector3(at.x + side * 0.03, at.y, at.z) : beside(side < 0 ? red : green);
   };
-  for (const { kind, at, n } of found) {
-    at.divideScalar(n);
-    const side = Math.sign(at.x);
-    if (kind < 2) {
-      // Only those at the tips of the wings.
-      if (Math.abs(at.x) < 4 || kinds.includes(kind)) continue;
-      add(kind, at.x + side * 0.06, at.y, at.z - 0.04);
-      add(4, at.x + side * 0.05, at.y + 0.02, at.z + 0.12);
-    } else if (kind === 2) add(2, at.x, at.y, at.z + 0.08);
-    else add(3, at.x, at.y + 0.08, at.z);
-  }
-  add(5, 0, -0.3, 0.15);
+  return [
+    red && new THREE.Vector3(red.x - 0.03, red.y, red.z - 0.02),
+    green && new THREE.Vector3(green.x + 0.03, green.y, green.z - 0.02),
+    tail && new THREE.Vector3(tail.x, tail.y, tail.z + 0.06),
+    beacon && new THREE.Vector3(beacon.x, beacon.y + 0.05, beacon.z),
+    flash(-1),
+    flash(1),
+  ];
+}
+
+/** Landing and taxi light in the nose. */
+function bulbs(skin: THREE.BufferGeometry): THREE.Vector3[] {
+  const own = [9, 10].map((kind) => places(skin, kind)[0]?.at);
+  return own.map((at, k) =>
+    at ? new THREE.Vector3(at.x, at.y, at.z - 0.13) : new THREE.Vector3(k * 0.05, -0.3, 0.15),
+  );
+}
+
+/** A point of light for each lamp: 0 red, 1 green, 2 tail, 3 beacon, 4 flash, 5 landing light, 6 taxi light. */
+function lampShape(lamps: (THREE.Vector3 | null)[], nose: THREE.Vector3[]): THREE.BufferGeometry {
+  const list = [...lamps, ...nose].flatMap((at, k) =>
+    at ? [{ at, kind: k > 4 ? k - 1 : k }] : [],
+  );
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(places, 3));
+  const spots = list.flatMap(({ at }) => [at.x, at.y, at.z]);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3));
+  const kinds = list.map((l) => l.kind);
   g.setAttribute('aKind', new THREE.Float32BufferAttribute(kinds, 1));
   return g;
 }

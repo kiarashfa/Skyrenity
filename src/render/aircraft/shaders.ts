@@ -1,10 +1,14 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_LAMPS } from '../lamps/light.ts';
 import { GLSL_SPARK } from '../lamps/spark.ts';
+import { GLSL_TRIM } from '../cockpit/trim.ts';
 import { GLSL_PAINT } from './paint.ts';
 
+/** Lamps that light up the skin around them: both tips, tail, beacon, two flashes. */
+export const SPOTS = 6;
+
 /** Number of parts that can move on their own. */
-export const PARTS = 17;
+export const PARTS = 24;
 
 /** Kinds of surface, as the model files number them. */
 const KINDS = /* glsl */ `
@@ -16,6 +20,10 @@ const int LAMP_RED = 4;
 const int LAMP_GREEN = 5;
 const int LAMP_WHITE = 6;
 const int BEACON = 7;
+const int BLADE = 8;
+const int LANDING = 9;
+const int TAXI = 10;
+const int STROBE = 11;
 `;
 
 /**
@@ -43,6 +51,8 @@ in vec4 aInfo;
 uniform mat4 uPart[${PARTS}];
 uniform mat4 uSunView;
 uniform int uInside;
+/** Number of the part that is the skin around the cabin. */
+uniform int uCabinSkin;
 ${GLSL_CLOUD_SHADOW}
 /** Sunlight left after the clouds; the same all over so small a thing. */
 flat out float vCloud;
@@ -60,8 +70,10 @@ out vec2 vUv;
 flat out ivec4 vInfo;
 void main() {
   vInfo = ivec4(aInfo + 0.5);
+  // The upper bits tell which choice a part belongs to.
+  vInfo.w &= 7;
   // From the seat the cabin has a model of its own, with the frames of its windows.
-  if (uInside == 1 && (vInfo.w == 3 || vInfo.x == ${PARTS - 1})) {
+  if (uInside == 1 && (vInfo.w == 3 || vInfo.x == uCabinSkin)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -103,21 +115,55 @@ uniform vec3 uThird;
 /** Brightness of the position lights and of the beacon. */
 uniform vec2 uLamps;
 uniform float uLampSeen;
+/** Flash, landing light, taxi light; glow of the panel in the cabin. */
+uniform vec4 uMore;
+/** Brightness of the screen of the moving map. */
+uniform float uMapLit;
+/** Places of the lamps on the aircraft, and how strongly each one shines at night. */
+uniform vec4 uSpot[${SPOTS}];
+uniform vec3 uSpotColor[${SPOTS}];
 uniform vec3 uSunDir;
 ${GLSL_SKY}
 ${GLSL_LIGHT}
 ${GLSL_AROUND}
 ${GLSL_PAINT}
+${GLSL_TRIM}
 ${KINDS}
+/** What the lamps of the aircraft throw on its own skin. */
+vec3 ownLamps(vec3 n) {
+  vec3 sum = vec3(0.0);
+  vec3 m = transpose(mat3(modelMatrix)) * n;
+  for (int k = 0; k < ${SPOTS}; k++) {
+    if (uSpot[k].w <= 0.0) continue;
+    vec3 to = uSpot[k].xyz - vSkin;
+    float d2 = dot(to, to);
+    sum += uSpotColor[k] * uSpot[k].w * max(dot(m, to) / sqrt(d2 + 1e-5) + 0.12, 0.0) / (0.012 + d2);
+  }
+  return sum;
+}
 void main() {
   int kind = vInfo.y;
   vec3 dir = normalize(vWorld);
   vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
   if (kind == CABIN) {
     // Behind tinted glass: plain light is enough.
+    vec3 base = vTint.rgb;
+    int cover = vInfo.z;
+    vec3 glow = vec3(0.0);
+    // The screen of the moving map: water, land and the bar above, as a blur.
+    if (cover == uTrim.length() + 1) glow = mix(vec3(0.03, 0.09, 0.14), vec3(0.12, 0.17, 0.08), smoothstep(-0.13, -0.10, vSkin.x)) * uMapLit;
+    if (cover > 0 && cover <= uTrim.length()) {
+      // The same colors as from the seat. The middle of a seat is sewn from another piece.
+      base *= uTrim[cover - 1];
+      if (cover - 1 == T_SEAT) base = mix(base, vTint.rgb * uTrim[T_INSERT], 1.0 - smoothstep(0.106, 0.112, abs(abs(vSkin.x) - 0.25)));
+    }
     float lit = texture(uShadow, vSun) * vCloud * 0.35;
+    // At night the panel shines on faces and hands.
+    vec3 to = vec3(vSkin.x * 0.6, 0.08, 1.98) - vSkin;
+    vec3 own = transpose(mat3(modelMatrix)) * n;
+    vec3 panel = vec3(1.0, 0.36, 0.17) * 0.05 * uMore.w * max(dot(own, normalize(to)) + 0.1, 0.0) / (0.10 + dot(to, to));
     vec3 soft = (mix(groundLight() * 0.9, uAmbientUp, 0.5 + 0.5 * n.y) + vLamps * 0.7) * 0.45;
-    color = vec4(vTint.rgb * (uSunColor * max(dot(n, uSunDir), 0.0) * lit + soft), 1.0);
+    color = vec4(base * (uSunColor * max(dot(n, uSunDir), 0.0) * lit + soft + panel) + glow, 1.0);
     return;
   }
   vec3 shades = texture(uShade, vUv).rgb;
@@ -127,6 +173,13 @@ void main() {
   vec3 base = vTint.rgb;
   float coat = 0.0;
 
+  if (kind == BLADE) {
+    // Black, with a light band before the tip, as the turning disk shows it.
+    float r = length(vSkin.xy) / 0.9652;
+    base = mix(vec3(0.022), vec3(0.62), smoothstep(0.892, 0.896, r) * (1.0 - smoothstep(0.966, 0.970, r)));
+    rough = 0.42;
+    metal = 0.0;
+  }
   bool flat2 = kind == TOP;
   if (kind == SIDE || flat2) {
     vec2 at = flat2 ? vec2(abs(vSkin.x), vSkin.z) : vec2(vSkin.z, vSkin.y);
@@ -175,6 +228,7 @@ void main() {
   float edge = pow(1.0 - max(dot(h, -dir), 0.0), 5.0);
   vec3 sun = uSunColor * nl * shadow;
   vec3 soft = (mix(groundLight() * 0.9, uAmbientUp, 0.5 + 0.5 * n.y) + vLamps * (0.55 + 0.35 * n.y)) * open;
+  soft += ownLamps(n);
   vec3 first = mix(vec3(0.04), base, metal);
   vec3 c = base * (1.0 - metal) * (sun + soft);
   c += sun * min(glint(nh, max(rough, 0.12)), 20.0) * mix(first, vec3(1.0), edge) * 0.25;
@@ -185,9 +239,14 @@ void main() {
     c += around(r) * (0.04 + 0.55 * mirror) * coat * open;
     c += sun * min(glint(nh, 0.13), 60.0) * (0.04 + 0.96 * edge) * 0.25 * coat;
   }
-  if (kind >= LAMP_RED) {
+  if (kind >= LAMP_RED && kind != BLADE) {
     vec3 lamp = kind == LAMP_GREEN ? vec3(0.05, 1.0, 0.35) : kind == LAMP_WHITE ? vec3(1.0, 0.95, 0.85) : vec3(1.0, 0.06, 0.03);
-    c = c * 0.5 + lamp * (0.06 + (kind == BEACON ? uLamps.y : uLamps.x * uLampSeen));
+    float shines = kind == BEACON ? uLamps.y : uLamps.x * uLampSeen;
+    if (kind >= LANDING) {
+      lamp = vec3(1.0, 0.95, 0.86);
+      shines = kind == STROBE ? uMore.x * 9.0 : kind == LANDING ? uMore.y * 9.0 : uMore.z * 7.0;
+    }
+    c = c * 0.5 + lamp * (0.06 + shines);
   }
   color = vec4(c, 1.0);
 }`;
@@ -198,6 +257,7 @@ in vec4 aInfo;
 uniform mat4 uPart[${PARTS}];
 void main() {
   ivec4 info = ivec4(aInfo + 0.5);
+  info.w &= 7;
   gl_Position = info.w == 3
     ? vec4(2.0, 2.0, 2.0, 1.0)
     : projectionMatrix * viewMatrix * (uPart[info.x] * vec4(position, 1.0));
@@ -277,10 +337,11 @@ void main() {
 
 /** Glow of the lamps of an aircraft, each with the part of the sky that it shines into. */
 export const CRAFT_LAMP_VERTEX = /* glsl */ `
-/** 0 red, 1 green, 2 white at the tail, 3 beacon, 4 flash, 5 landing light. */
+/** 0 red, 1 green, 2 white at the tail, 3 beacon, 4 flash, 5 landing light, 6 taxi light. */
 in float aKind;
 /** Position lights, beacon, flashes, landing light. */
 uniform vec4 uShining;
+uniform vec4 uMore;
 out vec3 vColor;
 ${GLSL_SPARK}
 void main() {
@@ -297,7 +358,7 @@ void main() {
   else if (kind == 2) light = 0.28 * uShining.x * smoothstep(0.2, 0.45, to.z);
   else if (kind == 3) { tint = vec3(1.0, 0.05, 0.02); light = 0.35 * uShining.y; }
   else if (kind == 4) light = 3.2 * uShining.z;
-  else light = uShining.w * (0.4 * smoothstep(0.2, 0.9, -to.z) + 7.0 * smoothstep(0.90, 0.995, -to.z));
+  else light = (kind == 5 ? uShining.w : uMore.z * 0.6) * (0.4 * smoothstep(0.2, 0.9, -to.z) + 7.0 * smoothstep(0.90, 0.995, -to.z));
   vec2 s = spark(way, 0.04, max(light, 0.0001));
   s.y *= 0.4 + 0.6 * smoothstep(20.0, 200.0, way);
   vColor = tint * s.y;

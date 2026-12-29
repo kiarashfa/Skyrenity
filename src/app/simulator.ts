@@ -19,6 +19,8 @@ import { type Grip, Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
 import { CARDINAL_CHECKLISTS, type CheckState } from '../data/aircraft/cessna-177b-checklists.ts';
 import { CARDINAL_SYSTEMS } from '../data/aircraft/cessna-177b-systems.ts';
+import { chosenFittings } from '../data/aircraft/cessna-177b-fittings.ts';
+import type { Fittings } from '../render/aircraft/fittings.ts';
 import { CARDINAL_TRIM, CARDINAL_WEAR } from '../data/aircraft/cessna-177b-trim.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
 import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
@@ -531,13 +533,11 @@ export class Simulator {
       },
     );
     this.view.terrain.onTile = (t) => this.on.tile(tileU(t.z, t.x), tileV(t.z, t.y), tileSpan(t.z));
-    this.view.aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === s.paint) ?? CARDINAL_PAINT[0]!);
     if (this.view.cockpit.hasScreen) {
       this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));
       this.view.cockpit.screen.value = this.screen.texture;
     }
-    const trim = CARDINAL_TRIM.find((t) => t.id === s.trim) ?? CARDINAL_TRIM[0]!;
-    this.view.cockpit.retrim(trim, s.wear ?? CARDINAL_WEAR);
+    this.dress({ paint: s.paint, trim: s.trim, wear: s.wear, fittings: s.fit });
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       if (this.disposed) return;
@@ -817,6 +817,22 @@ export class Simulator {
       this.aimAhead();
       this.tell(pointer.flying ? 'Flying with the mouse' : 'Flying with keys');
     }
+  }
+
+  /** Paint, cabin and parts of the own aircraft, inside and outside at once. What is missing is as it comes. */
+  dress(look: {
+    paint?: string | null;
+    trim?: string | null;
+    wear?: number | null;
+    fittings?: Fittings;
+  }): void {
+    const { aircraft, cockpit } = this.view;
+    aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === look.paint) ?? CARDINAL_PAINT[0]!);
+    const trim = CARDINAL_TRIM.find((t) => t.id === look.trim) ?? CARDINAL_TRIM[0]!;
+    cockpit.retrim(trim, look.wear ?? CARDINAL_WEAR);
+    aircraft.retrim(trim);
+    // The map on the shield is seen through the windshield.
+    aircraft.refit({ ...chosenFittings(look.fittings), map: this.gps.name });
   }
 
   private setVolume(): void {
@@ -1292,6 +1308,8 @@ export class Simulator {
     const { panel, electrical } = this.systems;
     this.view.aircraft.pose.lamps.landing =
       electrical.at('landing') * (panel.landingLight ? 1 : panel.taxiLight ? 0.45 : 0);
+    this.view.aircraft.pose.lamps.map = this.avionics.gpsOn ? 1 : 0;
+    this.view.aircraft.pose.lamps.taxi = panel.taxiLight ? electrical.at('landing') : 0;
     const { cut } = this;
     const pose = this.inside
       ? cockpitCamera(at, attitude, seat, look, this.head)
@@ -1357,6 +1375,7 @@ export class Simulator {
       position: shines(panel.navLights, 'navLights'),
       beacon: shines(panel.beacon, 'beacon'),
       strobe: shines(panel.strobes, 'strobes'),
+      panel: this.view.isDark ? panel.panelLights * electrical.at('instruments') : 0,
     });
     this.pointAt(now);
     this.showInstruments(dt, still);

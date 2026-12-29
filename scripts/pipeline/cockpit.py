@@ -592,7 +592,7 @@ def panel_and_shield(cabin, p, c, t):
 
 
 # Seams of the side walls: height at z = 2.2, change with z.
-SILL, BAND_TOP, BAND_LOW = (-0.130, -0.038), (-0.2945, -0.046), (-0.490, -0.037)
+SILL, BAND_TOP, BAND_LOW = base.SILL, base.BAND_TOP, base.BAND_LOW
 
 
 def split(p, line):

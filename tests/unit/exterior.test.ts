@@ -54,6 +54,8 @@ describe('moving parts', () => {
       shade: new THREE.Texture(),
       parts,
       hinges,
+      fittings: [],
+      inside: Infinity,
     };
     craft = new Exterior(createShared(), model, CARDINAL_LINES, v(0, 0, 2.7), true);
   });

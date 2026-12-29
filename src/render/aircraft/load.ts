@@ -16,6 +16,9 @@ export interface ExteriorModel {
   /** Names of the moving parts in the order the shape numbers them. */
   parts: string[];
   hinges: Record<string, Hinge>;
+  /** What can be chosen, as `group.choice`, and how many corners are drawn from the seat. Older files have neither. */
+  fittings: string[];
+  inside: number;
 }
 
 type Triple = [number, number, number];
@@ -31,7 +34,9 @@ export const readHinges = (stored: StoredHinges): Record<string, Hinge> =>
 
 export async function loadExterior(files: Files): Promise<ExteriorModel> {
   const [{ shape, extras }, shade] = await Promise.all([
-    loadModel<{ parts: string[]; hinges: StoredHinges }>(files('exterior.glb')),
+    loadModel<{ parts: string[]; hinges: StoredHinges; fittings?: string[]; inside?: number }>(
+      files('exterior.glb'),
+    ),
     loadPicture(files('shade.webp')),
   ]);
   return {
@@ -40,5 +45,7 @@ export async function loadExterior(files: Files): Promise<ExteriorModel> {
     shade,
     parts: extras.parts,
     hinges: readHinges(extras.hinges),
+    fittings: extras.fittings ?? [],
+    inside: extras.inside ?? Infinity,
   };
 }

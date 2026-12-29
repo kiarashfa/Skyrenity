@@ -19,7 +19,7 @@ export class PoseKeeper {
     model: FlightModel,
     pose: AircraftPose,
     dt: number,
-    lit: { position: number; beacon: number; strobe: number },
+    lit: { position: number; beacon: number; strobe: number; panel?: number },
   ): void {
     const { controls: c, data } = model;
     this.time = (this.time + dt) % 60;
@@ -29,6 +29,15 @@ export class PoseKeeper {
     pose.rudder = model.rudder;
     pose.tailplane = model.elevator + data.tailplane.rootIncidence;
     pose.steer = Math.max(-1, Math.min(1, c.yaw)) * (data.wheels[0]?.steer ?? 0);
+    pose.cowlFlaps = c.cowlFlaps;
+    // The pilot looks into a turn and around; the other one looks out of the window at times.
+    const turn = Math.max(-0.7, Math.min(0.7, model.euler.bank * 1.1));
+    const wander = (s: number) =>
+      Math.sin(this.time * FULL * s) + Math.sin(this.time * FULL * 2 * s + 1);
+    const looks = [turn + 0.16 * wander(5 / 60), 0.5 * turn + 0.3 + 0.28 * wander(3 / 60)];
+    const near = dt === 0 ? 1 : 1 - Math.exp(-dt / 0.35);
+    for (const k of [0, 1] as const) pose.heads[k] += (looks[k]! - pose.heads[k]) * near;
+    pose.lamps.panel = lit.panel ?? 0;
     const speed = model.propeller?.speed ?? 0;
     pose.propeller.speed = speed;
     pose.propeller.angle = (pose.propeller.angle + speed * dt) % FULL;

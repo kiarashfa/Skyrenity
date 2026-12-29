@@ -42,6 +42,8 @@ export interface Switches {
   wear: number | null;
   /** Which moving map is in the cabin. */
   gps: 'dash' | 'yoke' | null;
+  /** Parts on the outside, as `com:bent,wheels:none`. */
+  fit: Record<string, string>;
 }
 
 function numbers(text: string | null): number[] | null {
@@ -82,5 +84,8 @@ export function readSwitches(search: string): Switches {
     trim: q.get('trim'),
     wear: num('wear'),
     gps: one('gps', ['dash', 'yoke']),
+    fit: Object.fromEntries(
+      (q.get('fit') ?? '').split(',').flatMap((p) => (p.includes(':') ? [p.split(':')] : [])),
+    ),
   };
 }

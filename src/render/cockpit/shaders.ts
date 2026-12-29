@@ -9,7 +9,7 @@ export const PARTS = 112;
 /** What surfaces are made of, in the order of the model file. */
 const KINDS = [
   ...['PAINT', 'PLASTIC', 'METAL', 'VINYL', 'CLOTH', 'CARPET', 'PRINT', 'LAMP'],
-  ...['SEAT', 'HOOD', 'HAND', 'BELT', 'BAND', 'WALL'],
+  ...['SEAT', 'HOOD', 'HAND', 'BELT', 'BAND', 'WALL', 'SCREEN'],
 ];
 /** Repeats of the grain per meter, how much it bends the light, and which grain: paint, leather, cloth. */
 const FEEL: Record<string, [number, number, number]> = {
@@ -27,6 +27,7 @@ const FEEL: Record<string, [number, number, number]> = {
   BELT: [26, 0.5, 2],
   BAND: [11, 0.8, 1],
   WALL: [15, 0.1, 0],
+  SCREEN: [1, 0, 0],
 };
 
 export const CABIN_VERTEX = /* glsl */ `
@@ -60,8 +61,10 @@ void main() {
   // A place of the matrix that is always zero carries how much the part is lit up.
   vGlow = part[0].w;
   part[0].w = 0.0;
-  vec4 p = part * vec4(position, 1.0);
-  vec3 n = mat3(part) * normal;
+  // The last number says how much of a point stays behind: the end of a cord does not follow.
+  float stay = aInfo.w / 255.0 * part[3].w;
+  vec4 p = mix(part * vec4(position, 1.0), vec4(position, 1.0), stay);
+  vec3 n = mix(mat3(part) * normal, normal, stay);
   vRest = position;
   vRestNormal = normal;
   vTurned = n;
@@ -111,8 +114,9 @@ uniform vec3 uSunDir;
 uniform vec3 uSunInside;
 /** What the world shines with, from the same six directions. */
 uniform vec3 uAround[6];
-/** Brightness of the displays. */
-uniform float uLamp;
+/** Brightness of the displays, and of the moving map. */
+uniform vec2 uLamp;
+uniform sampler2D uScreen;
 ${GLSL_SKY}
 ${GLSL_LIGHT}
 /** Eyes that look into the cabin open up: it is drawn brighter than the world outside. */
@@ -141,6 +145,9 @@ void main() {
     base = texture(uPrint, vPrint, -0.6).rgb * 1.8;
   } else if (kind == LAMP) {
     base = texture(uPrint, vPrint, -0.6).rgb;
+    rough = 0.15;
+  } else if (kind == SCREEN) {
+    base = texture(uScreen, vPrint, -0.5).rgb;
     rough = 0.15;
   } else {
     float wear = uUse.y;
@@ -292,12 +299,14 @@ void main() {
   float mirror = pow(1.0 - nv, 5.0) * (1.0 - rough);
   light += mix(first, vec3(1.0), mirror) * (seen * open * 1.6 + soft * mix(0.6, 1.3, metal)) * (1.0 - 0.75 * rough) * (kind == PRINT ? 0.3 : 1.0);
 
-  if (uLamps.x + uLamps.y + uLamps.z > 0.0 && kind != LAMP) {
+  if (uLamps.x + uLamps.y + uLamps.z > 0.0 && kind != LAMP && kind != SCREEN) {
     // Letters and pointers are lit from within, dark faces and the caps of switches are not.
     float printed = kind == PRINT || (kind == PLASTIC && vRest.y > -0.17) ? smoothstep(0.05, 0.5, max(base.r, base.g)) : 0.0;
     light += base * (1.0 - 0.6 * metal) * panelLamps(vRest, normalize(vTurned), printed);
   }
-  if (kind == LAMP) light = light * 0.5 + base * uLamp;
+  if (kind == LAMP) light = light * 0.5 + base * uLamp.x;
+  // Behind its glass a picture throws little light back.
+  if (kind == SCREEN) light = light * 0.12 + base * uLamp.y;
   if (vGlow > 0.0) {
     float around = dot(uAround[1], vec3(0.3)) * 1.7 + 0.014;
     float facing = 0.35 + 0.65 * pow(1.0 - nv, 1.5);
@@ -313,7 +322,8 @@ uniform mat4 uPart[${PARTS}];
 void main() {
   mat4 part = uPart[int(aInfo.x + 0.5)];
   part[0].w = 0.0;
-  gl_Position = projectionMatrix * viewMatrix * (part * vec4(position, 1.0));
+  vec4 p = mix(part * vec4(position, 1.0), vec4(position, 1.0), aInfo.w / 255.0 * part[3].w);
+  gl_Position = projectionMatrix * viewMatrix * p;
 }`;
 
 export const PANE_VERTEX = /* glsl */ `

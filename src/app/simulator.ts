@@ -29,6 +29,8 @@ import { load } from '../platform/store.ts';
 import type { Switches } from '../platform/switches.ts';
 import { loadExterior } from '../render/aircraft/load.ts';
 import type { CockpitPose } from '../render/cockpit/cockpit.ts';
+import { GpsMap } from '../render/cockpit/gps-map.ts';
+import { GpsScreen } from '../render/cockpit/gps-screen.ts';
 import {
   CONTROL_PARTS,
   type ControlPart,
@@ -78,6 +80,7 @@ import { askLive } from '../world/live-weather.ts';
 import { KNOT, SKIES, type Weather } from '../world/weather.ts';
 import { saveFlight } from './save-flight.ts';
 import { type CheckView, Checklists } from './checklists.ts';
+import { GpsUnit } from './gps-unit.ts';
 import { Hands } from './hands.ts';
 import { StartUp } from './start-up.ts';
 import { AIRCRAFT, FUEL, LOAD, type StartPlace, STARTS } from './starts.ts';
@@ -203,7 +206,7 @@ const share = (v: number) => Math.max(0, Math.min(1, v));
 /** What only the keyboard can ask for. */
 type OwnAction =
   | ('mouse' | 'save' | 'help' | 'sound' | 'landingLight' | 'air')
-  | ('controls' | 'checklist' | 'startUp' | 'yokes' | 'seat' | 'pilot' | 'stations');
+  | ('controls' | 'checklist' | 'startUp' | 'yokes' | 'seat' | 'pilot' | 'stations' | 'gps');
 
 /** Words beside the mouse: what it points at, how that stands, and what can be done. */
 export interface Hint {
@@ -244,24 +247,31 @@ export class Simulator {
   private readonly instruments = new Instruments();
   private readonly systems = new Systems(CARDINAL_SYSTEMS, FUEL);
   private readonly avionics = new Avionics();
+  private readonly gps: GpsUnit;
+  private screen: GpsScreen | null = null;
+  /** Seconds since the map was drawn, and since the ground was looked at for it. */
+  private readonly mapAge = { drawn: 9, looked: 0 };
   private readonly assist = new Assist();
   private readonly wish = noWishes();
-  private readonly hands = new Hands({
-    systems: this.systems,
-    assist: this.assist,
-    wish: this.wish,
-    instruments: this.instruments,
-    avionics: this.avionics,
-    sensed: () => this.sensed(),
-    landingLight: {
-      read: () => this.landingLight ?? this.view.isDark,
-      write: (on) => (this.landingLight = on),
-    },
-    pressure: (pa) => {
-      this.ownPressure = true;
-      this.setPressure(pa);
-    },
-  });
+  private readonly hands: Hands;
+  private readonly handed = () =>
+    new Hands({
+      systems: this.systems,
+      assist: this.assist,
+      wish: this.wish,
+      instruments: this.instruments,
+      avionics: this.avionics,
+      gps: this.gps,
+      sensed: () => this.sensed(),
+      landingLight: {
+        read: () => this.landingLight ?? this.view.isDark,
+        write: (on) => (this.landingLight = on),
+      },
+      pressure: (pa) => {
+        this.ownPressure = true;
+        this.setPressure(pa);
+      },
+    });
   private readonly startUp = new StartUp();
   private readonly checklists = new Checklists(CARDINAL_CHECKLISTS);
   private check: CheckView | null = null;
@@ -348,6 +358,12 @@ export class Simulator {
       lost: () => void;
     },
   ) {
+    this.gps = new GpsUnit(
+      this.avionics,
+      () => this.systems.gyros.field.declination,
+      switches.gps ?? 'dash',
+    );
+    this.hands = this.handed();
     const scene = switches.bench ? SCENES[switches.bench] : undefined;
     const start = STARTS[begin.place];
     this.now = scene
@@ -395,7 +411,10 @@ export class Simulator {
     ]);
     void this.showChart(address, index);
     const stations = STATIONS[this.switches.pack]?.();
-    if (stations) this.avionics.use(await stations);
+    if (stations) {
+      this.avionics.use(await stations);
+      this.gps.use(this.avionics.stations);
+    }
     const s = this.switches;
     const models = assets(`aircraft/${AIRCRAFT.id}`);
     const [
@@ -446,6 +465,7 @@ export class Simulator {
       lines: CARDINAL_LINES,
       cabin,
       faces: CARDINAL_PANEL,
+      unit: this.gps.name,
       center: weigh(AIRCRAFT, LOAD).cg,
       eye: AIRCRAFT.eye,
     };
@@ -484,6 +504,10 @@ export class Simulator {
     );
     this.view.terrain.onTile = (t) => this.on.tile(tileU(t.z, t.x), tileV(t.z, t.y), tileSpan(t.z));
     this.view.aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === s.paint) ?? CARDINAL_PAINT[0]!);
+    if (this.view.cockpit.hasScreen) {
+      this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));
+      this.view.cockpit.screen.value = this.screen.texture;
+    }
     const trim = CARDINAL_TRIM.find((t) => t.id === s.trim) ?? CARDINAL_TRIM[0]!;
     this.view.cockpit.retrim(trim, s.wear ?? CARDINAL_WEAR);
     this.canvas.addEventListener('webglcontextlost', (e) => {
@@ -689,6 +713,7 @@ export class Simulator {
     Digit4: 'yokes',
     Digit5: 'pilot',
     Digit6: 'stations',
+    Digit7: 'gps',
     Escape: 'seat',
   };
 
@@ -730,6 +755,7 @@ export class Simulator {
     else if (action === 'startUp') this.startEngine();
     else if (action === 'pilot') this.switchPilot();
     else if (action === 'stations') this.showStations(!this.listing);
+    else if (action === 'gps') this.lookAtGps();
     else if (action === 'air') {
       this.view.air = this.view.air ? null : this.world.flow;
       this.tell(this.view.air ? 'Seeing the air: orange rises, blue sinks' : 'Air hidden');
@@ -870,6 +896,7 @@ export class Simulator {
     this.systems.coPilot = assist.help.engine;
     this.systems.reset(model, dark);
     this.avionics.reset();
+    this.gps.reset();
     this.avionics.step(model, this.systems, 0);
     if (!old) this.tuneFirst(heading);
     this.instruments.update(model, this.systems, 0);
@@ -1331,11 +1358,33 @@ export class Simulator {
     pose.flaps = this.model.flaps / this.model.data.controls.flapsMax;
     pose.trim = controls.trim;
     this.showRadios(pose);
+    this.showGps(dt);
     this.moveParts(pose.controls);
     // One zone for every 15 degrees.
     const zone = Math.round(this.now.at.lon / DEG / 15);
     const day = this.timeUtc / 3_600_000 + zone;
     pose.hour = ((day % 24) + 24) % 24;
+  }
+
+  /** The moving map: a few times a second is enough for it. */
+  private showGps(dt: number): void {
+    const { screen, mapAge, now, avionics } = this;
+    if (!screen || !this.inside) return;
+    if (this.fixed) {
+      const { heading } = quatToAttitude(now.attitude);
+      avionics.gps.step(now.at, { x: Math.sin(heading) * 45, y: 0, z: -Math.cos(heading) * 45 });
+    }
+    mapAge.drawn += dt;
+    mapAge.looked += dt;
+    // Finer ground keeps arriving.
+    if (mapAge.looked > 12) {
+      mapAge.looked = 0;
+      screen.map.again();
+    }
+    if (avionics.gpsOn) screen.map.look(now.at, GpsScreen.reach(this.gps.range));
+    if (mapAge.drawn < 0.25) return;
+    mapAge.drawn = 0;
+    screen.draw(this.gps.view());
   }
 
   /** Needles, digits and lamps of the radios. */
@@ -1400,6 +1449,11 @@ export class Simulator {
     tap: (x, y) => this.tapped(x, y),
     wheel: (x, y, notches) => {
       const found = this.reachable ? this.view.pick(x, y) : null;
+      if (found?.kind === 'screen') {
+        this.gps.step(-Math.sign(notches));
+        this.mapAge.drawn = 9;
+        return true;
+      }
       if (found?.kind !== 'control' || !this.view.cockpit.has(found.part)) return false;
       this.startUp.stop(this.hands);
       this.answer(this.hands.roll(found.part, notches));
@@ -1448,7 +1502,11 @@ export class Simulator {
 
   private tapped(x: number, y: number): void {
     const found = this.reachable ? this.view.pick(x, y) : null;
-    if (found?.kind === 'yoke') this.hideYokes(!this.view.cockpit.yokesHidden);
+    if (found?.kind === 'screen') {
+      if (this.lean.target !== 'gps') return this.lookAtGps();
+      this.gps.touch(found.x, found.y);
+      this.mapAge.drawn = 9;
+    } else if (found?.kind === 'yoke') this.hideYokes(!this.view.cockpit.yokesHidden);
     else if (found?.kind === 'gauge' && found.name !== this.lean.target) {
       this.lookAt(found.name, found.at, found.size);
     } else this.lean.back();
@@ -1460,13 +1518,32 @@ export class Simulator {
   }
 
   /** `at` in the axes of the shape: right, up, back. */
-  private lookAt(name: string, at: { x: number; y: number; z: number }, size: number): void {
+  private lookAt(
+    name: string,
+    at: { x: number; y: number; z: number },
+    size: number,
+    // What lies on the floor is looked at from above.
+    steep = at.y < -0.55 ? 1.5 : 0.16,
+  ): void {
     const { eye } = AIRCRAFT;
     const from = { x: -at.z - eye.x, y: at.x - eye.y, z: -at.y - eye.z };
     this.pointer.look.x = this.pointer.look.y = 0;
-    // What lies on the floor is looked at from above.
-    const steep = at.y < -0.55 ? 1.5 : 0.16;
     this.lean.toward(name, from, size, pictureAngle(true, this.wide, 1), SEAT_VIEW, steep);
+  }
+
+  /** Brings the moving map close, or goes back into the seat. */
+  private lookAtGps(): void {
+    if (this.fixed || !this.inside)
+      return this.tell('This works in the cockpit. C changes the view.');
+    if (this.lean.target === 'gps') return this.lean.back();
+    const { cockpit } = this.view;
+    if (!cockpit.hasScreen) return this.tell('This cabin has no GPS');
+    if (cockpit.yokesHidden && this.gps.name === 'yoke') this.hideYokes(false);
+    cockpit.update();
+    const place = cockpit.screenPlace();
+    // Each one is tilted by a different angle.
+    if (place)
+      this.lookAt('gps', place.at, place.size * 1.1, this.gps.name === 'yoke' ? 0.447 : 0.203);
   }
 
   private get wide(): number {
@@ -1531,14 +1608,20 @@ export class Simulator {
       ? this.canvas.style.cursor
       : part && real
         ? 'pointer'
-        : under?.kind === 'gauge'
-          ? this.lean.target === under.name
-            ? 'zoom-out'
+        : under?.kind === 'screen'
+          ? this.lean.target === 'gps'
+            ? 'pointer'
             : 'zoom-in'
-          : '';
+          : under?.kind === 'gauge'
+            ? this.lean.target === under.name
+              ? 'zoom-out'
+              : 'zoom-in'
+            : '';
     if (part && real && at) this.giveHint({ ...at, ...this.hands.says(part) });
     else if (under?.kind === 'yoke' && at) {
       this.giveHint({ ...at, name: 'Yoke', state: 'click hides it' });
+    } else if (under?.kind === 'screen' && at && this.lean.target !== 'gps') {
+      this.giveHint({ ...at, name: 'GPS', state: 'click looks closer, wheel zooms' });
     } else this.giveHint(null);
   }
 
@@ -1750,6 +1833,7 @@ export class Simulator {
     this.pointer?.dispose();
     // It may still be on its way when a flight cannot start.
     void this.sounding?.then((sound) => sound?.dispose());
+    this.screen?.dispose();
     this.view?.dispose();
     this.closeAirports?.();
   }

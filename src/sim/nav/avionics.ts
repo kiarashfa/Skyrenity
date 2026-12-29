@@ -2,6 +2,7 @@ import { DEG, type Geo } from '../math/geo.ts';
 import type { FlightModel } from '../flight/model.ts';
 import type { Systems } from '../systems/systems.ts';
 import { Autopilot, type Sensed } from './autopilot.ts';
+import { Gps } from './gps.ts';
 import { CourseIndicator } from './indicator.ts';
 import { Receiver } from './receiver.ts';
 import { type Ils, NO_STATIONS, type StationList } from './stations.ts';
@@ -27,6 +28,12 @@ export class Avionics {
   readonly com: [number, number] = [119_000, 122_800];
   readonly indicators = [new CourseIndicator(), new CourseIndicator()] as const;
   readonly autopilot = new Autopilot();
+  readonly gps = new Gps();
+  /** What leads the first course indicator, and with it the autopilot. */
+  source: 'nav' | 'gps' = 'nav';
+  gpsOn = true;
+  /** A portable unit runs on without the aircraft. */
+  gpsOwnBattery = false;
   readonly transponder = { mode: 'standby' as Transponder, code: [1, 2, 0, 0], ident: 0 };
   /** Which radio the distance reader listens to; `off` is dark. */
   dme: 'off' | 0 | 1 = 0;
@@ -48,6 +55,8 @@ export class Avionics {
     this.autopilot.off();
     this.distance = this.before = null;
     this.transponder.ident = 0;
+    this.gps.clear();
+    this.source = 'nav';
   }
 
   /** What the autopilot sees: the instruments, right or wrong. `feet` is the height on them. */
@@ -67,7 +76,7 @@ export class Avionics {
       good: first.good,
       glide: first.glide,
       glideGood: first.glideGood,
-      beam: this.nav[0].signal.station?.kind === 'ils',
+      beam: this.source === 'nav' && this.nav[0].signal.station?.kind === 'ils',
     };
   }
 
@@ -94,9 +103,12 @@ export class Avionics {
     // The starter takes the voltage away from the radios.
     const power = panel.starter ? 0 : electrical.power;
     const ground = (p: Geo) => model.world.groundHeight(p);
+    this.gpsOn = this.gpsOwnBattery || electrical.power > 0.4;
+    this.gps.step(model.position, model.velocity);
     this.nav.forEach((r, k) => {
       r.update(model.position, ground, power, dt);
-      this.indicators[k]!.update(r.signal, dt);
+      if (k === 0 && this.source === 'gps') this.lead(gyros.field.declination, dt);
+      else this.indicators[k]!.update(r.signal, dt);
     });
     this.transponder.ident = Math.max(0, this.transponder.ident - dt);
     this.measure(power, dt);
@@ -110,6 +122,15 @@ export class Avionics {
     const off = goal - this.pointer;
     const way = dt <= 0 ? 1 : 1 - Math.exp(-dt / 0.5);
     this.pointer += Math.atan2(Math.sin(off), Math.cos(off)) * way;
+  }
+
+  /** The first course indicator shows the leg of the plan: a full needle is one nautical mile. */
+  private lead(declination: number, dt: number): void {
+    const [first] = this.indicators;
+    const { leg } = this.gps;
+    const good = this.gpsOn && leg !== null;
+    if (good) first.course = leg.course - declination;
+    first.show(good ? -leg.cross : 0, good ? (leg.passed ? -1 : 1) : 0, good, dt);
   }
 
   private measure(power: number, dt: number): void {
@@ -152,6 +173,7 @@ export class Avionics {
 
   /** Tunes a landing system and sets its course, in the way of the panel: magnetic. */
   setUp(ils: Ils, declination: number, k: 0 | 1 = 0): void {
+    if (k === 0) this.source = 'nav';
     this.nav[k].tune(ils.khz);
     this.indicators[k].course = ils.course * DEG - declination;
   }

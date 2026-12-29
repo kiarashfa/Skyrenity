@@ -40,6 +40,8 @@ export interface Switches {
   /** Name of a cabin trim, and how much the cabin has been used, 0 to 1. */
   trim: string | null;
   wear: number | null;
+  /** Which moving map is in the cabin. */
+  gps: 'dash' | 'yoke' | null;
 }
 
 function numbers(text: string | null): number[] | null {
@@ -79,5 +81,6 @@ export function readSwitches(search: string): Switches {
     paint: q.get('paint'),
     trim: q.get('trim'),
     wear: num('wear'),
+    gps: one('gps', ['dash', 'yoke']),
   };
 }

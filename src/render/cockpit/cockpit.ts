@@ -10,7 +10,15 @@ import {
   type Prints,
   type Scale,
 } from './dials.ts';
-import { type ControlPart, type MovedPart, moveOf, MOVES, type Found, Picker } from './controls.ts';
+import {
+  type ControlPart,
+  type Found,
+  GPS_KEYS,
+  type MovedPart,
+  moveOf,
+  MOVES,
+  Picker,
+} from './controls.ts';
 import { drawFrames } from './frames.ts';
 import { grainTexture } from './grain.ts';
 import { Blocks } from './blocks.ts';
@@ -209,7 +217,9 @@ export function placeParts(
   };
   // The axes point at the pilot, so clockwise is negative.
   const pull = p.yoke.pitch > 0 ? p.yoke.pitch * YOKE.out : p.yoke.pitch * YOKE.in;
-  for (const side of ['yokeLeft', 'yokeRight']) set(side, -p.yoke.roll * YOKE.turn, pull);
+  for (const side of ['yokeLeft', 'yokeRight', 'gpsYoke', 'gpsCord']) {
+    set(side, -p.yoke.roll * YOKE.turn, pull);
+  }
   set('airspeed', -pointerAngle(faces.airspeed.scale, p.airspeedKt));
   set('climb', -pointerAngle(faces.climb.scale, p.climbFpm));
   set('manifold', -pointerAngle(faces.manifold.scale, p.manifoldInHg));
@@ -235,6 +245,12 @@ export function placeParts(
   for (const name of Object.keys(MOVES) as MovedPart[]) {
     const { angle, out } = moveOf(name, p.controls[name] ?? 0);
     set(name, angle, out);
+  }
+  // Its keys go along with the map on the yoke.
+  const yoke = parts[model.parts.indexOf('yokeLeft')];
+  for (const name of GPS_KEYS) {
+    const k = model.parts.indexOf(name);
+    if (k >= 0 && yoke) parts[k]!.premultiply(yoke);
   }
   // The card stays where it is while the aircraft turns around it.
   set('compass', p.compass);
@@ -265,6 +281,24 @@ export function placeParts(
   }
 }
 
+/** Takes the triangles of all units but one out of the cabin. */
+function leaveOutParts(model: CockpitModel, unit: string): void {
+  const away = new Set<number>();
+  for (const [name, parts] of Object.entries(model.units)) {
+    if (name !== unit) for (const p of parts) away.add(model.parts.indexOf(p));
+  }
+  const { cabin } = model;
+  const index = cabin.getIndex();
+  if (!away.size || !index) return;
+  const info = cabin.getAttribute('aInfo');
+  const kept: number[] = [];
+  for (let k = 0; k < index.count; k += 3) {
+    const a = index.getX(k);
+    if (!away.has(info.getX(a))) kept.push(a, index.getX(k + 1), index.getX(k + 2));
+  }
+  cabin.setIndex(kept);
+}
+
 /** The cabin around the pilot: one draw for everything solid, one for all glass. */
 export class Cockpit {
   readonly group = new THREE.Group();
@@ -288,7 +322,11 @@ export class Cockpit {
   private readonly pane = { value: new THREE.Vector2() };
   /** Frost on the windows, 0 to 1. */
   readonly frost = { value: 0 };
-  private readonly lamp = { value: 1 };
+  private readonly lamp = { value: new THREE.Vector2(1, 1) };
+  /** The picture of the moving map. */
+  readonly screen = { value: null as THREE.Texture | null };
+  /** The moving map goes away together with the yokes. */
+  private readonly onYoke: boolean;
   private readonly shadowScene = new THREE.Scene();
   private readonly picker: Picker;
   /** Yokes out of the way, so that the switches behind them can be seen. */
@@ -316,7 +354,11 @@ export class Cockpit {
     /** Throws shadows into the cabin as well: roof, wings and doors from outside. */
     skin: THREE.Object3D,
     reversed: boolean,
+    /** Which moving map is in the cabin. */
+    private readonly unit: string,
   ) {
+    this.onYoke = model.screens[unit]?.part === 'gpsYoke';
+    leaveOutParts(model, unit);
     this.shadow = new SunShadow(2048, 1.15, new THREE.Vector3(-0.05, 0.05, 2.3), reversed);
     const [lightA, lightB, bounceA, bounceB] = model.light;
     const print = drawPrints(model.prints, faces);
@@ -344,6 +386,7 @@ export class Cockpit {
       uPanelLight: { value: panel },
       uLamps: this.lit,
       uLamp: this.lamp,
+      uScreen: this.screen,
       uTime: shared.uTime,
       uPane: this.pane,
       uFrost: this.frost,
@@ -366,7 +409,13 @@ export class Cockpit {
       });
     const info = model.cabin.getAttribute('aInfo');
     // The first number of a point is its part; part 0 stands still.
-    this.picker = new Picker(model.cabin, model.parts, model.pivots, model.places);
+    this.picker = new Picker(
+      model.cabin,
+      model.parts,
+      model.pivots,
+      model.places,
+      model.screens[unit] ?? null,
+    );
     this.blocks = new Blocks(model.cabin, eye, (k) => info.getX(k) > 0);
     // Only a list of materials makes the blocks of a shape count.
     this.solid = new THREE.Mesh(model.cabin, [material(CABIN_VERTEX, CABIN_FRAGMENT)]);
@@ -456,7 +505,8 @@ export class Cockpit {
     if (!cell) return;
     const [x, y, w, h] = cell;
     const canvas = new OffscreenCanvas(w, h);
-    draw(canvas.getContext('2d')!, { [name]: [0, 0, w, h] });
+    // Drawn by the processor, so that the chip does not have to stop for it.
+    draw(canvas.getContext('2d', { willReadFrequently: true })!, { [name]: [0, 0, w, h] });
     const picture = new THREE.CanvasTexture(canvas);
     picture.flipY = false;
     picture.colorSpace = THREE.SRGBColorSpace;
@@ -503,7 +553,7 @@ export class Cockpit {
       .set(flood * dimmed.panel, posts * dimmed.panel, inside * dimmed.inside)
       .multiplyScalar(0.3 * dark);
     // Displays are dimmed at night.
-    this.lamp.value = (2.6 + (0.3 - 2.6) * dark) * dimmed.displays;
+    this.lamp.value.set((2.6 + (0.3 - 2.6) * dark) * dimmed.displays, 1.9 + (0.25 - 1.9) * dark);
   }
 
   /** Leaves out the parts of the cabin that the camera does not see. */
@@ -523,10 +573,26 @@ export class Cockpit {
     if (this.highVoltage > 0) mark('highVoltage', -this.highVoltage);
     if (this.answers > 0) mark('codeLamp', -this.answers);
     if (!this.yokesHidden) return;
-    for (const name of ['yokeLeft', 'yokeRight']) {
+    const units = this.onYoke ? (this.model.units[this.unit] ?? []) : [];
+    for (const name of ['yokeLeft', 'yokeRight', ...units]) {
       const k = parts.indexOf(name);
-      if (k >= 0) this.parts[k]!.makeScale(0, 0, 0);
+      if (k >= 0) this.parts[k]!.elements.fill(0);
     }
+  }
+
+  /** Whether the cabin has a moving map. */
+  get hasScreen(): boolean {
+    return this.unit in this.model.screens;
+  }
+
+  /** Middle of the moving map and half of its height, or null while it is away. */
+  screenPlace(): { at: THREE.Vector3; size: number } | null {
+    const s = this.model.screens[this.unit];
+    const place = s && this.parts[this.model.parts.indexOf(s.part)];
+    if (!s || !place || place.elements[15] === 0) return null;
+    const m = place.clone();
+    m.elements[3] = 0;
+    return { at: new THREE.Vector3(...s.at).applyMatrix4(m), size: s.size[1]! / 2 };
   }
 
   /** What lies in a direction from the eye; both in the axes of the world around the camera. */

@@ -1,4 +1,5 @@
 import type { ControlPart } from '../render/cockpit/controls.ts';
+import type { GpsButton, GpsUnit } from './gps-unit.ts';
 import type { Assist, Wishes } from '../sim/flight/assist.ts';
 import type { AutopilotButton, Sensed } from '../sim/nav/autopilot.ts';
 import { type Avionics, BANDS, type Transponder } from '../sim/nav/avionics.ts';
@@ -56,8 +57,9 @@ export class Hands {
   private readonly turned = { altimeter: 0, heading: 0 };
   /** Part of a step that a slow pull has gathered so far. */
   private gathered = { part: '', steps: 0 };
-  /** Seconds that the key of the transponder stays in. */
+  /** Seconds that a key stays in: that of the transponder, or one of the map. */
   private keyed = 0;
+  private mapKey: GpsButton | null = null;
   /** The plunger of the primer: out and on its way in again, seconds. */
   private stroke = 0;
   readonly controls: Record<ControlPart, Control>;
@@ -69,6 +71,7 @@ export class Hands {
       wish: Wishes;
       instruments: Instruments;
       avionics: Avionics;
+      gps: GpsUnit;
       /** What the autopilot sees at this moment. */
       sensed(): Sensed;
       landingLight: { read(): boolean; write(on: boolean): void };
@@ -273,6 +276,7 @@ export class Hands {
       },
       ...this.radios(avionics),
       ...this.autopilot(avionics),
+      ...this.mapKeys(of.gps),
     };
   }
 
@@ -373,9 +377,10 @@ export class Hands {
       codeIdent: {
         name: 'Transponder ident',
         kind: 'press',
-        read: () => +(this.keyed > 0),
+        read: () => +(this.keyed > 0 && !this.mapKey),
         write: () => {
           this.keyed = 0.25;
+          this.mapKey = null;
           a.transponder.ident = 18;
         },
         says: () => (a.transponder.ident > 0 && a.answers ? 'sending' : 'press'),
@@ -399,6 +404,29 @@ export class Hands {
     return `${station.of.id}, runway ${station.of.runway}`;
   }
 
+  /** Keys beside the screen of the portable map. */
+  private mapKeys(gps: GpsUnit) {
+    const button = (name: string, key: GpsButton): Control => ({
+      name: `GPS, ${name}`,
+      kind: 'press',
+      read: () => +(this.keyed > 0 && this.mapKey === key),
+      write: () => {
+        this.keyed = 0.2;
+        this.mapKey = key;
+        gps.press(key);
+      },
+      says: () =>
+        key === 'in' || key === 'out' ? `${gps.range} nm` : gps.page === key ? 'open' : 'closed',
+    });
+    return {
+      gpsKeyNear: button('nearest airports', 'near'),
+      gpsKeyDirect: button('direct to', 'direct'),
+      gpsKeyPlan: button('flight plan', 'plan'),
+      gpsKeyIn: button('closer', 'in'),
+      gpsKeyOut: button('farther', 'out'),
+    } satisfies Partial<Record<ControlPart, Control>>;
+  }
+
   private autopilot(a: Avionics) {
     const pilot = a.autopilot;
     const button = (name: string, key: AutopilotButton): Control => {
@@ -407,7 +435,11 @@ export class Hands {
         name: `Autopilot, ${name}`,
         kind: 'press',
         read: () => +(active() || (key !== 'altitude' && pilot.armed === key)),
-        write: () => pilot.press(key, this.of.sensed()),
+        write: () => {
+          // A plan has no way down and no back course: those come from the radio.
+          if (key === 'approach' || key === 'back') a.source = 'nav';
+          pilot.press(key, this.of.sensed());
+        },
         says: () =>
           !pilot.on
             ? 'autopilot is off'

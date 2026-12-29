@@ -58,6 +58,7 @@
     ['4', 'Hide the yokes'],
     ['5', 'Autopilot: hold heading and height'],
     ['6', 'Stations nearby, for NAV 1'],
+    ['7', 'GPS up close, and back'],
   ];
   const aimHelp = [['Move', 'Point where you want to fly']];
   const mouseHelp = [

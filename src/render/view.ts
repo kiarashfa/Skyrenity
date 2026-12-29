@@ -195,6 +195,8 @@ export class WorldView {
       lines: SheetLines;
       cabin: CockpitModel;
       faces: PanelFaces;
+      /** Which moving map is in the cabin. */
+      unit: string;
       center: Vec3;
       /** Where the pilot looks from. */
       eye: Vec3;
@@ -268,6 +270,7 @@ export class WorldView {
       turned(craft.eye),
       this.aircraft.caster(),
       this.reversed,
+      craft.unit,
     );
     this.aircraft.shadow.prepare(this.renderer);
     this.cockpit.shadow.prepare(this.renderer);

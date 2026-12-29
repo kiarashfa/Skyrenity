@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Checklists } from '../../src/app/checklists.ts';
+import { GpsUnit } from '../../src/app/gps-unit.ts';
 import { Hands } from '../../src/app/hands.ts';
 import { StartUp } from '../../src/app/start-up.ts';
 import { AIRCRAFT, FUEL, LOAD } from '../../src/app/starts.ts';
@@ -43,6 +44,7 @@ function parked(level: HelpLevel = 'real') {
     wish,
     instruments,
     avionics,
+    gps: new GpsUnit(avionics, () => 0, 'yoke'),
     sensed: () => avionics.sensed(model, systems, instruments.readings.altitudeFt),
     landingLight: { read: () => landing, write: (on) => (landing = on) },
     pressure: (pa) => (instruments.settingPa = pa),

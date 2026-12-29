@@ -19,6 +19,15 @@ export class CourseIndicator {
   good = false;
   glideGood = false;
 
+  /** Needle and flags as something else than a radio wants them. */
+  show(needle: number, to: -1 | 0 | 1, good: boolean, dt: number): void {
+    this.good = good;
+    this.glideGood = false;
+    this.to = to;
+    this.needle += (limit(needle, 1.15) - this.needle) * near(dt, 0.35);
+    this.glide += (0 - this.glide) * near(dt, 0.35);
+  }
+
   update(s: NavSignal, dt: number): void {
     // A flag falls a little later than it comes up, or it would flutter.
     this.good = s.strength > (this.good ? 0.15 : 0.3);

@@ -10,7 +10,7 @@ from mathutils import Matrix, Vector
 # What a surface is made of. The shader has the same list.
 # From SEAT on the trim gives the color: skin of the shield (HOOD) and of the yokes (HAND), belts,
 # the band along the doors, molded walls.
-PAINT, PLASTIC, METAL, VINYL, CLOTH, CARPET, PRINT, LAMP, SEAT, HOOD, HAND, BELT, BAND, WALL = range(14)
+PAINT, PLASTIC, METAL, VINYL, CLOTH, CARPET, PRINT, LAMP, SEAT, HOOD, HAND, BELT, BAND, WALL, SCREEN = range(15)
 
 PARTS = [
     "cabin", "yokeLeft", "yokeRight", "airspeed", "horizonBall", "horizonRing", "altitude100",
@@ -29,6 +29,8 @@ PARTS = [
     "com1Mhz", "com1Khz", "nav1Mhz", "nav1Khz", "com2Mhz", "com2Khz", "nav2Mhz", "nav2Khz", "dmeSwitch",
     "codeMode", "code1", "code2", "code3", "code4", "codeIdent", "codeLamp",
     "pilotOn", "pilotHeading", "pilotNav", "pilotApproach", "pilotBack", "pilotAltitude", "pilotTurn", "pilotNose",
+    # The moving map, on the shield or on the yoke.
+    "gpsDash", "gpsYoke", "gpsCord", "gpsKeyNear", "gpsKeyDirect", "gpsKeyPlan", "gpsKeyIn", "gpsKeyOut",
 ]  # fmt: skip
 P = {n: k for k, n in enumerate(PARTS)}
 
@@ -84,6 +86,9 @@ _row(
     0, 3144, 128, 40, 16,
 )  # fmt: skip
 
+# Course indicators have a disc of their own; the room of their old face holds the keys of the map.
+del CELLS["course"]
+_row(("NRST", ("gps direct", "D\u2192"), "PLAN", ("gps in", "+"), ("gps out", "\u2212")), 512, 512, 128, 80, 4)
 _row(("HIGH VOLTAGE", "PARKING BRAKE", "FUEL SHUTOFF", ("door", "OPEN   CLOSE   LOCK")), 0, 3236, 512, 64, 4)
 
 # Paint and materials: linear color, roughness, kind.
@@ -165,7 +170,8 @@ class Cabin:
                 t = uv[at + j] if uv is not None else (0, 0)
                 n = normals[at + j] if normals is not None else (0, 0, 0)
                 w = wear[at + j] if wear is not None else 0
-                self.rows.append((*c, rough, P[part], kind, w, *t, *n))
+                # The last one: how much it stays in place while its part moves.
+                self.rows.append((*c, rough, P[part], kind, w, *t, *n, 0.0))
             self.near.append(near or self.density)
             at += len(f)
 

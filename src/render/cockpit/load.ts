@@ -17,6 +17,19 @@ export interface CockpitModel {
   prints: PrintSheet;
   /** Where the lamps of the panel shine. */
   places: PanelPlaces;
+  /** Things of which only one is in the cabin, with their parts, and where their screens are. */
+  units: Record<string, string[]>;
+  screens: Record<string, ScreenPlace>;
+}
+
+/** A screen in the axes of the shape: middle, ways to the right and up, size and size of its case, m. */
+export interface ScreenPlace {
+  part: string;
+  at: number[];
+  right: number[];
+  up: number[];
+  size: number[];
+  body: number[];
 }
 
 interface Extras {
@@ -27,6 +40,8 @@ interface Extras {
   labels: Record<string, string>;
   radios: Radios;
   places?: PanelPlaces;
+  units?: Record<string, string[]>;
+  screens?: Record<string, ScreenPlace>;
 }
 
 export async function loadCockpit(files: Files): Promise<CockpitModel> {
@@ -52,5 +67,7 @@ export async function loadCockpit(files: Files): Promise<CockpitModel> {
     },
     // Files stored before the panel had lamps do not name any places.
     places: extras.places ?? { gauges: {}, boxes: {} },
+    units: extras.units ?? {},
+    screens: extras.screens ?? {},
   };
 }

@@ -206,7 +206,7 @@ def push_pull(cabin, f, x, y, look, part, radius, rim, length=0.019):
         ring(cabin, prof[::-1][::-1], k, look, part, 40, wear=0.5, smooth=0.9)
 
 
-def cord(cabin, points, radius, look, sides=1):
+def cord(cabin, points, radius, look, sides=1, part="cabin"):
     """A round cord through many points."""
     c = bpy.data.curves.new("cord", "CURVE")
     c.dimensions, c.bevel_depth, c.bevel_resolution = "3D", radius, sides
@@ -219,7 +219,7 @@ def cord(cabin, points, radius, look, sides=1):
     me = evaluated(o)
     bpy.data.objects.remove(o)
     finish(me, 2)
-    cabin.add_mesh(me, Matrix(), look, wear=0)
+    cabin.add_mesh(me, Matrix(), look, part, wear=0)
 
 
 def wheel(cabin, frame, radius, width, part="cabin", ridges=36):
@@ -303,6 +303,12 @@ def step(cabin):
     cabin.add_mesh(plate([box(-0.0470, -0.012, 0.5385, 0.0095, 0.001, 1)], 0.003, 0.0005, 1), ledge, BLACK_PAINT, wear=0.6)
     back = Matrix.Translation((0, -0.0415, 1.9120))
     cabin.add_mesh(plate([box(-0.0470, -0.008, 0.5385, 0.008, 0.001, 1)], 0.002, 0.0003, 0), back, DARK)
+
+
+def behind(cabin):
+    """Nothing shines through the joints and holes of the lower panel."""
+    wall = on_panel(LOWER) @ Matrix.Translation((0, 0, -0.058))
+    cabin.add_mesh(plate([box(-0.5385, -0.2450, 0.5385, -0.0440, 0.002, 1)], 0.002, 0.0003, 0), wall, DARK)
 
 
 def flaps(cabin, f, pivots):
@@ -497,6 +503,7 @@ def compass(cabin, pivots):
 def right_side(cabin, pivots):
     upper_right(cabin, pivots)
     step(cabin)
+    behind(cabin)
     lower_right(cabin, pivots)
     shelf_right(cabin, pivots)
     parking_brake(cabin, pivots)

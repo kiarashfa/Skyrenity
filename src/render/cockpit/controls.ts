@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Hinge } from '../aircraft/load.ts';
+import type { ScreenPlace } from './load.ts';
 import type { PanelPlaces } from './panel-light.ts';
 
 const DEG = Math.PI / 180;
@@ -73,6 +74,11 @@ export const MOVES = {
   pilotAltitude: key,
   pilotTurn: { turn: (v) => v * 70 * DEG },
   pilotNose: free,
+  gpsKeyNear: key,
+  gpsKeyDirect: key,
+  gpsKeyPlan: key,
+  gpsKeyIn: key,
+  gpsKeyOut: key,
 } satisfies Record<string, Move>;
 
 export type MovedPart = keyof typeof MOVES;
@@ -96,12 +102,16 @@ export function moveOf(part: MovedPart, value: number): { angle: number; out: nu
 export type Found =
   | { kind: 'control'; part: ControlPart }
   | { kind: 'yoke' }
+  /** The moving map: shares from its upper left corner, its middle and half of its height. */
+  | { kind: 'screen'; x: number; y: number; at: THREE.Vector3; size: number }
   /** A gauge or a radio: its middle and half of its height. */
   | { kind: 'gauge'; name: string; at: THREE.Vector3; size: number };
 
 /** Lowest height and distance at which something counts as part of the panel, m. */
 const PANEL_Z = 1.915;
 const YOKES = ['yokeLeft', 'yokeRight'];
+/** Keys beside the screen of the portable map. */
+export const GPS_KEYS = CONTROL_PARTS.filter((p) => p.startsWith('gpsKey'));
 
 /** Finds what lies under the mouse. Boxes around the parts are enough, and forgiving for the hand. */
 export class Picker {
@@ -115,6 +125,7 @@ export class Picker {
     private readonly names: readonly string[],
     private readonly hinges: Record<string, Hinge>,
     private readonly places: PanelPlaces,
+    private readonly screen: ScreenPlace | null = null,
   ) {
     const [place, info] = [shape.getAttribute('position'), shape.getAttribute('aInfo')];
     const v = new THREE.Vector3();
@@ -149,17 +160,45 @@ export class Picker {
     parts: readonly THREE.Matrix4[],
     yokes: boolean,
   ): Found | null {
+    const map = this.onScreen(from, way, parts);
     let best = Infinity;
     let found: ControlPart | null = null;
-    for (const part of CONTROL_PARTS) {
+    // What lies behind the map cannot be reached through it.
+    for (const part of map ? GPS_KEYS : CONTROL_PARTS) {
       const off = this.miss(part, from, way, parts);
       if (off < best) [best, found] = [off, part];
     }
     if (found) return { kind: 'control', part: found };
+    if (map) return map;
     if (yokes && YOKES.some((y) => this.miss(y, from, way, parts) < Infinity)) {
       return { kind: 'yoke' };
     }
     return this.gauge(from, way);
+  }
+
+  /** Whether the ray meets the case of the moving map, and where on its screen. */
+  private onScreen(
+    from: THREE.Vector3,
+    way: THREE.Vector3,
+    parts: readonly THREE.Matrix4[],
+  ): Found | null {
+    const { screen } = this;
+    const place = screen && parts[this.names.indexOf(screen.part)];
+    if (!screen || !place || place.elements[15] === 0) return null;
+    const turned = (v: number[]) => new THREE.Vector3(...v).transformDirection(place);
+    const [right, up] = [turned(screen.right), turned(screen.up)];
+    const at = new THREE.Vector3(...screen.at).applyMatrix4(place);
+    const out = right.clone().cross(up);
+    const toward = way.dot(out);
+    if (toward > -0.05) return null;
+    const t = at.clone().sub(from).dot(out) / toward;
+    const spot = from.clone().addScaledVector(way, t).sub(at);
+    const [x, y] = [spot.dot(right), spot.dot(up)];
+    const [w, h] = screen.size as [number, number];
+    // The case of the portable one reaches farther to the right, where its keys are.
+    const [wide, high] = screen.body as [number, number];
+    if (x < -w / 2 - 0.006 || x > wide - w / 2 || Math.abs(y) > high / 2) return null;
+    return { kind: 'screen', x: x / w + 0.5, y: 0.5 - y / h, at, size: h / 2 };
   }
 
   /** How far the ray passes from the middle of a part, against its size; endless when it misses. */
@@ -171,7 +210,7 @@ export class Picker {
   ): number {
     const box = this.boxes.get(part);
     const place = parts[this.names.indexOf(part)];
-    if (!box || !place) return Infinity;
+    if (!box || !place || place.elements[15] === 0) return Infinity;
     const { ray, turned, spot } = this;
     turned.copy(place).invert();
     ray.origin.copy(from).applyMatrix4(turned);

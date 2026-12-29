@@ -57,6 +57,7 @@ from cabin_tools import (  # noqa: E402
     LABELS,
     PRINT,
     RED,
+    SCREEN,
     SEAT,
     SHEET,
     SHELF,
@@ -85,6 +86,7 @@ from cabin_tools import (  # noqa: E402
     screw,
     to_mesh,
 )
+from cockpit_gps import UNITS, hooded, portable  # noqa: E402
 from cockpit_right import RADIOS, STACK, STACK_GAP, STACK_TOP, right_side  # noqa: E402
 
 # A small aircraft as instruments show it: seen from behind and from above.
@@ -739,7 +741,9 @@ def build(source, groups, maps):
     stitches(cabin)
     frames_of_windows(cabin, groups)
     on_the_walls(cabin, pivots)
-    return cabin, pivots, frames
+    cabin.density = 3.0
+    screens = {"dash": hooded(cabin), "yoke": portable(cabin, pivots)}
+    return cabin, pivots, frames, screens
 
 
 def on_the_walls(cabin, pivots):
@@ -784,7 +788,9 @@ EYE = Vector((-0.259, 0.400, 2.590))
 def reach(cabin):
     """Proves that the pilot sees every control, past everything but the yokes, which can be hidden."""
     parts = np.array(cabin.rows)[::3, 4].astype(int)
-    faces = [f for f, p in zip(cabin.faces, parts) if p not in (P["yokeLeft"], P["yokeRight"])]
+    # Hidden with the yokes, or not there at all.
+    away = [P[n] for n in ("yokeLeft", "yokeRight", *UNITS["yoke"])]
+    faces = [f for f, p in zip(cabin.faces, parts) if p not in away]
     tree = BVHTree.FromPolygons(cabin.verts, faces)
     hidden = []
     for name in CONTROLS:
@@ -861,7 +867,7 @@ def scene_mesh(cabin, rows, groups):
     me.normals_split_custom_set(turn(rows[:, 9:12]).tolist())
     c = me.color_attributes.new("tint", "FLOAT_COLOR", "CORNER")
     tint = np.ones((len(rows), 4), np.float32)
-    tint[:, :3] = np.where(np.isin(rows[:, 5], (PRINT, LAMP))[:, None], 0.04, rows[:, :3])
+    tint[:, :3] = np.where(np.isin(rows[:, 5], (PRINT, LAMP, SCREEN))[:, None], 0.04, rows[:, :3])
     c.data.foreach_set("color", tint.ravel())
     cabin_ = bpy.data.objects.new("cabin", me)
     bpy.context.collection.objects.link(cabin_)
@@ -912,7 +918,23 @@ def unwrap(o, near):
     return uv.reshape(-1, 2)
 
 
-def bake(o, mat, out, size, samples):
+def apart(o, chosen):
+    """Moves some triangles into an object of their own, with their places in the light picture."""
+    bpy.ops.object.select_all(action="DESELECT")
+    other = o.copy()
+    other.data = o.data.copy()
+    bpy.context.collection.objects.link(other)
+    for part, away in ((o, chosen), (other, ~chosen)):
+        bm = bmesh.new()
+        bm.from_mesh(part.data)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[bm.faces[k] for k in np.flatnonzero(away)], context="FACES")
+        bm.to_mesh(part.data)
+        bm.free()
+    return other
+
+
+def bake(o, units, mat, out, size, samples):
     """Four pictures: light from +x, up, back and from the opposite sides, straight and bounced."""
     s = bpy.context.scene
     s.render.engine = "CYCLES"
@@ -961,7 +983,14 @@ def bake(o, mat, out, size, samples):
             node = mat.node_tree.nodes.new("ShaderNodeTexImage")
             node.image = im
             mat.node_tree.nodes.active = node
-            bpy.ops.object.bake(type="DIFFUSE", pass_filter={way}, uv_layer="light")
+            for one, clear in ((o, True), (units, False)):
+                bpy.ops.object.select_all(action="DESELECT")
+                one.select_set(True)
+                bpy.context.view_layer.objects.active = one
+                # The cabin is baked without the units, the units with the cabin around them.
+                units.hide_render = one is o
+                s.render.bake.margin = 6 if clear else 2
+                bpy.ops.object.bake(type="DIFFUSE", pass_filter={way}, uv_layer="light", use_clear=clear)
             mat.node_tree.nodes.remove(node)
             a = np.empty(size * size * 4, np.float32)
             im.pixels.foreach_get(a)
@@ -1074,7 +1103,7 @@ def main():
     start = time.time()
     groups = base.load(os.path.join(source, "cessna-177b.fbx"))
     maps = base.surface_maps(os.path.join(source, "cessna-177b.glb"))
-    cabin, pivots, frames = build(source, groups, maps)
+    cabin, pivots, frames, screens = build(source, groups, maps)
     rows = np.array(cabin.rows)
     kinds = np.bincount(rows[:, 5].astype(int), minlength=9) // 3
     print("BUILT", len(cabin.faces), "kinds", kinds.tolist(), cabin.count, round(time.time() - start, 1), "s")
@@ -1094,9 +1123,14 @@ def main():
         if len(light) != len(rows):
             raise SystemExit("the shape has changed: bake it again")
     else:
-        total = bake(o, mat, out, 1024 if quick else 2048, 24 if quick else 1500)
+        # Only one of the units is there later, so none of them may darken the cabin.
+        units = apart(o, np.isin(rows[::3, 4], [P[n] for names in UNITS.values() for n in names]))
+        total = bake(o, units, mat, out, 1024 if quick else 2048, 24 if quick else 1500)
         np.savez(last, light=light, total=total)
-    light, rows[:, 9:12] = borrow(np.array(cabin.verts)[np.array(cabin.faces)], light, rows[:, 9:12], rows[::3, 5], total)
+    # Our own thin surfaces are whole; only those of the source need repair.
+    own = np.isin(rows[::3, 4], [P[n] for names in UNITS.values() for n in names])
+    kinds = np.where(own, PLASTIC, rows[::3, 5])
+    light, rows[:, 9:12] = borrow(np.array(cabin.verts)[np.array(cabin.faces)], light, rows[:, 9:12], kinds, total)
 
     # The compass card turns, its light must not: all of it gets that of the side in the window.
     card = np.flatnonzero(rows[:, 4] == P["compass"])
@@ -1105,7 +1139,7 @@ def main():
 
     place = np.array(cabin.verts)[np.array(cabin.faces)]
     tint = np.concatenate([np.sqrt(rows[:, :3].clip(0, 1)), rows[:, 3:4]], 1)
-    info = np.stack([rows[:, 4], rows[:, 5], rows[:, 6] * 255, rows[:, 6] * 0], 1)
+    info = np.stack([rows[:, 4], rows[:, 5], rows[:, 6] * 255, rows[:, 12] * 255], 1)
     flip = lambda uv: np.stack([uv[:, 0], 1 - uv[:, 1]], 1)
     skin = base.pack(columns(place, rows[:, 9:12], flip(light), rows[:, 7:9], tint, info))
     extras = {
@@ -1117,6 +1151,8 @@ def main():
         "labels": LABELS,
         "radios": RADIOS,
         "places": places(),
+        "units": UNITS,
+        "screens": {k: {a: [round(float(x), 5) for x in b] if a != "part" else b for a, b in v.items()} for k, v in screens.items()},
     }
     names = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "_TINT", "_INFO")
     file = os.path.join(out, "cockpit.glb")

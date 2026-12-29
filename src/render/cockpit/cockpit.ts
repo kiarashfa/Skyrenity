@@ -2,9 +2,17 @@ import * as THREE from 'three';
 import type { Hinge } from '../aircraft/load.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { SunShadow } from '../sun-shadow.ts';
-import { drawPrints, type PanelFaces, pointerAngle, type Prints, printSetting } from './dials.ts';
+import {
+  drawPrints,
+  type PanelFaces,
+  pointerAngle,
+  type Prints,
+  printSetting,
+  type Scale,
+} from './dials.ts';
 import { grainTexture } from './grain.ts';
 import type { CockpitModel } from './load.ts';
+import { drawPanelLight, type PanelLamps } from './panel-light.ts';
 import {
   CABIN_DEPTH,
   CABIN_FRAGMENT,
@@ -14,6 +22,7 @@ import {
   PANE_VERTEX,
   PARTS,
 } from './shaders.ts';
+import { type CabinTrim, TrimUniforms } from './trim.ts';
 
 /** What the pilot sees move. Angles in rad, right and nose up positive. */
 export interface CockpitPose {
@@ -35,6 +44,16 @@ export interface CockpitPose {
   propeller: number;
   cowlFlaps: number;
   flapSwitch: number;
+  suctionInHg: number;
+  fuelPsi: number;
+  oilPsi: number;
+  /** Warmth of the oil and of the hottest cylinder, degrees Fahrenheit. */
+  oilF: number;
+  headF: number;
+  /** Fuel in each wing, 0 to 1, and the current into the battery, A. */
+  fuelLeft: number;
+  fuelRight: number;
+  amps: number;
   /** Where the flaps are, 0 to 1, and the trim, -1 to 1. */
   flaps: number;
   trim: number;
@@ -55,6 +74,14 @@ export const restingCockpit = (): CockpitPose => ({
   manifoldInHg: 29.9,
   rpm: 0,
   exhaust: 0,
+  suctionInHg: 0,
+  fuelPsi: 0,
+  oilPsi: 0,
+  oilF: 60,
+  headF: 60,
+  fuelLeft: 0,
+  fuelRight: 0,
+  amps: 0,
   throttle: 0,
   propeller: 1,
   cowlFlaps: 1,
@@ -71,6 +98,52 @@ const YOKE = { turn: 72 * DEG, out: 0.085, in: 0.06 };
 const TRAVEL = { throttle: 0.068, propeller: 0.05, cowlFlaps: 0.08, flaps: 0.071 };
 /** Turn of the trim wheel from one end to the other, rad. */
 const TRIM_TURN = 5;
+/**
+ * Pointers that slide along a short scale: values and marks from its middle, -4 to 4. Between the
+ * marks at -2 and 2 the scale is green.
+ */
+const SLIDES = {
+  oilPressure: [
+    [0, -4],
+    [60, -2],
+    [90, 2],
+    [115, 4],
+  ],
+  oilWarmth: [
+    [40, -4],
+    [100, -2],
+    [245, 2],
+    [290, 4],
+  ],
+  headWarmth: [
+    [60, -4],
+    [200, -2],
+    [500, 2],
+    [560, 4],
+  ],
+  fuelLeft: [
+    [0, -4],
+    [1, 4],
+  ],
+  fuelRight: [
+    [0, -4],
+    [1, 4],
+  ],
+  ampere: [
+    [-60, -4],
+    [60, 4],
+  ],
+} satisfies Record<string, Scale>;
+const SLIDE_OF = {
+  oilPressure: 'oilPsi',
+  oilWarmth: 'oilF',
+  headWarmth: 'headF',
+  fuelLeft: 'fuelLeft',
+  fuelRight: 'fuelRight',
+  ampere: 'amps',
+} as const;
+/** Distance between two marks, m. */
+const SLIDE = 0.0036;
 /** The small aircraft leans 20 degrees in a turn of three degrees a second. */
 const TURN_GAIN = 20 / 3;
 
@@ -118,6 +191,11 @@ export function placeParts(
     set(`altitude${feet}`, angle);
     set(`altitudeB${feet}`, angle);
   }
+  set('suction', -pointerAngle(faces.suction.scale, p.suctionInHg));
+  set('fuelPressure', -pointerAngle(faces.fuelPressure.scale, p.fuelPsi));
+  for (const [name, scale] of Object.entries(SLIDES)) {
+    set(name, 0, (pointerAngle(scale, p[SLIDE_OF[name as keyof typeof SLIDE_OF]]) / DEG) * SLIDE);
+  }
   // Pushed in is more power; the axes point out.
   set('throttle', 0, (1 - p.throttle) * TRAVEL.throttle);
   set('propeller', 0, (1 - p.propeller) * TRAVEL.propeller);
@@ -150,11 +228,14 @@ export class Cockpit {
   readonly drops: THREE.Mesh;
   readonly pose = restingCockpit();
   readonly shadow: SunShadow;
+  private readonly trim = new TrimUniforms();
   private readonly parts = Array.from({ length: PARTS }, () => new THREE.Matrix4());
   private readonly near = { value: new THREE.Matrix4() };
   private readonly around = { value: DIRECTIONS.map(() => new THREE.Vector3()) };
   private readonly sunInside = { value: new THREE.Vector3() };
-  private readonly glow = { value: new THREE.Vector3() };
+  /** Lamps of the panel. They only shine when it is dark. */
+  readonly lamps: PanelLamps = { flood: 0.6, posts: 0.6, inside: 0.8 };
+  private readonly lit = { value: new THREE.Vector3() };
   private readonly pane = { value: new THREE.Vector2() };
   private readonly lamp = { value: 1 };
   private readonly shadowScene = new THREE.Scene();
@@ -173,12 +254,13 @@ export class Cockpit {
     skin: THREE.Object3D,
     reversed: boolean,
   ) {
-    this.shadow = new SunShadow(1024, 1.15, new THREE.Vector3(-0.05, 0.05, 2.3), reversed);
+    this.shadow = new SunShadow(2048, 1.15, new THREE.Vector3(-0.05, 0.05, 2.3), reversed);
     const [lightA, lightB, bounceA, bounceB] = model.light;
     const print = drawPrints(model.prints, faces);
     this.print = print;
     const grain = grainTexture(4);
-    this.textures = [...model.light, print, grain];
+    const panel = drawPanelLight(model.places);
+    this.textures = [...model.light, print, grain, panel];
     const part = { value: this.parts };
     const uniforms = {
       ...pick(shared, 'uSky', 'uGray', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
@@ -195,10 +277,13 @@ export class Cockpit {
       uGrain: { value: grain },
       uAround: this.around,
       uSunInside: this.sunInside,
-      uGlow: this.glow,
+      uPanelLight: { value: panel },
+      uLamps: this.lit,
       uLamp: this.lamp,
       uTime: shared.uTime,
       uPane: this.pane,
+      uTrim: this.trim.uTrim,
+      uUse: this.trim.uUse,
     };
     const material = (
       vertexShader: string,
@@ -262,6 +347,11 @@ export class Cockpit {
     if (this.drops.visible) this.drops.matrixWorld.copy(this.glass.matrixWorld);
   }
 
+  /** Changes the covering of the cabin. `wear` is how much it has been used, 0 to 1. */
+  retrim(trim: CabinTrim, wear: number): void {
+    this.trim.set(trim, wear);
+  }
+
   /** Pressure in the window of the altimeter, inches of mercury. */
   setPressure(inHg: number): void {
     if (Math.abs(inHg - this.setting) < 0.005) return;
@@ -293,7 +383,8 @@ export class Cockpit {
     });
     this.sunInside.value.copy(sun).applyQuaternion(q.clone().invert());
     const dark = Math.max(0, Math.min(1, (0.12 - this.shared.uTrueSun.value.y) / 0.16));
-    this.glow.value.set(1, 0.62, 0.36).multiplyScalar(0.16 * dark);
+    const { flood, posts, inside } = this.lamps;
+    this.lit.value.set(flood, posts, inside).multiplyScalar(0.3 * dark);
     // Displays are dimmed at night.
     this.lamp.value = 2.6 + (0.3 - 2.6) * dark;
   }

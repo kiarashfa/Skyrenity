@@ -1,7 +1,32 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
+import { GLSL_PANEL_LIGHT } from './panel-light.ts';
+import { GLSL_TRIM } from './trim.ts';
 
 /** Number of parts that can move on their own. */
-export const PARTS = 32;
+export const PARTS = 48;
+
+/** What surfaces are made of, in the order of the model file. */
+const KINDS = [
+  ...['PAINT', 'PLASTIC', 'METAL', 'VINYL', 'CLOTH', 'CARPET', 'PRINT', 'LAMP'],
+  ...['SEAT', 'HOOD', 'HAND', 'BELT', 'BAND', 'WALL'],
+];
+/** Repeats of the grain per meter, how much it bends the light, and which grain: paint, leather, cloth. */
+const FEEL: Record<string, [number, number, number]> = {
+  PAINT: [14, 0.4, 1],
+  PLASTIC: [15, 0.1, 0],
+  METAL: [15, 0, 0],
+  VINYL: [11, 0.8, 1],
+  CLOTH: [16, 1.1, 2],
+  CARPET: [9, 1.4, 2],
+  PRINT: [1, 0, 0],
+  LAMP: [1, 0, 0],
+  SEAT: [13, 0.6, 1],
+  HOOD: [11, 0.8, 1],
+  HAND: [11, 0.8, 1],
+  BELT: [26, 0.5, 2],
+  BAND: [11, 0.8, 1],
+  WALL: [15, 0.1, 0],
+};
 
 export const CABIN_VERTEX = /* glsl */ `
 in vec2 uv1;
@@ -21,9 +46,12 @@ out vec2 vLight;
 out vec2 vPrint;
 out float vWear;
 flat out ivec2 vInfo;
+flat out vec3 vFeel;
 flat out float vCloud;
+const vec3 FEEL[${KINDS.length}] = vec3[](${KINDS.map((k) => `vec3(${FEEL[k]!.map((v) => v.toFixed(2)).join(', ')})`).join(', ')});
 void main() {
   vInfo = ivec2(aInfo.xy + 0.5);
+  vFeel = FEEL[vInfo.y];
   mat4 part = uPart[vInfo.x];
   vec4 p = part * vec4(position, 1.0);
   vec3 n = mat3(part) * normal;
@@ -53,6 +81,7 @@ in vec2 vLight;
 in vec2 vPrint;
 in float vWear;
 flat in ivec2 vInfo;
+flat in vec3 vFeel;
 flat in float vCloud;
 out vec4 color;
 uniform mat4 modelMatrix;
@@ -72,8 +101,6 @@ uniform vec3 uSunDir;
 uniform vec3 uSunInside;
 /** What the world shines with, from the same six directions. */
 uniform vec3 uAround[6];
-/** Small lamps over the instruments. */
-uniform vec3 uGlow;
 /** Brightness of the displays. */
 uniform float uLamp;
 ${GLSL_SKY}
@@ -81,15 +108,9 @@ ${GLSL_LIGHT}
 /** Eyes that look into the cabin open up: it is drawn brighter than the world outside. */
 const float INSIDE = 3.3;
 const float SUN_INSIDE = 1.25;
-const int PAINT = 0;
-const int PLASTIC = 1;
-const int METAL = 2;
-const int VINYL = 3;
-const int CLOTH = 4;
-const int CARPET = 5;
-const int PRINT = 6;
-const int LAMP = 7;
-
+${KINDS.map((name, k) => `const int ${name} = ${k};`).join('\n')}
+${GLSL_TRIM}
+${GLSL_PANEL_LIGHT}
 /** Reads the grain on the side that a surface faces most. */
 vec2 flatOn(vec3 p, vec3 n) {
   vec3 a = abs(n);
@@ -104,45 +125,109 @@ void main() {
   vec3 base = vTint.rgb;
   float rough = vTint.a;
   float metal = kind == METAL ? 1.0 : 0.0;
-
   vec2 at = flatOn(vRest, rest);
   float dist = length(vWorld);
-  float scale = kind == CLOTH ? 16.0 : kind == CARPET ? 9.0 : kind == VINYL ? 11.0 : 15.0;
-  vec4 g = texture(uGrain, at * scale);
-  float smudge = texture(uNoise, at * 2.1).x;
   if (kind == PRINT) {
     base = texture(uPrint, vPrint, -0.6).rgb * 1.8;
   } else if (kind == LAMP) {
     base = texture(uPrint, vPrint, -0.6).rgb;
     rough = 0.15;
   } else {
+    float wear = uUse.y;
+    vec4 g = texture(uGrain, at * vFeel.x);
+    // Four patterns that know nothing of each other: smudges, chips, creases, slow changes.
+    vec4 mark = texture(uNoise, at * 2.1);
+    float up = max(rest.y, 0.0);
+
+    // The middle of a seat is sewn into folds, with a seam and its thread on each side.
+    bool lying = rest.y > 0.55;
+    float side = kind == SEAT ? abs(abs(vRest.x) - 0.25) : 0.0;
+    float middle = kind == SEAT ? 1.0 - smoothstep(0.107, 0.110, side) : 0.0;
+    float woven = middle * uUse.x;
+
     // The grain bends the light where it can be seen, and only darkens or lightens beyond that.
-    vec4 pick = kind == VINYL ? vec4(0, 1, 0, 0) : kind == CLOTH || kind == CARPET ? vec4(0, 0, 1, 0) : vec4(1, 0, 0, 0);
+    vec4 pick = vFeel.z < 0.5 ? vec4(1, 0, 0, 0) : vFeel.z < 1.5 ? vec4(0, 1.0 - woven, woven, 0) : vec4(0, 0, 1, 0);
     float height = dot(g, pick);
-    float bump = kind == PAINT ? 0.55 : kind == VINYL ? 0.8 : kind == CLOTH ? 1.1 : kind == CARPET ? 1.4 : kind == METAL ? 0.0 : 0.10;
-    bump *= 1.0 - smoothstep(0.7, 2.2, dist);
+    float bump = vFeel.y * (1.0 - smoothstep(0.7, 2.2, dist));
     if (bump > 0.01) {
       const float e = 1.5 / 512.0;
-      float du = dot(texture(uGrain, at * scale + vec2(e, 0.0)), pick) - height;
-      float dv = dot(texture(uGrain, at * scale + vec2(0.0, e)), pick) - height;
+      float du = dot(texture(uGrain, at * vFeel.x + vec2(e, 0.0)), pick) - height;
+      float dv = dot(texture(uGrain, at * vFeel.x + vec2(0.0, e)), pick) - height;
       vec3 a = abs(rest);
       vec3 slope = a.z > a.x && a.z > a.y ? vec3(du, dv, 0.0) : (a.y > a.x ? vec3(du, 0.0, dv) : vec3(0.0, dv, du));
       slope = mat3(modelMatrix) * (mat3(uPart[vInfo.x]) * slope);
       n = normalize(n - (slope - n * dot(slope, n)) * bump);
     }
-    if (kind == VINYL || kind >= CLOTH) base *= 0.72 + 0.5 * height;
-    // Hands rub the paint off the edges, and leave fine scratches.
-    float worn = smoothstep(0.35, 0.75, vWear * (0.45 + 1.1 * smudge) + (g.a - 0.4) * 0.25 * vWear);
+
     if (kind == PAINT) {
-      base = mix(base, vec3(0.30, 0.30, 0.31), worn * 0.8);
-      rough = mix(rough, 0.35, worn);
-      metal = worn * 0.7;
-    } else if (kind == PLASTIC) base = mix(base, base * 1.8 + 0.018, worn * 0.7);
-    base *= 1.0 + 0.7 * g.a * (kind == PAINT || kind == METAL ? 0.8 : kind == PLASTIC ? 0.22 : 0.0);
+      base = (base * 1.45 + 0.005) * (0.66 + 0.5 * height) * (0.85 + 0.3 * mark.w);
+      // Hands polish the row of switches and what lies around it.
+      float hand = exp(-pow((vRest.y + 0.19) / 0.07, 2.0)) * smoothstep(0.35, 0.75, mark.y);
+      rough = mix(rough + 0.04, 0.36, hand * (0.2 + 0.8 * wear));
+      // Paint breaks off at edges: a ring of primer, bare metal in the middle.
+      float bite = vWear * (0.55 + 0.75 * wear) + (mark.y - 0.5) * 0.75 + (mark.z - 0.5) * 0.45 + (g.r - 0.4) * 0.3;
+      float shown = step(0.04, vWear) * min(1.0, wear * 1.4);
+      float bare = smoothstep(1.0 - wear * 0.3, 1.05 - wear * 0.3, bite) * shown;
+      base = mix(base, vec3(0.15, 0.155, 0.135), smoothstep(0.92 - wear * 0.3, 0.96 - wear * 0.3, bite) * shown);
+      base = mix(base, vec3(0.42, 0.42, 0.43), bare);
+      metal = bare * 0.85;
+      rough = mix(rough, 0.34, bare);
+      base += 0.10 * g.a * g.a * wear;
+    } else if (kind == PLASTIC) {
+      float worn = smoothstep(0.35, 0.75, vWear * (0.45 + 1.1 * mark.x) + (g.a - 0.4) * 0.25 * vWear);
+      base = mix(base, base * 1.8 + 0.018, worn * 0.7) * (1.0 + 0.15 * g.a);
+      // The sun turns red knobs into orange. The switches at the left lie in the shade.
+      if (base.r > 0.2 && base.g < 0.06 && vRest.x > -0.1) base = mix(base, vec3(0.46, 0.085, 0.045), smoothstep(0.0, 0.9, wear) * (0.5 + 0.5 * mark.x));
+      else if (base.r < 0.05) {
+        base = base * 1.4 + 0.003;
+        rough = mix(rough, 0.30, vWear * wear);
+      }
+    } else if (kind == METAL) {
+      base *= 1.0 + 0.56 * g.a;
+      // Plating wears down to brass.
+      if (vTint.r > 0.2) base = mix(base, vec3(0.42, 0.31, 0.15), vWear * smoothstep(0.0, 0.9, wear) * smoothstep(0.35, 0.65, mark.y));
+    } else if (kind == SEAT) {
+      base = mix(uTrim[T_SEAT], uTrim[T_INSERT], middle) * (0.80 + 0.36 * height);
+      rough = mix(0.50, 0.95, woven);
+      float along = lying ? vRest.z : vRest.y;
+      float d = (fract(along / 0.058) - 0.5) * 0.058;
+      float edge_ = 0.029 - abs(d);
+      base *= 1.0 - 0.62 * middle * exp(-edge_ * edge_ / 0.000022);
+      vec3 axis = lying ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+      n = normalize(n + mat3(modelMatrix) * axis * sign(d) * middle * 0.42 * exp(-edge_ * edge_ / 0.00012));
+      base *= 1.0 - 0.7 * exp(-pow((side - 0.1085) / 0.0014, 2.0));
+      float thread = (1.0 - smoothstep(0.0007, 0.0012, abs(side - 0.1145))) * step(0.35, fract(along / 0.0068));
+      base = mix(base, uTrim[T_THREAD], thread * (1.0 - smoothstep(0.9, 1.7, dist)));
+      // Where people sit the skin creases, darkens and gets a shine.
+      float crease = 1.0 - smoothstep(0.0, 0.045, abs(mark.z - 0.5));
+      float used = 0.48 * wear;
+      base *= 1.0 - used * 0.55 * crease * (0.2 + 0.8 * mark.y);
+      base *= 1.0 - used * 0.55 * smoothstep(0.45, 0.8, mark.x);
+      rough -= used * 0.3 * smoothstep(0.4, 0.8, mark.y) * (1.0 - woven);
+    } else if (kind == HOOD) {
+      // The sun takes the black out of the shield, more where it lies flat, and splits it at last.
+      float gone = (0.05 + 0.75 * wear) * smoothstep(-0.1, 0.8, rest.y) * (0.75 + 0.4 * mark.w);
+      base = mix(base * (0.72 + 0.5 * height), vec3(0.066, 0.068, 0.073), clamp(gone, 0.0, 1.0));
+      if (wear > 0.3) {
+        float line = 1.0 - smoothstep(0.05, 0.30, texture(uGrain, at * 2.3).g);
+        base = mix(base, vec3(0.012), line * wear * wear * 0.85 * up * smoothstep(0.50, 0.75, mark.w));
+      }
+    } else if (kind == HAND) {
+      base *= 1.25 * (0.72 + 0.5 * height);
+      rough = mix(rough, 0.27, (0.2 + 0.8 * wear) * smoothstep(0.25, 0.7, mark.w));
+    } else if (kind == CARPET) {
+      vec4 pile = texture(uNoise, at * 11.3);
+      base = uTrim[T_CARPET] * (0.45 + 0.6 * pile.z + 0.5 * pile.x) * (0.8 + 0.4 * mark.y);
+    } else {
+      int own = kind == BELT ? T_BELT : kind == BAND ? T_BAND : kind == VINYL ? T_LINING : T_WALL;
+      // Dark cloth and leather keep their color: the stitches of the shield, for one.
+      if ((kind != CLOTH && kind != VINYL) || vTint.r > 0.12) base = uTrim[own];
+      if (kind != WALL) base *= 0.72 + 0.5 * height;
+      base *= 1.0 - 0.3 * wear * smoothstep(0.48, 0.85, mark.x * 0.6 + mark.y * 0.4);
+    }
     // Dust lies on what faces up.
-    float dust = max(rest.y, 0.0) * smoothstep(0.35, 0.9, smudge) * 0.13;
-    base = mix(base, vec3(0.19, 0.18, 0.16), dust * (kind == METAL ? 0.3 : 0.55));
-    rough = clamp(rough + (smudge - 0.5) * 0.08, 0.12, 1.0);
+    base = mix(base, vec3(0.20, 0.185, 0.16), (0.02 + 0.24 * wear) * up * (0.35 + 0.65 * mark.w) * (0.7 + 0.6 * mark.z) * (kind == METAL ? 0.3 : 1.0));
+    rough = clamp(rough + (mark.x - 0.5) * 0.08, 0.12, 1.0);
   }
 
   vec3 a = texture(uLightA, vLight).rgb;
@@ -160,13 +245,16 @@ void main() {
   vec3 t = max(-uSunInside, 0.0);
   soft += uSunColor * vCloud * 1.5 * (dot(c, s * s) + dot(d, t * t));
 
-  float shadow = 0.0;
-  for (int k = 0; k < 4; k++) {
-    vec2 o = vec2(float(k & 1) - 0.5, float(k >> 1) - 0.5) * 0.0011;
-    shadow += texture(uShadow, vec3(vSun.xy + o, vSun.z));
-  }
-  shadow *= 0.25 * vCloud * 0.86;
   float nl = max(dot(n, uSunDir), 0.0);
+  float shadow = 0.0;
+  // What faces away from the light needs no look at its shadow.
+  if (nl * max(uSunColor.r, uSunColor.b) > 1e-5) {
+    for (int k = 0; k < 4; k++) {
+      vec2 o = vec2(float(k & 1) - 0.5, float(k >> 1) - 0.5) * 0.0011;
+      shadow += textureLod(uShadow, vec3(vSun.xy + o, vSun.z), 0.0);
+    }
+    shadow *= 0.25 * vCloud * 0.86;
+  }
   float nv = max(dot(n, -dir), 0.02);
   vec3 h = normalize(uSunDir - dir);
   float nh = max(dot(n, h), 0.0);
@@ -193,9 +281,11 @@ void main() {
   float mirror = pow(1.0 - nv, 5.0) * (1.0 - rough);
   light += mix(first, vec3(1.0), mirror) * (seen * open * 1.6 + soft * mix(0.6, 1.3, metal)) * (1.0 - 0.75 * rough) * (kind == PRINT ? 0.3 : 1.0);
 
-  // Pointers and faces are lit from the rim when it gets dark.
-  if (kind == PRINT || (kind == PLASTIC && base.r > 0.6)) light += base * uGlow;
-  if (kind == PAINT) light += base * uGlow * 0.8;
+  if (uLamps.x + uLamps.y + uLamps.z > 0.0 && kind != LAMP) {
+    // Letters and pointers are lit from within, dark faces and the caps of switches are not.
+    float printed = kind == PRINT || (kind == PLASTIC && vRest.y > -0.17) ? smoothstep(0.05, 0.5, max(base.r, base.g)) : 0.0;
+    light += base * (1.0 - 0.6 * metal) * panelLamps(vRest, normalize(mat3(uPart[vInfo.x]) * rest), printed);
+  }
   if (kind == LAMP) light = light * 0.5 + base * uLamp;
   color = vec4(light, 1.0);
 }`;
@@ -234,6 +324,7 @@ out vec4 color;
 uniform sampler2D uNoise;
 uniform sampler2D uGrain;
 uniform vec3 uSunDir;
+uniform vec3 uSunInside;
 uniform vec3 uAround[6];
 uniform mat4 modelMatrix;
 ${GLSL_SKY}
@@ -245,12 +336,20 @@ void main() {
   float f = pow(1.0 - abs(dot(n, dir)), 5.0);
   vec3 r = reflect(dir, n);
   if (vKind == 1) {
-    // What the glass mirrors lies behind the pilot: side windows, bright, and the dark cabin.
+    // What the glass mirrors lies behind the pilot: side windows, the rear one, and the dark cabin.
     vec3 q = transpose(mat3(modelMatrix)) * r;
-    float side = smoothstep(0.35, 0.62, abs(q.x)) * smoothstep(-0.15, 0.1, q.y) * smoothstep(0.55, 0.35, q.y);
-    vec3 seen = mix(uAround[4] * 0.03, mix(uAround[0], uAround[3], step(q.x, 0.0)), side);
+    vec2 beside = vec2(q.z, q.y) / max(abs(q.x), 1e-3);
+    float side = smoothstep(0.30, 0.36, abs(q.x))
+      * smoothstep(-0.16, -0.10, beside.y) * smoothstep(0.62, 0.54, beside.y) * smoothstep(0.03, 0.07, abs(beside.x - 1.05));
+    vec2 behind = q.xy / max(q.z, 1e-3);
+    float rear = step(0.0, q.z) * smoothstep(0.20, 0.16, abs(behind.x)) * smoothstep(0.02, 0.05, behind.y) * smoothstep(0.17, 0.14, behind.y);
+    // Seen from the seat the glass mirrors what lies below: a lap, bright when the sun reaches it.
+    vec3 lap = uAround[1] * 0.10 + uSunColor * max(uSunInside.y, 0.0) * 0.035;
+    vec3 seen = mix(lap * smoothstep(0.1, -0.35, q.y) + uAround[4] * 0.05, mix(uAround[0], uAround[3], step(q.x, 0.0)), max(side, rear * 0.8));
     vec4 g = texture(uGrain, vRest.xy * 9.0);
-    color = vec4(seen * (0.045 + 0.9 * f) * (1.0 + 0.6 * g.a) + uSunColor * 0.0006 * g.a, 0.02 + 0.5 * f);
+    // Wiped with a sleeve: a thin veil that shows where a window is mirrored.
+    float veil = texture(uNoise, vRest.xy * 5.0).x;
+    color = vec4(seen * (0.085 + 0.9 * f) * (0.8 + 0.4 * veil + 0.6 * g.a) + uSunColor * 0.0006 * g.a, 0.03 + 0.5 * f);
     return;
   }
   vec2 at = abs(n.y) > abs(n.x) ? vRest.xz : vRest.zy;

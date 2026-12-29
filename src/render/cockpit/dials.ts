@@ -31,7 +31,11 @@ export interface Dial {
 }
 
 /** The faces of one aircraft's panel. */
-export type PanelFaces = Record<'airspeed' | 'climb' | 'manifold' | 'rpm' | 'mixture', Dial>;
+export type PanelFaces = Record<(typeof DIALS)[number], Dial>;
+const DIALS = [
+  ...(['airspeed', 'climb', 'manifold', 'rpm', 'mixture'] as const),
+  ...(['suction', 'fuelPressure'] as const),
+];
 
 const RAD = Math.PI / 180;
 
@@ -238,6 +242,20 @@ function clock(c: Pen, r: number): void {
   for (let k = 1; k <= 12; k++) write(c, String(k), ...at(k * 30, r * 0.64), r * 0.2);
 }
 
+/** The plate around the fuel selector, seen from the seats: forward is up. */
+function fuelSelector(c: Pen, r: number): void {
+  write(c, 'BOTH ON', 0, -r * 0.8, r * 0.2);
+  for (const [text, x] of [
+    ['LEFT', -0.68],
+    ['RIGHT', 0.68],
+  ] as const) {
+    write(c, text, x * r, 0, r * 0.2);
+    write(c, '24.5 GAL', x * r, r * 0.2, r * 0.11);
+  }
+  write(c, 'FUEL', 0, r * 0.62, r * 0.2);
+  write(c, 'TAKEOFF AND LANDING ON BOTH', 0, r * 0.82, r * 0.07);
+}
+
 /** Sky and ground on the ball of the horizon. The picture covers 77 degrees each way. */
 function horizonBall(c: Pen, r: number): void {
   const half = r / 0.48 / 2;
@@ -305,7 +323,7 @@ export function drawPrints(sheet: PrintSheet, faces: PanelFaces): Prints {
   const c = canvas.getContext('2d')!;
   c.fillStyle = FACE;
   c.fillRect(0, 0, ...sheet.size);
-  for (const name of ['airspeed', 'climb', 'manifold', 'rpm', 'mixture'] as const) {
+  for (const name of DIALS) {
     inCell(c, cells, name, (r) => drawDial(c, r, faces[name]));
   }
   inCell(c, cells, 'altitude', (r) => altitude(c, r));
@@ -313,6 +331,7 @@ export function drawPrints(sheet: PrintSheet, faces: PanelFaces): Prints {
   inCell(c, cells, 'course', (r) => course(c, r));
   inCell(c, cells, 'turn', (r) => turnFace(c, r));
   inCell(c, cells, 'clock', (r) => clock(c, r));
+  inCell(c, cells, 'fuelSelector', (r) => fuelSelector(c, r));
   inCell(c, cells, 'horizonBall', (r) => horizonBall(c, r));
   inCell(c, cells, 'horizonRing', (r) => horizonRing(c, r));
   for (const [name, text] of Object.entries(sheet.labels)) placard(c, cells, name, text);

@@ -8,18 +8,22 @@ import bpy
 from mathutils import Matrix, Vector
 
 # What a surface is made of. The shader has the same list.
-PAINT, PLASTIC, METAL, VINYL, CLOTH, CARPET, PRINT, LAMP = range(8)
+# From SEAT on the trim gives the color: skin of the shield (HOOD) and of the yokes (HAND), belts,
+# the band along the doors, molded walls.
+PAINT, PLASTIC, METAL, VINYL, CLOTH, CARPET, PRINT, LAMP, SEAT, HOOD, HAND, BELT, BAND, WALL = range(14)
 
 PARTS = [
     "cabin", "yokeLeft", "yokeRight", "airspeed", "horizonBall", "horizonRing", "altitude100",
     "altitude1000", "altitude10000", "turn", "slip", "headingCard", "climb", "manifold", "rpm",
     "clockHour", "clockMinute", "mixture", "altitudeB100", "altitudeB1000", "altitudeB10000",
     "throttle", "propeller", "cowlLever", "flapLever", "flapNeedle", "trimWheel", "compass",
+    "suction", "fuelPressure", "oilPressure", "oilWarmth", "fuelLeft", "fuelRight", "ampere", "headWarmth",
+    "fuelSelector",
 ]  # fmt: skip
 P = {n: k for k, n in enumerate(PARTS)}
 
 # Printed faces share one picture. Each has a place in it, px: left, top, width, height.
-SHEET = (2048, 3328)
+SHEET = (2048, 3584)
 CELLS = {
     name: [(k % 4) * 512, (k // 4) * 512, 512, 512]
     for k, name in enumerate(
@@ -34,6 +38,9 @@ CELLS |= {
     "transponder": [1024, 2048, 1024, 302],
     "autopilot": [1024, 2350, 1024, 350],
     "compass": [1024, 2704, 1024, 96],
+    "suction": [0, 3312, 256, 256],
+    "fuelPressure": [256, 3312, 256, 256],
+    "fuelSelector": [512, 3312, 256, 256],
 }
 # What is written on each label.
 LABELS = {}
@@ -49,7 +56,7 @@ def _row(names, x, y, w, h, across):
 _row(
     ("PRIMER", "MASTER", "IGNITION", "PANEL LT", "RADIO LT", "FUEL PUMP", "PITOT HT", "NAV LT",
      "BEACON", "STROBE", "TAXI LT", "LDG LT", "CARB HEAT", "THROTTLE", "PROP RPM", "MIXTURE",
-     "ALT STATIC", "PUSH OPEN", "CLOSE", "FUEL QTY", "OIL", "AMP", "MANEUVER SPEED 102 KIAS",
+     "ALT STATIC", "PUSH OPEN", "CLOSE", ("FUEL QTY", "L  FUEL  R"), ("OIL", "PSI  OIL  F"), ("AMP", "AMP  CHT"), "MANEUVER SPEED 102 KIAS",
      ("PLATE", "CARDINAL")),
     0, 1536, 512, 80, 4,
 )  # fmt: skip
@@ -64,6 +71,8 @@ _row(
     0, 3144, 128, 40, 16,
 )  # fmt: skip
 
+_row(("HIGH VOLTAGE", "PARKING BRAKE", "FUEL SHUTOFF", ("door", "OPEN   CLOSE   LOCK")), 0, 3236, 512, 64, 4)
+
 # Paint and materials: linear color, roughness, kind.
 BLACK_PAINT = ((0.018, 0.0185, 0.0195), 0.62, PAINT)
 GRAY_PAINT = ((0.075, 0.077, 0.08), 0.55, PAINT)
@@ -74,9 +83,9 @@ ORANGE = ((0.72, 0.17, 0.02), 0.5, PLASTIC)
 RED = ((0.42, 0.018, 0.012), 0.38, PLASTIC)
 SCREW = ((0.05, 0.05, 0.052), 0.35, METAL)
 STEEL = ((0.52, 0.52, 0.53), 0.28, METAL)
-SHIELD = ((0.021, 0.0205, 0.02), 0.72, VINYL)
+SHIELD = ((0.021, 0.0205, 0.02), 0.72, HOOD)
 BLUE = ((0.012, 0.035, 0.15), 0.38, PLASTIC)
-GRIP = ((0.013, 0.013, 0.014), 0.5, VINYL)
+GRIP = ((0.013, 0.013, 0.014), 0.5, HAND)
 
 # The upper and the lower panel lean forward by the same small angle.
 LEAN = 0.0307
@@ -100,6 +109,8 @@ GAUGES = {
     "bearing": (0.1893, 0.0169, UPPER, FACE),
 }
 WINDOWS = {"OIL": -0.412, "FUEL QTY": -0.3587, "AMP": -0.2523}
+# Small round gauges: suction on the upper panel, fuel pressure on the lower.
+LITTLE = {"suction": (-0.4700, 0.0820, UPPER), "fuelPressure": (-0.4620, -0.0705, LOWER)}
 PLATE_RIGHT = -0.0435
 
 

@@ -16,6 +16,17 @@ export interface Readings {
   rpm: number;
   /** Warmth of the exhaust, 0 to 1 of the scale. */
   exhaust: number;
+  suctionInHg: number;
+  fuelPsi: number;
+  oilPsi: number;
+  /** Warmth of the oil and of the hottest cylinder, degrees Fahrenheit. */
+  oilF: number;
+  headF: number;
+  /** Current into the battery, A. */
+  amps: number;
+  /** Fuel in each wing, 0 to 1. */
+  fuelLeft: number;
+  fuelRight: number;
 }
 
 /** Seconds until a pointer has covered most of the way. */
@@ -28,6 +39,12 @@ const DELAY = {
   manifoldInHg: 0.25,
   rpm: 0.2,
   exhaust: 6,
+  suctionInHg: 0.8,
+  fuelPsi: 0.6,
+  oilPsi: 0.8,
+  oilF: 90,
+  headF: 40,
+  amps: 0.4,
 };
 const HG = 3386.389;
 const TOP_POWER = 134_000;
@@ -50,13 +67,24 @@ export class Instruments {
     manifoldInHg: 29.9,
     rpm: 0,
     exhaust: 0,
+    suctionInHg: 0,
+    fuelPsi: 0,
+    oilPsi: 0,
+    oilF: 60,
+    headF: 60,
+    amps: 0,
+    fuelLeft: 0.75,
+    fuelRight: 0.75,
   };
   /** Pressure at sea level that the altimeter is set to, Pa. The co-pilot sets it. */
   settingPa = 101_325;
   private before: number | null = null;
 
-  private truth(model: FlightModel, dt: number): Omit<Readings, 'heading' | 'bank' | 'pitch'> {
+  private truth(model: FlightModel, dt: number): Pick<Readings, keyof typeof DELAY> {
     const { sums, rates, euler } = model;
+    const rpm = ((model.propeller?.speed ?? 0) * 30) / Math.PI;
+    const share = Math.max(0, (model.engine?.powerW ?? 0) / TOP_POWER);
+    const burning = (model.engine?.fuelKgS ?? 0) > 0;
     const altitudeFt =
       pressureAltitudeFt(model.air.pressurePa) - pressureAltitudeFt(this.settingPa);
     const climbFpm =
@@ -73,8 +101,15 @@ export class Instruments {
       // The ball rolls to where the sum of weight and side force points.
       slip: Math.max(-0.26, Math.min(0.26, -Math.atan2(sums.fy, Math.max(1, -sums.fz)))),
       manifoldInHg: model.engine?.intake ?? model.air.pressurePa / HG,
-      rpm: ((model.propeller?.speed ?? 0) * 30) / Math.PI,
-      exhaust: Math.min(1, 0.25 + 0.6 * Math.max(0, (model.engine?.powerW ?? 0) / TOP_POWER)),
+      rpm,
+      exhaust: Math.min(1, 0.25 + 0.6 * share),
+      // Pumps on the engine: a valve holds each pressure once the engine turns fast enough.
+      suctionInHg: 5 * Math.min(1, rpm / 1200),
+      fuelPsi: burning ? 4.5 : 0,
+      oilPsi: 78 * Math.min(1, rpm / 1800) ** 0.6,
+      oilF: burning ? 165 + 30 * share : 60,
+      headF: burning ? 260 + 130 * share : 60,
+      amps: burning && rpm > 900 ? 4 : -8,
     };
   }
 

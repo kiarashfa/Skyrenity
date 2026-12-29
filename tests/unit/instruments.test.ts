@@ -39,6 +39,19 @@ describe('what the instruments read', () => {
     expect(r.bank).toBeCloseTo(model.euler.bank, 9);
   });
 
+  it('the engine gauges stand in the green in cruise', () => {
+    const { model } = flying();
+    const instruments = new Instruments();
+    instruments.update(model, 0);
+    const r = instruments.readings;
+    expect(r.suctionInHg).toBeGreaterThan(4.6);
+    expect(r.suctionInHg).toBeLessThan(5.4);
+    expect(r.oilPsi).toBeGreaterThan(60);
+    expect(r.oilPsi).toBeLessThan(90);
+    expect(r.headF).toBeGreaterThan(200);
+    expect(r.headF).toBeLessThan(500);
+  });
+
   it('the climb pointer lags behind and then settles', () => {
     const { model, controls } = flying();
     const instruments = new Instruments();

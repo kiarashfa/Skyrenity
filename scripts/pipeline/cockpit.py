@@ -8,24 +8,30 @@ holes, needles that turn. Then the soft light of the cabin is baked: how much li
 from six directions, straight and after bouncing, so that it stays right when the aircraft turns.
 
 Out come `cockpit.glb` and four pictures `light-*.webp`. Axes as in `aircraft.py`: x right, y up,
-z back, in meters from the datum. `draft` skips the light.
+z back, in meters from the datum. `draft` skips the light, `keep` takes the light of the last run,
+for changes that move nothing.
 """
 
 import json
 import math
 import os
 import sys
+import tempfile
 import time
 
 import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aircraft as base  # noqa: E402
 from cabin_tools import (  # noqa: E402
+    BAND,
+    BELT,
     BEZEL,
     BLACK_PAINT,
     CARPET,
@@ -37,8 +43,10 @@ from cabin_tools import (  # noqa: E402
     GAUGES,
     GRAY_PAINT,
     GRIP,
+    HOOD,
     KNOB,
     LAMP,
+    LITTLE,
     LOWER,
     METAL,
     ORANGE,
@@ -49,12 +57,14 @@ from cabin_tools import (  # noqa: E402
     LABELS,
     PRINT,
     RED,
+    SEAT,
     SHEET,
     SHELF,
     SHIELD,
     STEEL,
     UPPER,
     VINYL,
+    WALL,
     WHITE,
     WINDOWS,
     box,
@@ -85,6 +95,11 @@ def plane_behind(s):
 def plane_above(s):
     half = [(0, 1), (0.1, 0.8), (0.12, 0.32), (0.86, 0.12), (0.86, -0.08), (0.12, -0.06), (0.07, -0.62), (0.36, -0.76), (0.36, -0.9), (0, -0.84)]
     return [(x * s, y * s) for x, y in half] + [(-x * s, y * s) for x, y in half[-2:0:-1]]
+
+
+def post_height(r):
+    """How far above the middle of a gauge its lamp stands."""
+    return max(1.3 * r, r + 0.0075)
 
 
 def instruments(cabin, pivots):
@@ -207,6 +222,20 @@ def instruments(cabin, pivots):
         for a in (0, math.pi / 2):
             me = plate([box(-0.0004, -FACE * 0.5, 0.0004, FACE * 0.5, 0.0002, 1)], 0.0004, 0.0001, 0)
             cabin.add_mesh(me, f @ Matrix.Rotation(a, 4, "Z") @ Matrix.Translation((0, 0, 0.0018)), WHITE)
+    for name, (x, y, z0) in LITTLE.items():
+        # The same body as the large ones, smaller.
+        f = frames[name] = on_panel(z0) @ Matrix.Translation((x, y, 0))
+        ring(cabin, [(0.0166, -0.0024), (0.0150, -0.0024), (0.0136, -0.0021), (0.0131, -0.0062), (0.0126, -0.0066)], f, BEZEL, sides=56)
+        f = f @ Matrix.Translation((0, 0, -0.0065))
+        printed(cabin, name, f, 0.0131, sides=40)
+        needle(cabin, name, f, 0.0131, 0.0012, 0.0006)
+        pivots[name] = {"at": list(f.translation), "axis": list((f.to_3x3() @ Vector((0, 0, 1))).normalized())}
+
+    # A small lamp with a cap over each round gauge.
+    for x, y, z0, r in [*GAUGES.values(), *((x, y, z0, 0.0131) for x, y, z0 in LITTLE.values())]:
+        f = on_panel(z0) @ Matrix.Translation((x, y + post_height(r), 0))
+        ring(cabin, [(0.0034, 0), (0.0034, 0.0012), (0.0023, 0.0017), (0.0023, 0.0082), (0.0030, 0.0088), (0.0030, 0.0110), (0.0022, 0.0118), (0.0001, 0.0119)], f, KNOB, sides=16, wear=0.6)
+
     for name in ("altitude", "heading", "course1", "course2", "clock", "altitude2", "bearing"):
         x, y, z0, face = GAUGES[name]
         d = 0.033 if face == FACE else 0.0262
@@ -214,7 +243,7 @@ def instruments(cabin, pivots):
     return frames
 
 
-def flight_panel(cabin):
+def flight_panel(cabin, pivots):
     up, low, shelf = on_panel(UPPER), on_panel(LOWER), on_panel(SHELF)
     edge = [
         (PLATE_RIGHT, 0.2035), (-0.095, 0.2045), (-0.151, 0.2045), (-0.214, 0.2045), (-0.278, 0.2045), (-0.33, 0.2035),
@@ -222,6 +251,7 @@ def flight_panel(cabin):
         (-0.512, 0.0955), (-0.522, 0.0755), (-0.532, 0.0575), (-0.5385, 0.022), (-0.544, -0.0385), (PLATE_RIGHT, -0.0385),
     ]  # fmt: skip
     holes = [circle(x, y, GAUGE if face == FACE else 0.0312) for x, y, z0, face in GAUGES.values() if z0 == UPPER and x < 0]
+    holes += [circle(x, y, 0.0152, 56) for x, y, z0 in LITTLE.values() if z0 == UPPER]
     cabin.add_mesh(plate([edge, *holes], 0.0032, 0.0007), up, BLACK_PAINT, wear=0.8)
     for x, y in ((-0.056, 0.192), (-0.056, 0.065), (-0.056, -0.028), (-0.245, 0.192), (-0.245, 0.065), (-0.43, 0.172), (-0.245, -0.03), (-0.44, -0.03), (-0.531, -0.028), (-0.505, 0.078)):
         screw(cabin, up, x, y, 0.0036)
@@ -229,6 +259,7 @@ def flight_panel(cabin):
 
     edge = box(-0.5385, -0.1725, PLATE_RIGHT, -0.0445, 0.003)
     holes = [circle(x, y, GAUGE if face == FACE else 0.0312) for x, y, z0, face in GAUGES.values() if z0 == LOWER]
+    holes += [circle(x, y, 0.0152, 56) for x, y, z0 in LITTLE.values() if z0 == LOWER]
     holes += [box(x - 0.0205, -0.1065, x + 0.0205, -0.0655, 0.003) for x in WINDOWS.values()]
     holes.append(circle(-0.305, -0.0905, 0.0205))
     cabin.add_mesh(plate([edge, *holes], 0.0032, 0.0007), low, BLACK_PAINT, wear=0.8)
@@ -251,7 +282,12 @@ def flight_panel(cabin):
             span = high - low_ - 0.03
             screw(cabin, f @ Matrix.Translation((0, 0, 0.0022)), -0.03875, low_ + 0.015 + span * k / (1 if f == low else 3), 0.0031)
     for name, x in WINDOWS.items():
-        small_gauges(cabin, low @ Matrix.Translation((x, -0.086, 0)), name)
+        small_gauges(cabin, low @ Matrix.Translation((x, -0.086, 0)), name, pivots)
+    # Warns when the alternator has been shut off because of its voltage.
+    jewel = low @ Matrix.Translation((-0.2165, -0.0600, 0))
+    ring(cabin, [(0.0056, 0), (0.0054, 0.0016), (0.0044, 0.0019), (0.0040, 0.0012)], jewel, STEEL, sides=28, wear=0.5)
+    ring(cabin, [(0.0041, 0.0010), (0.0034, 0.0030), (0.0020, 0.0041), (0.0001, 0.0045)], jewel, ((0.09, 0.004, 0.003), 0.16, PLASTIC), sides=28, smooth=2)
+    label(cabin, "HIGH VOLTAGE", low, -0.2165, -0.0715, 0.0245)
 
     # The shelf with the switches.
     edge, inner = box(-0.5385, -0.241, -0.1335, -0.1755, 0.003), box(-0.531, -0.2355, -0.141, -0.181, 0.003)
@@ -275,22 +311,29 @@ def flight_panel(cabin):
         label(cabin, name, f, x, -0.1885, 0.0232)
 
 
-def small_gauges(cabin, f, name):
-    """A square instrument with two short scales."""
+# Each square gauge: the pointer of its upper and of its lower scale, and where they are marked.
+SCALES = {
+    "OIL": (("oilPressure", "green"), ("oilWarmth", "green")),
+    "FUEL QTY": (("fuelLeft", "empty"), ("fuelRight", "empty")),
+    "AMP": (("ampere", ""), ("headWarmth", "green")),
+}
+
+
+def small_gauges(cabin, f, name, pivots):
+    """A square instrument with two short scales. The pointers slide along them."""
     outer, inner = box(-0.0218, -0.0218, 0.0218, 0.0218, 0.003), box(-0.0178, -0.0178, 0.0178, 0.0178, 0.0015)
     cabin.add_mesh(plate([outer, inner], 0.004, 0.0009), f @ Matrix.Translation((0, 0, -0.0012)), BEZEL, wear=0.3)
     cabin.add_mesh(plate([box(-0.02, -0.02, 0.02, 0.02, 0.001, 1)], 0.001, 0.0002, 0), f @ Matrix.Translation((0, 0, -0.0075)), ((0.007, 0.007, 0.0075), 0.6, PLASTIC))
     d = f @ Matrix.Translation((0, 0, -0.0073))
     label(cabin, name, d, 0, 0, 0.026)
-    for y in (0.0105, -0.0105):
+    for y, (part, marks) in zip((0.0105, -0.0105), SCALES[name]):
         for k in range(9):
             tall = 0.0042 if k % 4 == 0 else 0.0026
-            green = 2 <= k <= 6
-            look = ((0.03, 0.36, 0.07), 0.6, PLASTIC) if green else WHITE
+            look = ((0.03, 0.36, 0.07), 0.6, PLASTIC) if marks == "green" and 2 <= k <= 6 else RED if marks == "empty" and k == 0 else WHITE
             x = (k - 4) * 0.0036
             cabin.add_mesh(plate([box(x - 0.00028, y - tall / 2, x + 0.00028, y + tall / 2, 0.0001, 1)], 0.0002, 0.00004, 0), d @ Matrix.Translation((0, 0, 0.0002)), look)
-        x = 0.002 if y > 0 else 0.0045
-        cabin.add_mesh(plate([box(x - 0.0005, y - 0.004, x + 0.0005, y + 0.0055, 0.0002, 1)], 0.0004, 0.0001, 0), d @ Matrix.Translation((0, 0, 0.0014)), WHITE)
+        cabin.add_mesh(plate([box(-0.0005, y - 0.004, 0.0005, y + 0.0055, 0.0002, 1)], 0.0004, 0.0001, 0), d @ Matrix.Translation((0, 0, 0.0014)), WHITE, part)
+        pivots[part] = {"at": list((d @ Vector((0, y, 0.0014)))), "axis": list((d.to_3x3() @ Vector((1, 0, 0))).normalized())}
 
 
 def rocker(cabin, f, x, y, look, on):
@@ -405,6 +448,8 @@ def source_cabin(cabin, groups, source, maps, pivots):
             part, near = "cabin", z < 2.62 and x < 0.05
             mean = c.reshape(-1, 3).mean(0)
             shiny = metal[own][..., 2].mean() > 0.5
+            # The arm that holds compass and mirror is painted black.
+            arm = abs(x) < 0.09 and y > 0.36 and 2.1 < z < 2.42 and shiny
             levels = 1 if near and own.sum() > 20 else 0
             look = (tuple(mean), 0.5, PLASTIC)
             if name == "Int_Cloison":
@@ -425,11 +470,14 @@ def source_cabin(cabin, groups, source, maps, pivots):
                     continue
             else:
                 look = seat_look(x, y, z, size, mean, shiny)
-                if look[2] == CARPET:
+                if look[2] in (CARPET, SEAT, BELT):
                     c = np.broadcast_to(np.array(look[0]), c.shape)
+            if arm:
+                look = ((0.016, 0.016, 0.017), 0.5, PLASTIC)
+                c = np.broadcast_to(np.array(look[0]), c.shape)
             # The rear seats are hardly ever seen.
             me = smoothed(p, t, c, levels, keep=0.4 if z > 3 and own.sum() > 200 else 1)
-            cabin.add_mesh(me, Matrix(), look, part, 1.6 if near or look is SHIELD else 0.45, me.color_attributes["c"], wear=0.5 if look[2] != VINYL else 0)
+            cabin.add_mesh(me, Matrix(), look, part, 1.6 if near or look is SHIELD else 0.45, me.color_attributes["c"], wear=0.5 if look[2] in (PLASTIC, METAL) else 0)
             count[part] = count.get(part, 0) + 1
     for side, x in (("yokeLeft", -0.305), ("yokeRight", 0.2576)):
         f = on_panel(LOWER) @ Matrix.Translation((x, -0.0905, -0.25))
@@ -535,20 +583,21 @@ def walls(cabin, p, c, t):
     band, lower, low = split(wall, BAND_LOW)
     roof = rest.mean(1)[:, 1] > 0.3
     foot = rest.mean(1)[:, 1] < -0.1
-    cream, sand, red, brown = (0.47, 0.435, 0.36), (0.21, 0.175, 0.135), (0.115, 0.017, 0.018), (0.032, 0.026, 0.021)
+    # The trim brings its own colors. These are grays of a middling brightness, for the light that bounces.
+    cream, sand, red, brown = (0.42,) * 3, (0.17,) * 3, (0.06,) * 3, (0.06,) * 3
     for shape, color, rough, kind in (
-        (trim, cream, 0.6, PLASTIC),
+        (trim, cream, 0.6, WALL),
         (upper, sand, 0.6, VINYL),
-        (band, red, 0.55, VINYL),
+        (band, red, 0.55, BAND),
         (lower, brown, 1.0, CARPET),
         (rest[roof], cream, 0.95, CLOTH),
         (rest[foot], brown, 1.0, CARPET),
-        (rest[~roof & ~foot], cream, 0.6, PLASTIC),
+        (rest[~roof & ~foot], cream, 0.6, WALL),
     ):
         if len(shape):
             col = np.broadcast_to(np.array(color), shape.shape)
             me = smoothed(shape, np.zeros((*shape.shape[:2], 2)), col, 0)
-            cabin.add_mesh(me, Matrix(), (color, rough, kind), near=0.9, wear=0.25 if kind == PLASTIC else 0)
+            cabin.add_mesh(me, Matrix(), (color, rough, kind), near=0.9, wear=0.25 if kind == WALL else 0)
     for s in (-1, 1):
         piping(cabin, sill, s, 0.0032, ((0.012, 0.012, 0.012), 0.6, PLASTIC))
         piping(cabin, top, s, 0.0024, STEEL)
@@ -557,11 +606,13 @@ def walls(cabin, p, c, t):
 
 def seat_look(x, y, z, size, mean, shiny):
     if size[2] > 3:
-        return ((0.045, 0.037, 0.03), 1.0, CARPET)
+        return ((0.06,) * 3, 1.0, CARPET)
+    if mean[0] > 1.6 * mean[1] and (shiny or max(size) < 0.3 or y < -0.55):
+        return ((0.09,) * 3, 0.85, BELT)
     if shiny:
         return (tuple(mean), 0.3, METAL)
     if max(size) > 0.3 and y > -0.55 and z > 2.2:
-        return (tuple(mean), 0.6, VINYL)
+        return ((0.2,) * 3, 0.6, SEAT) if mean[0] > 1.6 * mean[1] else (tuple(mean), 0.6, VINYL)
     return (tuple(mean), 0.45, PLASTIC)
 
 
@@ -584,7 +635,7 @@ def frames_of_windows(cabin, groups):
     # The cowling in front of the windshield stays outside.
     around &= (np.abs(mid[:, 0]) > 0.44) | (mid[:, 2] > 2.1)
     take = seen & around
-    cream = ((0.47, 0.435, 0.36), 0.6, PLASTIC)
+    cream = ((0.42,) * 3, 0.6, WALL)
     corners_ = p[take].reshape(-1, 3)
     faces = np.arange(len(corners_)).reshape(-1, 3).tolist()
     print("FRAMES", int(take.sum()))
@@ -612,7 +663,7 @@ def stitches(cabin):
 
 def build(source, groups, maps):
     cabin, pivots = Cabin(), {}
-    flight_panel(cabin)
+    flight_panel(cabin, pivots)
     frames = instruments(cabin, pivots)
     cabin.density = 2.6
     right_side(cabin, pivots)
@@ -620,7 +671,36 @@ def build(source, groups, maps):
     source_cabin(cabin, groups, source, maps, pivots)
     stitches(cabin)
     frames_of_windows(cabin, groups)
+    on_the_walls(cabin, pivots)
     return cabin, pivots, frames
+
+
+def on_the_walls(cabin, pivots):
+    """What stands on surfaces of the source: plates at the door handles, the fuel selector on the floor."""
+    tree = BVHTree.FromPolygons(cabin.verts, cabin.faces)
+    for side in (-1, 1):
+        # Below the handle, flat on the wall.
+        at, n, _, _ = tree.ray_cast(Vector((side * 0.45, -0.276, 2.222)), Vector((side, 0, 0)))
+        if at is None:
+            continue
+        n = n if n.x * side < 0 else -n
+        across = Vector((0, 1, 0)).cross(n).normalized()
+        f = Matrix((across, n.cross(across), n)).transposed().to_4x4()
+        f.translation = at + n * 0.0004
+        cabin.add_mesh(plate([box(-0.030, -0.0065, 0.030, 0.0065, 0.0015)], 0.0012, 0.0003, 1), f @ Matrix.Translation((0, 0, 0.0008)), ((0.02, 0.02, 0.021), 0.45, PLASTIC), wear=0.5)
+        label(cabin, "door", f, 0, 0, 0.056, 0.0011)
+    x, z = 0.0495, 2.085
+    at, _, _, _ = tree.ray_cast(Vector((x, -0.5, z)), Vector((0, -1, 0)))
+    if at is None:
+        raise RuntimeError("no floor for the fuel selector")
+    f = Matrix(((1, 0, 0, x), (0, 0, 1, at.y + 0.004), (0, -1, 0, z), (0, 0, 0, 1)))
+    print("SELECTOR", [round(v, 3) for v in at])
+    ring(cabin, [(0.052, -0.006), (0.0515, 0.003), (0.0495, 0.0045), (0.0465, 0.0045), (0.0460, 0.0032)], f, BLACK_PAINT, sides=72, wear=0.9)
+    printed(cabin, "fuelSelector", f @ Matrix.Translation((0, 0, 0.0033)), 0.0465)
+    ring(cabin, [(0.0150, 0.0033), (0.0146, 0.0120), (0.0120, 0.0142), (0.0001, 0.0146)], f, RED, "fuelSelector", 40, wear=0.6)
+    grip = [(-0.0062, -0.012), (0.0062, -0.012), (0.0050, 0.026), (0, 0.034), (-0.0050, 0.026)]
+    cabin.add_mesh(plate([grip], 0.011, 0.0022, 3), f @ Matrix.Translation((0, 0, 0.0225)), RED, "fuelSelector", wear=0.9)
+    pivots["fuelSelector"] = {"at": list(f.translation), "axis": [0, 1, 0]}
 
 
 def glass_panes(groups, frames, lenses):
@@ -631,7 +711,7 @@ def glass_panes(groups, frames, lenses):
         place.append(p)
         normal.append(n)
         kind.append(np.zeros(len(p)))
-    for f, r in [(f, GAUGES[name][3] + 0.0012) for name, f in frames.items()] + lenses:
+    for f, r in [(f, GAUGES[name][3] + 0.0012 if name in GAUGES else 0.0140) for name, f in frames.items()] + lenses:
         n = 48
         ring_ = [f @ Vector((r * math.cos(2 * math.pi * k / n), r * math.sin(2 * math.pi * k / n), -0.0032)) for k in range(n)]
         mid = f @ Vector((0, 0, -0.0026))
@@ -766,6 +846,7 @@ def bake(o, mat, out, size, samples):
         links.new(square.outputs[0], mix.inputs[k])
         signs.append((times, sign))
     links.new(mix.outputs[0], nodes["Background"].inputs[0])
+    total = np.zeros((size, size), np.float32)
     for side in (1, -1):
         for node, sign in signs:
             node.inputs[1].default_value = sign * side
@@ -781,6 +862,7 @@ def bake(o, mat, out, size, samples):
             a = np.empty(size * size * 4, np.float32)
             im.pixels.foreach_get(a)
             a = a.reshape(size, size, 4)
+            total += a[..., :3].sum(-1)
             # Bounced light is weak: it is stored four times as strong. Roots keep dark steps fine.
             a[..., :3] = np.sqrt((a[..., :3] * (4 if way == "INDIRECT" else 1)).clip(0, 1))
             # Bounced light has no sharp shadows, so it can be smoothed more.
@@ -790,6 +872,55 @@ def bake(o, mat, out, size, samples):
             im.pixels.foreach_set(a.ravel())
             save(im, os.path.join(out, f"light-{'a' if side > 0 else 'b'}-{way.lower()}.webp"), 92)
             print("BAKED", side, way, round(time.time() - t, 1), "s, mean", a[..., :3].mean((0, 1)).round(3).tolist())
+    return total
+
+
+def borrow(place, light, normals, kinds, total, wide=0.005, reach=0.03):
+    """
+    Narrow triangles often miss every spot of the light picture, or lie inside a joint, and would
+    show as black lines. Those take the light of the nearest wide triangle that faces the same way.
+    The thinnest ones take its normal too. Only pieces of the source need this.
+    """
+    size = len(total)
+    cross = np.cross(place[:, 1] - place[:, 0], place[:, 2] - place[:, 0])
+    twice = np.linalg.norm(cross, axis=1)
+    longest = np.max([np.linalg.norm(place[:, k] - place[:, k - 1], axis=1) for k in range(3)], axis=0)
+    tall, normal = twice / (longest + 1e-12), cross / (twice[:, None] + 1e-15)
+    mid, spot = place.mean(1), light.reshape(-1, 3, 2).mean(1)
+    px = (spot * size).astype(int).clip(0, size - 1)
+    lit = total[px[:, 1], px[:, 0]]
+    good = np.flatnonzero((tall > wide) & (lit > 0.02))
+    # Points all over the wide triangles, because some are long. Those near an edge lie a little inside.
+    points, owner, spots = [], [], []
+    corner = light.reshape(-1, 3, 2)
+    for n in range(1, 9):
+        own = good[np.ceil(longest[good] / 0.03).clip(1, 8).astype(int) == n]
+        if not len(own):
+            continue
+        grid = [((i + 1 / 3) / n, (j + 1 / 3) / n) for i in range(n) for j in range(n - i)]
+        w = np.array([(1 - u - v, u, v) for u, v in grid])
+        points.append(np.einsum("gk,tkc->tgc", w, place[own]).reshape(-1, 3))
+        spots.append(np.einsum("gk,tkc->tgc", w, corner[own]).reshape(-1, 2))
+        owner.append(np.repeat(own, len(w)))
+    points, spots, owner = np.concatenate(points), np.concatenate(spots), np.concatenate(owner)
+    tree = KDTree(len(points))
+    for i, q in enumerate(points):
+        tree.insert(q, i)
+    tree.balance()
+    out, count = light.copy(), 0
+    source = np.isin(kinds, (VINYL, CLOTH, CARPET, SEAT, HOOD, BELT, BAND, WALL))
+    normals = normals.copy()
+    for t in np.flatnonzero(source & (tall < wide) & (lit < 0.25)):
+        thin = tall[t] < 0.003
+        near = [i for _, i, d in tree.find_n(mid[t], 32) if d < reach]
+        near = [i for i in near if (thin or abs(normal[owner[i]] @ normal[t]) > 0.6) and lit[owner[i]] > 3 * lit[t]]
+        if near:
+            if thin:
+                normals[3 * t : 3 * t + 3] = normals[3 * owner[near[0]]]
+            out[3 * t : 3 * t + 3] = spots[near[0]]
+            count += 1
+    print("BORROWED", count)
+    return out, normals
 
 
 def calm(a, step, alike):
@@ -816,6 +947,22 @@ def save(im, path, quality):
     im.save_render(path, scene=s)
 
 
+def places():
+    """Where the lamps of the panel shine: round gauges, and what is lit from within."""
+    gauges = {k: [x, y, r] for k, (x, y, _, r) in GAUGES.items()} | {k: [x, y, 0.0131] for k, (x, y, _) in LITTLE.items()}
+    boxes = {k: [x, -0.086, 0.0356, 0.0356] for k, x in WINDOWS.items()} | {"compass": [0, 0.424, 0.041, 0.019]}
+    y = 0.1975
+    for name in ("audio", "navcom1", "navcom2", "transponder"):
+        w, h = RADIOS[name]["size"]
+        boxes[name] = [0.0532, y - h / 2, w, h]
+        y -= h + 0.0032
+    boxes["autopilot"] = [0.05375, -0.1095, *RADIOS["autopilot"]["size"]]
+    # The flap scale and the strip of switches glow too.
+    boxes["flaps"] = [0.186, -0.109, 0.057, 0.105]
+    boxes["switches"] = [0.0, -0.2085, 1.09, 0.066]
+    return {"gauges": gauges, "boxes": boxes}
+
+
 def main():
     args = sys.argv[sys.argv.index("--") + 1 :]
     source, out = map(os.path.abspath, args[:2])
@@ -835,7 +982,16 @@ def main():
     print("UNWRAPPED", round(time.time() - start, 1), "s")
     quick = "quick" in args
     os.makedirs(out, exist_ok=True)
-    bake(o, mat, out, 1024 if quick else 2048, 24 if quick else 1500)
+    last = os.path.join(tempfile.gettempdir(), "skyrenity-cabin-light.npz")
+    if "keep" in args:
+        old = np.load(last)
+        light, total = old["light"], old["total"]
+        if len(light) != len(rows):
+            raise SystemExit("the shape has changed: bake it again")
+    else:
+        total = bake(o, mat, out, 1024 if quick else 2048, 24 if quick else 1500)
+        np.savez(last, light=light, total=total)
+    light, rows[:, 9:12] = borrow(np.array(cabin.verts)[np.array(cabin.faces)], light, rows[:, 9:12], rows[::3, 5], total)
 
     # The compass card turns, its light must not: all of it gets that of the side in the window.
     card = np.flatnonzero(rows[:, 4] == P["compass"])
@@ -855,6 +1011,7 @@ def main():
         "sheet": SHEET,
         "labels": LABELS,
         "radios": RADIOS,
+        "places": places(),
     }
     names = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "_TINT", "_INFO")
     file = os.path.join(out, "cockpit.glb")

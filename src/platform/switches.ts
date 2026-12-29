@@ -37,6 +37,9 @@ export interface Switches {
   pack: string;
   /** Name of a paint scheme of the aircraft. */
   paint: string | null;
+  /** Name of a cabin trim, and how much the cabin has been used, 0 to 1. */
+  trim: string | null;
+  wear: number | null;
 }
 
 function numbers(text: string | null): number[] | null {
@@ -74,5 +77,7 @@ export function readSwitches(search: string): Switches {
     off: new Set(q.get('off')?.split(',') ?? []),
     pack: q.get('pack') ?? 'bay',
     paint: q.get('paint'),
+    trim: q.get('trim'),
+    wear: num('wear'),
   };
 }

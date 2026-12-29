@@ -3,6 +3,7 @@ import type * as THREE from 'three';
 import { type Hinge, readHinges, type StoredHinges } from '../aircraft/load.ts';
 import { loadModel, loadPicture } from '../model-file.ts';
 import type { Cells, PrintSheet } from './dials.ts';
+import type { PanelPlaces } from './panel-light.ts';
 import type { Radios } from './radios.ts';
 
 /** The cabin as the pilot sees it, in the axes of the aircraft's shape. */
@@ -14,6 +15,8 @@ export interface CockpitModel {
   parts: string[];
   pivots: Record<string, Hinge>;
   prints: PrintSheet;
+  /** Where the lamps of the panel shine. */
+  places: PanelPlaces;
 }
 
 interface Extras {
@@ -23,6 +26,7 @@ interface Extras {
   cells: Cells;
   labels: Record<string, string>;
   radios: Radios;
+  places?: PanelPlaces;
 }
 
 export async function loadCockpit(files: Files): Promise<CockpitModel> {
@@ -46,5 +50,7 @@ export async function loadCockpit(files: Files): Promise<CockpitModel> {
       labels: extras.labels,
       radios: extras.radios,
     },
+    // Files stored before the panel had lamps do not name any places.
+    places: extras.places ?? { gauges: {}, boxes: {} },
   };
 }

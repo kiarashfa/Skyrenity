@@ -325,6 +325,16 @@ def shelf_right(cabin, pivots):
     pivots["trimWheel"] = {"at": list(at), "axis": [1, 0, 0]}
 
 
+def parking_brake(cabin):
+    """A handle under the switches, pulled out and turned to hold the brakes."""
+    f = on_panel(SHELF) @ Matrix.Translation((-0.3600, -0.2580, 0))
+    ring(cabin, [(0.0040, 0.0150), (0.0040, -0.0800)], f, STEEL, sides=18)
+    ring(cabin, [(0.0085, -0.0100), (0.0080, -0.0060), (0.0045, -0.0055)], f, KNOB, sides=24, wear=0.5)
+    grip = plate([box(-0.0310, -0.0068, 0.0310, 0.0068, 0.0060, 6)], 0.0120, 0.0030, 3, True)
+    cabin.add_mesh(grip, f @ Matrix.Translation((0, 0, 0.0230)), KNOB, wear=0.8)
+    label(cabin, "PARKING BRAKE", f, 0, 0, 0.0460, 0.0233)
+
+
 def pedestal(cabin, pivots):
     f = on_panel(LOWER)
     mid = 0.0495
@@ -336,6 +346,9 @@ def pedestal(cabin, pivots):
     flat = f @ Matrix.Translation((mid, -0.262, -0.0300)) @ Matrix.Rotation(-math.pi / 2, 4, "X")
     wheel(cabin, flat, 0.0430, 0.0088)
     label(cabin, "RUDDER TRIM", f, mid, -0.2815, 0.034, 0.0004)
+    # Pulled out, it stops the fuel.
+    push_pull(cabin, f, -0.0135, -0.2620, RED, "cabin", 0.0085, False, 0.012)
+    label(cabin, "FUEL SHUTOFF", f, -0.0125, -0.2830, 0.0335, 0.0004)
     # Ashtray.
     a = f @ Matrix.Translation((mid, -0.318, 0))
     cabin.add_mesh(plate([box(-0.046, -0.0235, 0.046, 0.0235, 0.007), box(-0.0425, -0.020, 0.0425, 0.020, 0.0045)], 0.003, 0.0009), a @ Matrix.Translation((0, 0, 0.0026)), STEEL, wear=0.5)
@@ -436,5 +449,6 @@ def right_side(cabin, pivots):
     step(cabin)
     lower_right(cabin, pivots)
     shelf_right(cabin, pivots)
+    parking_brake(cabin)
     pedestal(cabin, pivots)
     compass(cabin, pivots)

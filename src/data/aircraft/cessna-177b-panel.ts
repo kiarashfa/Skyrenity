@@ -91,6 +91,35 @@ export const CARDINAL_PANEL: PanelFaces = {
       ['177.0 HOURS', 0, 0.68, 0.1],
     ],
   },
+  suction: {
+    scale: [
+      [3, -120],
+      [7, 120],
+    ],
+    major: 1,
+    minor: 0.2,
+    numbers: [3, 4, 5, 6, 7],
+    size: 0.26,
+    arcs: [{ from: 4.6, to: 5.4, color: GREEN, width: 0.09 }],
+    limits: [],
+    words: [['SUCTION', 0, 0.72, 0.17]],
+  },
+  fuelPressure: {
+    scale: [
+      [0, -120],
+      [10, 120],
+    ],
+    major: 2,
+    minor: 1,
+    numbers: [0, 2, 4, 6, 8, 10],
+    size: 0.24,
+    arcs: [{ from: 2, to: 8, color: GREEN, width: 0.09 }],
+    limits: [2, 8],
+    words: [
+      ['FUEL', 0, 0.5, 0.17],
+      ['PSI', 0, 0.76, 0.17],
+    ],
+  },
   mixture: {
     scale: [
       [0, -120],

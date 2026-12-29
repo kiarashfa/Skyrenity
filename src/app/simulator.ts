@@ -10,6 +10,7 @@ import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
+import { CARDINAL_TRIM, CARDINAL_WEAR } from '../data/aircraft/cessna-177b-trim.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
 import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
 import { getData, openAssets, traffic } from '../platform/data.ts';
@@ -375,6 +376,8 @@ export class Simulator {
     );
     this.view.terrain.onTile = (t) => this.on.tile(tileU(t.z, t.x), tileV(t.z, t.y), tileSpan(t.z));
     this.view.aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === s.paint) ?? CARDINAL_PAINT[0]!);
+    const trim = CARDINAL_TRIM.find((t) => t.id === s.trim) ?? CARDINAL_TRIM[0]!;
+    this.view.cockpit.retrim(trim, s.wear ?? CARDINAL_WEAR);
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       if (this.disposed) return;

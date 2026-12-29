@@ -19,12 +19,13 @@ import { type Grip, Pointer } from '../input/pointer.ts';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
 import { CARDINAL_CHECKLISTS, type CheckState } from '../data/aircraft/cessna-177b-checklists.ts';
 import { CARDINAL_SYSTEMS } from '../data/aircraft/cessna-177b-systems.ts';
+import { CREW, type Person, personOf } from '../data/aircraft/crew.ts';
 import { chosenFittings } from '../data/aircraft/cessna-177b-fittings.ts';
 import type { Fittings } from '../render/aircraft/fittings.ts';
 import { CARDINAL_TRIM, CARDINAL_WEAR } from '../data/aircraft/cessna-177b-trim.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
 import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
-import { getData, openAssets, traffic } from '../platform/data.ts';
+import { type Files, getData, openAssets, traffic } from '../platform/data.ts';
 import { makeRoom } from '../platform/data-store.ts';
 import { packPlace, PACKS } from '../platform/packs.ts';
 import { load } from '../platform/store.ts';
@@ -316,6 +317,8 @@ export class Simulator {
   private readonly hearing = loadSettings();
   private sound: Sound | null = null;
   private readonly cabin: CabinSounds;
+  /** Files of the own aircraft. */
+  private files: Files | null = null;
   private sounding: Promise<Sound | null> | null = null;
   private now: Moment;
   private before: Moment;
@@ -537,7 +540,8 @@ export class Simulator {
       this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));
       this.view.cockpit.screen.value = this.screen.texture;
     }
-    this.dress({ paint: s.paint, trim: s.trim, wear: s.wear, fittings: s.fit });
+    this.files = models;
+    this.dress({ paint: s.paint, trim: s.trim, wear: s.wear, fittings: s.fit, crew: s.crew });
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       if (this.disposed) return;
@@ -825,6 +829,7 @@ export class Simulator {
     trim?: string | null;
     wear?: number | null;
     fittings?: Fittings;
+    crew?: Partial<Person>[];
   }): void {
     const { aircraft, cockpit } = this.view;
     aircraft.repaint(CARDINAL_PAINT.find((p) => p.id === look.paint) ?? CARDINAL_PAINT[0]!);
@@ -833,6 +838,14 @@ export class Simulator {
     aircraft.retrim(trim);
     // The map on the shield is seen through the windshield.
     aircraft.refit({ ...chosenFittings(look.fittings), map: this.gps.name });
+    // The seats stay empty where the files are missing.
+    const { files } = this;
+    if (files) {
+      for (const k of [0, 1] as const) {
+        const who = personOf(look.crew?.[k] ?? {}, CREW[k]);
+        void aircraft.people.seat(k, who, files).catch(() => undefined);
+      }
+    }
   }
 
   private setVolume(): void {

@@ -1,256 +1,473 @@
-"""Two people for the front seats of a small aircraft, as they are seen through its windows. Own work."""
+"""Seats people in the aircraft: heads and outfits that can be combined, from the Microsoft Rocketbox avatars (MIT).
+
+    blender -b --factory-startup --python scripts/pipeline/people.py -- <avatar folder> <out folder> [names]
+
+All figures of one gender share their joints and the edge of the neck, so every head fits every outfit. The pose is
+baked in: an outfit comes twice, for the left seat with hands on the yoke and for the right one with hands in the lap.
+
+Out come `<name>.glb` and `<name>.webp` for each head and outfit. Axes: x right, y up, z back, as the aircraft.
+"""
 
 import math
+import os
+import sys
 
-import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
-from mathutils.bvhtree import BVHTree
 
-SKIN = (0.50, 0.29, 0.20)
-SKIN_TOO = (0.62, 0.40, 0.29)
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import aircraft as base  # noqa: E402
+
+# Name here, figure, material of the head. Those with caps keep them off.
+HEADS = {
+    "w1": "Female_Adult_01", "w2": "Business_Female_01", "w3": "Female_Adult_15", "w4": "Female_Adult_04", "w5": "Pilot_Female_01", "w6": "Pilot_Female_02",
+    "m1": "Male_Adult_08", "m2": "Male_Adult_12", "m3": "Male_Adult_13", "m4": "Male_Adult_05", "m5": "Male_Adult_03", "m6": "Business_Male_05",
+}  # fmt: skip
+OUTFITS = {
+    "w-pilot": "Pilot_Female_02", "w-pilot-long": "Pilot_Female_01", "w-leather": "Female_Adult_04", "w-shirt": "Female_Adult_15", "w-suit": "Business_Female_01",
+    "m-pilot": "Pilot_Male_03", "m-captain": "Pilot_Male_01", "m-shirt": "Male_Adult_08", "m-denim": "Male_Adult_12", "m-vest": "Male_Adult_05", "m-pullover": "Male_Adult_13", "m-jacket": "Male_Adult_03",
+}  # fmt: skip
+CREDIT = "Microsoft Rocketbox avatars, Copyright (c) 2020 Microsoft, MIT License, modified"
+# Seats: middle, hands and elbows of the left and the right one, in the axes of the aircraft; which way the hands point,
+# where the palms look, and how far the fingers close.
+SEATS = (
+    {"x": -0.255, "wrists": ((-0.428, -0.078, 2.180), (-0.182, -0.078, 2.180)), "elbows": ((-0.500, -0.130, 2.46), (-0.090, -0.140, 2.46)),
+     "ways": ((0.05, 0.25, -1), (-0.05, 0.25, -1)), "palms": ((1, 0, 0), (-1, 0, 0)), "close": 1.0},
+    {"x": 0.250, "wrists": ((0.130, -0.150, 2.400), (0.370, -0.150, 2.400)), "elbows": ((0.000, -0.080, 2.60), (0.500, -0.080, 2.60)),
+     "ways": ((0.35, -0.12, -1), (-0.35, -0.12, -1)), "palms": ((0, -1, 0), (0, -1, 0)), "close": 0.35},
+)  # fmt: skip
+# Where the joint of the hips is, how far the back leans, and the size against that of the figure: the ceiling is low.
+HIPS = {"w": (-0.286, 2.590), "m": (-0.368, 2.570)}
+LEAN = {"w": 0.24, "m": 0.33}
+TALL = {"w": 0.975, "m": 0.955}
+BODY, HEAD, PLAIN = range(3)
+SIZE = 1024
+
+# Aircraft to figure: x to the left of the figure, z up, y to its back. The same matrix leads back, up to order.
+fig = lambda v: Vector((-v[0], v[2], v[1]))
+air = lambda a: np.stack([-a[..., 0], a[..., 2], a[..., 1]], -1)
 
 
-def _mesh(verts, faces):
-    me = bpy.data.meshes.new("m")
-    me.from_pydata([tuple(v) for v in verts], [], faces)
-    return me
+def load(folder, name):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.fbx(filepath=os.path.join(folder, name, name + ".fbx"))
+    arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+    return arm, next(o for o in bpy.data.objects if o.type == "MESH")
 
 
-def _limb(a, b, ra, rb, sides=14, rings=5):
-    """A limb with round ends between two points."""
-    a, b = Vector(a), Vector(b)
-    way = (b - a).normalized()
-    out = way.orthogonal().normalized()
-    other = way.cross(out)
-    rows = [(a - way * ra * math.cos(t), ra * math.sin(t)) for t in np.linspace(0.12, math.pi / 2, rings)]
-    rows += [(b + way * rb * math.sin(t), rb * math.cos(t)) for t in np.linspace(0, math.pi / 2 - 0.12, rings)]
-    verts = [p + (out * math.cos(k * math.tau / sides) + other * math.sin(k * math.tau / sides)) * r for p, r in rows for k in range(sides)]
-    n = len(rows)
-    faces = [(i * sides + k, i * sides + (k + 1) % sides, (i + 1) * sides + (k + 1) % sides, (i + 1) * sides + k) for i in range(n - 1) for k in range(sides)]
-    faces += [tuple(range(sides))[::-1], tuple((n - 1) * sides + k for k in range(sides))]
-    return _mesh(verts, faces)
+class Pose:
+    """Turns joints of a figure in the axes of the world."""
+
+    def __init__(self, arm):
+        self.arm = arm
+        self.world = arm.matrix_world.copy()
+        bpy.context.view_layer.update()
+
+    def at(self, bone):
+        return (self.world @ self.arm.pose.bones["Bip01 " + bone].matrix).translation
+
+    def turn(self, bone, rotation):
+        """Turns a bone and all that hangs on it about its joint. `rotation` is a matrix or an axis with an angle."""
+        if isinstance(rotation, tuple):
+            rotation = Matrix.Rotation(rotation[1], 3, rotation[0])
+        b = self.arm.pose.bones["Bip01 " + bone]
+        m = self.world @ b.matrix
+        p = Matrix.Translation(m.translation)
+        b.matrix = self.world.inverted() @ (p @ rotation.to_4x4() @ p.inverted() @ m)
+        bpy.context.view_layer.update()
+
+    def swing(self, bone, child, goal):
+        """Points the way from a joint to the next one at a place."""
+        a = self.at(bone)
+        self.turn(bone, (self.at(child) - a).rotation_difference(Vector(goal) - a).to_matrix())
+
+    def reach(self, upper, lower, end, goal, bend):
+        """Shoulder, elbow, wrist, or hip, knee, foot: brings the end to a place, bent toward another."""
+        s, goal, bend = self.at(upper), Vector(goal), Vector(bend)
+        a, b = (self.at(lower) - s).length, (self.at(end) - self.at(lower)).length
+        way = goal - s
+        far = min(way.length, (a + b) * 0.995)
+        way.normalize()
+        along = (a * a - b * b + far * far) / (2 * far)
+        side = bend - s
+        side = (side - way * side.dot(way)).normalized()
+        self.swing(upper, lower, s + way * along + side * math.sqrt(max(0, a * a - along * along)))
+        self.swing(lower, end, s + way * far)
 
 
-def _ball(at, size, turn=0.0, level=3):
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=level, radius=1)
-    o = bpy.context.object
+def frame(way, palm):
+    """Axes of a hand from where it points and where its palm looks."""
+    f = Vector(way).normalized()
+    p = Vector(palm)
+    p = (p - f * p.dot(f)).normalized()
+    return Matrix((f, p, f.cross(p))).transposed()
+
+
+def seat(arm, gender, place):
+    """Sits a figure on one of the seats."""
+    pose = Pose(arm)
+    y, z = HIPS[gender]
+    pose.world = Matrix.Scale(TALL[gender], 4) @ pose.world
+    pose.world = Matrix.Translation(fig((place["x"], y, z)) - pose.at("Pelvis")) @ pose.world
+    arm.matrix_world = pose.world
+    bpy.context.view_layer.update()
+    lean = LEAN[gender]
+    pose.turn("Pelvis", ("X", -lean))
+    pose.turn("Spine1", ("X", lean * 0.15))
+    pose.turn("Spine2", ("X", lean * 0.20))
+    pose.turn("Neck", ("X", lean * 0.40))
+    pose.turn("Head", ("X", lean * 0.25))
+    for k, s in enumerate("LR"):
+        side = -1 if s == "L" else 1
+        knee_, foot = (place["x"] + side * 0.115, -0.60, 2.02), (place["x"] + side * 0.10, 0.4, 1.7)
+        pose.reach(f"{s} Thigh", f"{s} Calf", f"{s} Foot", fig(knee_), fig(foot))
+        # The shoulder goes along with an arm that reaches forward.
+        pose.turn(f"{s} Clavicle", ("Z", side * 0.14))
+        pose.reach(f"{s} UpperArm", f"{s} Forearm", f"{s} Hand", fig(place["wrists"][k]), fig(place["elbows"][k]))
+        w = pose.at(f"{s} Hand")
+        way = pose.at(f"{s} Finger2") - w
+        across = pose.at(f"{s} Finger1") - pose.at(f"{s} Finger4")
+        palm = way.cross(across) * (1 if s == "L" else -1)
+        want = frame(fig(place["ways"][k]), fig(place["palms"][k]))
+        rotation = want @ frame(way, palm).transposed()
+        # Half of the twist happens between elbow and wrist.
+        axis = (w - pose.at(f"{s} Forearm")).normalized()
+        q = rotation.to_quaternion()
+        twist = 2 * math.atan2(Vector((q.x, q.y, q.z)).dot(axis), q.w)
+        twist = math.remainder(twist, math.tau)
+        pose.turn(f"{s} Forearm", (axis, twist * 0.55))
+        way = pose.at(f"{s} Finger2") - w
+        across = pose.at(f"{s} Finger1") - pose.at(f"{s} Finger4")
+        palm = way.cross(across) * (1 if s == "L" else -1)
+        pose.turn(f"{s} Hand", want @ frame(way, palm).transposed())
+        curl = want.col[0].cross(want.col[1])
+        for finger in "1234":
+            for joint, angle in (("", 0.85), ("1", 1.15), ("2", 0.7)):
+                pose.turn(f"{s} Finger{finger}{joint}", (curl, angle * place["close"]))
+        pose.turn(f"{s} Finger0", (curl, 0.45 * place["close"]))
+        pose.turn(f"{s} Finger01", (curl, 0.45 * place["close"]))
+    return pose
+
+
+def corners(mesh, material):
+    """Places, normals and picture places of all triangles with a material, and which points they use."""
+    o = mesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
     me = o.data
-    bpy.data.objects.remove(o)
-    me.transform(Matrix.Translation(at) @ Matrix.Rotation(turn, 4, "X") @ Matrix.Diagonal((*size, 1)))
-    return me
-
-
-def _together(parts, voxel, smooth, share):
-    """Melts shapes into one skin."""
-    bpy.ops.object.select_all(action="DESELECT")
-    made = []
-    for me in parts:
-        o = bpy.data.objects.new("p", me)
-        bpy.context.collection.objects.link(o)
-        made.append(o)
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = made[0]
-    bpy.ops.object.join()
-    o = bpy.context.object
-    for kind, settings in (
-        ("REMESH", {"mode": "VOXEL", "voxel_size": voxel}),
-        ("SMOOTH", {"factor": 0.5, "iterations": smooth}),
-        ("DECIMATE", {"ratio": share}),
-    ):
-        m = o.modifiers.new(kind, kind)
-        for k, v in settings.items():
-            setattr(m, k, v)
-    me = bpy.data.meshes.new_from_object(o.evaluated_get(bpy.context.evaluated_depsgraph_get()))
-    bpy.data.objects.remove(o)
-    return me
-
-
-def _triangles(me, color):
-    """Corners, smooth normals and a color for each triangle. `color` takes a place or is one."""
     me.calc_loop_triangles()
-    co = np.array([v.co for v in me.vertices])
-    no = np.array([v.normal for v in me.vertices])
-    at = np.array([t.vertices for t in me.loop_triangles])
-    place, normal = co[at], no[at]
-    if callable(color):
-        # One color for a whole triangle: clothes end with an edge.
-        tint = np.array([[color(tri.mean(0))] * 3 for tri in place])
-    else:
-        tint = np.broadcast_to(np.array(color, float), place.shape)
-    return place, normal, np.array(tint)
+    slot = next((k for k, m in enumerate(mesh.data.materials) if m.name.split(".")[0].endswith(material)), None)
+    if slot is None:
+        return None
+    tris = [t for t in me.loop_triangles if t.material_index == slot]
+    m = np.array(o.matrix_world)
+    co = np.array([v.co for v in me.vertices]) @ m[:3, :3].T + m[:3, 3]
+    turn = np.linalg.inv(m[:3, :3])
+    verts = np.array([t.vertices for t in tris])
+    loops = np.array([t.loops for t in tris])
+    normals = np.array([n.vector for n in me.corner_normals]) @ turn
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True) + 1e-9
+    uv = np.empty(len(me.loops) * 2, np.float32)
+    me.uv_layers[0].uv.foreach_get("vector", uv)
+    return air(co[verts]), air(normals[loops]), uv.reshape(-1, 2)[loops].astype(float), verts
 
 
-def _tube(points, r, sides=8):
-    parts = [_limb(a, b, r, r, sides, 3) for a, b in zip(points, points[1:])]
-    return parts
+def weights(mesh, bones):
+    """How much of each point hangs on some bones."""
+    own = {mesh.vertex_groups["Bip01 " + b].index for b in bones if "Bip01 " + b in mesh.vertex_groups}
+    return np.array([sum(g.weight for g in v.groups if g.group in own) for v in mesh.data.vertices])
 
 
-def _cut(me, *planes):
-    """Keeps what lies on the side of each plane that its normal points to, with a clean edge."""
-    b = bmesh.new()
-    b.from_mesh(me)
-    for at, normal in planes:
-        bmesh.ops.bisect_plane(b, geom=[*b.verts, *b.edges, *b.faces], plane_co=at, plane_no=normal, clear_inner=True)
-    b.to_mesh(me)
-    b.free()
-    return me
+def picture(folder, name, kind):
+    """A color picture as an array, rows from below, in the size we keep."""
+    path = next((os.path.join(folder, name, f) for f in os.listdir(os.path.join(folder, name)) if f.endswith(f"_{kind}_color.tga")), None)
+    if not path:
+        return None
+    im = bpy.data.images.load(path)
+    w, h = im.size
+    a = np.empty(w * h * 4, np.float32)
+    im.pixels.foreach_get(a)
+    bpy.data.images.remove(im)
+    a = a.reshape(h, w, 4)
+    for axis, long in ((0, h), (1, w)):
+        if long > SIZE:
+            a = np.moveaxis(a, axis, 0)
+            a = np.moveaxis(a.reshape(SIZE, long // SIZE, *a.shape[1:]).mean(1), 0, axis)
+        elif long < SIZE:
+            a = np.repeat(a, SIZE // long, axis)
+    return a
 
 
-def _hoop(at, way, r, thick, sides=18):
-    """A ring of cloth: a collar or the end of a sleeve."""
-    at, way = Vector(at), Vector(way).normalized()
-    out = way.orthogonal().normalized()
-    other = way.cross(out)
-    points = [at + (out * math.cos(k * math.tau / sides) + other * math.sin(k * math.tau / sides)) * r for k in range(sides + 1)]
-    return _tube(points, thick, 6)
+def save(a, path):
+    h, w = a.shape[:2]
+    im = bpy.data.images.new("p", w, h, alpha=True)
+    im.colorspace_settings.name = "Non-Color"
+    im.alpha_mode = "CHANNEL_PACKED"
+    im.pixels.foreach_set(a.astype(np.float32).ravel())
+    s = bpy.context.scene
+    s.view_settings.view_transform = "Raw"
+    s.render.image_settings.file_format = "WEBP"
+    s.render.image_settings.color_mode = "RGBA"
+    s.render.image_settings.quality = 86
+    im.update()
+    im.save_render(path, scene=s)
 
 
-def head(look):
-    """Head with hair or cap, glasses and headset. The origin is the middle of the head, the nose points to -z."""
-    skin, hair = look["skin"], look["hair"]
-    face = _together(
-        [
-            _ball((0, 0.020, 0.012), (0.077, 0.094, 0.098)),
-            _ball((0, -0.040, -0.020), (0.060, 0.070, 0.070)),
-            _ball((0, -0.088, -0.050), (0.034, 0.024, 0.032)),
-            _ball((0, -0.012, -0.094), (0.012, 0.022, 0.018), 0.3),
-            _ball((0, 0.018, -0.080), (0.055, 0.014, 0.016)),
-            _limb((0, -0.07, 0.030), (0, -0.175, 0.045), 0.052, 0.056),
-        ],
-        0.0075, 3, 0.22,
-    )  # fmt: skip
-
-    def of(p):
-        x, y, z = p
-        # Lips are a little darker.
-        if z < -0.07 and abs(x) < 0.024 and -0.072 < y < -0.056:
-            return tuple(c * 0.62 for c in skin)
-        return skin
-
-    out = [_triangles(face, of)]
-    # Hair: the upper and rear part of a slightly larger head.
-    shell = _ball((0, 0.026, 0.017), (0.083, 0.096, 0.103), 0, 3)
-    back = shell.copy()
-    out.append(_triangles(_cut(shell, ((0, 0.052, 0), (0, 1, 0.12))), hair))
-    out.append(_triangles(_cut(back, ((0, 0, 0.012), (0, 0, 1)), ((0, look["hair_low"], 0), (0, 1, 0)), ((0, 0.052, 0), (0, -1, -0.12))), hair))
-    if look.get("cap"):
-        dome = _ball((0, 0.045, 0.010), (0.088, 0.084, 0.106), 0, 3)
-        out.append(_triangles(_cut(dome, ((0, 0.052, 0), (0, 1, 0))), look["cap"]))
-        brim = _ball((0, 0.056, -0.118), (0.070, 0.007, 0.062), 0.16, 2)
-        out.append(_triangles(brim, look["cap"]))
-    # Dark glasses.
-    for s in (-1, 1):
-        out.append(_triangles(_ball((s * 0.032, 0.012, -0.090), (0.027, 0.020, 0.010), 0, 2), (0.012, 0.012, 0.014)))
-        for me in _tube([(s * 0.056, 0.016, -0.080), (s * 0.080, 0.016, -0.005)], 0.0022, 6):
-            out.append(_triangles(me, (0.02, 0.02, 0.02)))
-    # Headset: cups, cushions, the band over the head, the microphone in front of the mouth.
-    top = 0.142 if look.get("cap") else 0.134
-    for s in (-1, 1):
-        out.append(_triangles(_limb((s * 0.078, 0.0, 0.012), (s * 0.088, 0.0, 0.012), 0.033, 0.033, 18, 3), (0.015, 0.015, 0.016)))
-        out.append(_triangles(_ball((s * 0.101, 0.0, 0.012), (0.018, 0.041, 0.031), 0, 2), look["set"]))
-    arc = [(0.105 * math.cos(a), 0.018 + (top - 0.018) * math.sin(a), 0.012) for a in np.linspace(0, math.pi, 15)]
-    for me in _tube(arc, 0.0065, 8):
-        out.append(_triangles(me, (0.02, 0.02, 0.022)))
-    for me in _tube([(-0.106, -0.018, 0.0), (-0.092, -0.050, -0.060), (-0.050, -0.068, -0.105), (-0.012, -0.067, -0.114)], 0.0026, 6):
-        out.append(_triangles(me, (0.02, 0.02, 0.022)))
-    out.append(_triangles(_ball((-0.006, -0.066, -0.114), (0.013, 0.010, 0.009), 0, 1), (0.01, 0.01, 0.011)))
-    return [np.concatenate(v) for v in zip(*out)]
-
-
-def body(x0, look, hands, elbows):
-    """Somebody who sits: hips on the seat, back at the rest, hands where they are asked to be."""
-    side = lambda s, x, y, z: (x0 + s * x, y, z)
-    shoulder = [side(s, 0.165, 0.150, 2.705) for s in (-1, 1)]
-    trunk = [
-        _ball((x0, -0.215, 2.640), (0.175, 0.115, 0.135)),
-        _ball((x0, -0.090, 2.665), (0.150, 0.150, 0.112)),
-        _ball((x0, 0.045, 2.690), (0.168, 0.145, 0.112)),
-        _ball((x0, 0.140, 2.700), (0.150, 0.070, 0.085)),
-        _limb((x0, 0.17, 2.700), (x0, 0.245, 2.690), 0.062, 0.054),
-    ]
-    legs = []
-    for s in (-1, 1):
-        hip, knee, foot = side(s, 0.085, -0.225, 2.58), side(s, 0.130, -0.225, 2.14), side(s, 0.110, -0.600, 1.96)
-        legs += [_limb(hip, knee, 0.088, 0.062), _limb(knee, foot, 0.060, 0.046), _limb(foot, side(s, 0.115, -0.635, 1.80), 0.046, 0.036)]
-    arms = []
-    for k in (0, 1):
-        a, e, h = Vector(shoulder[k]), Vector(elbows[k]), Vector(hands[k])
-        arms += [_limb(a, e, 0.060, 0.043), _limb(e, h, 0.042, 0.028), _ball(tuple(h + (h - e).normalized() * 0.035), (0.040, 0.034, 0.048))]
-    me = _together(trunk + legs + arms, 0.0110, 5, 0.24)
-    lines = [(np.array(elbows[k]), np.array(hands[k]), np.array(shoulder[k])) for k in (0, 1)]
-
-    def near(p, a, b):
-        t = np.clip((p - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1.4)
-        return np.linalg.norm(p - a - (b - a) * t), t
-
-    def of(p):
-        p = np.array(p)
-        for e, h, s in lines:
-            fore, t = near(p, e, h)
-            upper, u = near(p, s, e)
-            if fore < 0.062 and t > (0.84 if look["sleeves"] else 0.02) and fore <= upper + 0.004:
-                return look["skin"]
-            if not look["sleeves"] and upper < 0.060 and u > 0.62:
-                return look["skin"]
-        if p[1] > 0.226:
-            return look["skin"]
-        if p[1] < -0.52:
-            return (0.02, 0.018, 0.016)
-        if p[1] < -0.165 or p[2] < 2.50:
-            return look["trousers"]
-        return look["shirt"]
-
-    out = [_triangles(me, of)]
-    # Collar and hems cover the edges between cloth and skin.
-    for m in _hoop((x0, 0.224, 2.694), (0, 1, -0.25), 0.058, 0.0125):
-        out.append(_triangles(m, look["collar"]))
-    for e, h, s in lines:
-        a, b, u, r = (e, h, 0.84, 0.032) if look["sleeves"] else (s, e, 0.62, 0.0475)
-        for m in _hoop(a + (b - a) * u, b - a, r, 0.0075):
-            out.append(_triangles(m, look["shirt"]))
-    # The strap runs from one shoulder to the other hip, over whatever is there.
-    tree = BVHTree.FromPolygons([v.co for v in me.vertices], [p.vertices for p in me.polygons])
-    line = [(x0 + look["strap"] * x, y) for x, y in zip(np.linspace(-0.105, 0.125, 13), np.linspace(0.205, -0.170, 13))]
-    rows = []
-    for x, y in line:
-        row = []
-        for d in (-0.021, 0.0, 0.021):
-            hit = tree.ray_cast(Vector((x + d * 0.86, y + d * 0.5 * look["strap"], 2.0)), Vector((0, 0, 1)))[0]
-            row.append(tuple((hit or Vector((x, y, 2.6))) - Vector((0, 0, 0.006))))
-        rows.append(row)
-    n = len(rows)
-    strap = _mesh([v for r in rows for v in r], [(3 * i + k, 3 * i + k + 1, 3 * i + k + 4, 3 * i + k + 3) for i in range(n - 1) for k in (0, 1)])
-    p, q, t = _triangles(strap, (0.030, 0.030, 0.033))
-    if q[..., 2].mean() > 0:
-        p, q = p[:, ::-1], -q
-    out.append((p, q, t))
-    return [np.concatenate(v) for v in zip(*out)]
-
-
-PILOT = {
-    "skin": SKIN, "hair": (0.018, 0.013, 0.010), "hair_low": -0.055, "collar": (0.60, 0.62, 0.64),
-    "shirt": (0.56, 0.59, 0.63), "trousers": (0.020, 0.024, 0.040), "sleeves": False, "strap": 1, "set": (0.035, 0.10, 0.045),
-}  # fmt: skip
-CO_PILOT = {
-    "skin": SKIN_TOO, "hair": (0.085, 0.042, 0.020), "hair_low": -0.100, "collar": (0.045, 0.060, 0.085),
-    "shirt": (0.045, 0.060, 0.085), "trousers": (0.16, 0.13, 0.09), "sleeves": True, "strap": -1, "set": (0.05, 0.05, 0.055),
-    "cap": (0.30, 0.055, 0.035),
-}  # fmt: skip
-# Where the heads turn, and the eyes of the pilot a little ahead of that.
-HEADS = {"headPilot": (-0.255, 0.392, 2.672), "headCoPilot": (0.245, 0.385, 2.680)}
-
-
-def crew():
-    """Name of the part, corners, normals and linear colors of everybody on board."""
-    yoke = [(-0.425, -0.050, 2.175), (-0.190, -0.050, 2.175)]
-    lap = [(0.170, -0.120, 2.360), (0.320, -0.125, 2.350)]
-    out = [
-        ("airframe", *body(-0.250, PILOT, yoke, [(-0.485, -0.090, 2.520), (-0.060, -0.100, 2.510)])),
-        ("airframe", *body(0.245, CO_PILOT, lap, [(0.035, -0.085, 2.600), (0.470, -0.090, 2.600)])),
-    ]
-    for (name, at), look in zip(HEADS.items(), (PILOT, CO_PILOT)):
-        p, n, t = head(look)
-        out.append((name, p + np.array(at), n, t))
+def touched(uv, shape, grow=3):
+    """The pixels that some triangles use, grown a little."""
+    h, w = shape
+    out = np.zeros(shape, bool)
+    for t in uv:
+        p = (t - np.floor(t.mean(0))) * (w, h)
+        lo, hi = np.floor(p.min(0)).astype(int) - 1, np.ceil(p.max(0)).astype(int) + 1
+        x, y = np.meshgrid(np.arange(max(0, lo[0]), min(w, hi[0])), np.arange(max(0, lo[1]), min(h, hi[1])))
+        d = (p[1, 0] - p[0, 0]) * (p[2, 1] - p[0, 1]) - (p[2, 0] - p[0, 0]) * (p[1, 1] - p[0, 1])
+        if abs(d) < 1e-9 or not x.size:
+            continue
+        a = ((x + 0.5 - p[0, 0]) * (p[2, 1] - p[0, 1]) - (p[2, 0] - p[0, 0]) * (y + 0.5 - p[0, 1])) / d
+        b = ((p[1, 0] - p[0, 0]) * (y + 0.5 - p[0, 1]) - (x + 0.5 - p[0, 0]) * (p[1, 1] - p[0, 1])) / d
+        out[y, x] |= (a >= -0.02) & (b >= -0.02) & (a + b <= 1.02)
+    for _ in range(grow):
+        out[1:] |= out[:-1]
+        out[:-1] |= out[1:]
+        out[:, 1:] |= out[:, :-1]
+        out[:, :-1] |= out[:, 1:]
     return out
+
+
+def tone(a, where):
+    """The usual color of some pixels, without dark lines and shine; screen values."""
+    c = a[where][:, :3]
+    light = c.mean(1)
+    lo, hi = np.quantile(light, (0.35, 0.85))
+    return np.median(c[(light >= lo) & (light <= hi)], 0)
+
+
+def tube(points, r, sides=8):
+    out = [base.rod(a, b, r, r, sides) for a, b in zip(points, points[1:])]
+    return np.concatenate([o[0] for o in out]), np.concatenate([o[1] for o in out])
+
+
+def disc(at, r, thick, side, sides=20):
+    """The shell of a headset: a round box with a soft edge, open to nobody."""
+    rows = [(r * 0.92, 0), (r, thick * 0.25), (r, thick * 0.65), (r * 0.80, thick * 0.95), (0.0, thick)]
+    ring = lambda q, up: [np.array(at) + (side * up, q * 1.18 * math.sin(k * math.tau / sides), q * math.cos(k * math.tau / sides)) for k in range(sides)]
+    p = []
+    for (a, u), (b, v) in zip(rows, rows[1:]):
+        low, top = ring(a, u), ring(b, v)
+        for k in range(sides):
+            j = (k + 1) % sides
+            p += [[low[k], low[j], top[j]], [low[k], top[j], top[k]]]
+    p = np.array(p)
+    n = p - (np.array(at) - (side * thick * 0.6, 0, 0))
+    n *= (1.0, 0.6, 0.6)
+    return p, n / (np.linalg.norm(n, axis=-1, keepdims=True) + 1e-9)
+
+
+def glued(shape, color, extra=0):
+    """Own parts carry their color in the points. Every triangle turns the way its normals say."""
+    p, n = shape
+    wrong = (np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]) * n.sum(1)).sum(1) < 0
+    p, n = p.copy(), n.copy()
+    p[wrong], n[wrong] = p[wrong][:, ::-1], n[wrong][:, ::-1]
+    count = len(p)
+    return p, n, np.zeros((count, 3, 2)), np.broadcast_to(np.array((*color, 0.0)), (count, 3, 4)), np.full(count, PLAIN), np.full((count, 3), 1.0), np.full(count, extra)
+
+
+def gear(place, eyes):
+    """Headset and dark glasses, made to measure. `eyes` lie left and right."""
+    x0 = (eyes[0][0] + eyes[1][0]) / 2
+    y, z = eyes[0][1], eyes[0][2]
+    a = place.reshape(-1, 3) - (x0, 0, 0)
+    # Ears: the widest place behind the eyes, a little below them.
+    ear = a[(np.abs(a[:, 1] - (y - 0.025)) < 0.035) & (a[:, 2] > z + 0.055) & (a[:, 2] < z + 0.125)]
+    wide = np.quantile(np.abs(ear[:, 0]), 0.985)
+    back = float(np.median(ear[np.abs(ear[:, 0]) > wide * 0.95][:, 2]))
+    top = a[(np.abs(a[:, 2] - back) < 0.03) & (np.abs(a[:, 0]) < 0.05)][:, 1].max() + 0.005
+    low = y - 0.022
+    black, soft, shell = (0.018, 0.018, 0.020), (0.012, 0.012, 0.013), (0.050, 0.055, 0.060)
+    out = []
+    for s in (-1, 1):
+        out.append(glued(disc((x0 + s * (wide - 0.024), low, back), 0.036, 0.034, s), soft))
+        out.append(glued(disc((x0 + s * (wide + 0.008), low, back), 0.032, 0.026, s), shell))
+    reach, rise = wide + 0.022, top - low
+    arc = [(x0 + reach * math.cos(t) * (1 - 0.10 * math.sin(t) ** 2), low + rise * math.sin(t) ** 0.85, back) for t in np.linspace(0.02, math.pi - 0.02, 17)]
+    out.append(glued(tube(arc, 0.0070), black))
+    # The boom ends in front of the lips.
+    front = a[(np.abs(a[:, 0]) < 0.02) & (np.abs(a[:, 1] - (y - 0.075)) < 0.012)][:, 2].min()
+    boom = [(x0 - reach + 0.004, low - 0.012, back - 0.02), (x0 - wide - 0.004, low - 0.045, back - 0.055), (x0 - 0.050, y - 0.078, front + 0.012), (x0 - 0.014, y - 0.080, front - 0.016)]
+    out.append(glued(tube(boom, 0.0025, 6), black))
+    p, n = base.dome((0, 0, 0), (0.011, 0.009, 0.009), 10, 4)
+    q, m = base.dome((0, 0, 0), (0.011, -0.009, 0.009), 10, 4)
+    out.append(glued((np.concatenate([p, q]) + boom[-1], np.concatenate([n, m])), soft))
+    # Glasses: two curved lenses, bridge and arms.
+    for s in (-1, 1):
+        ex = eyes[0 if s < 0 else 1][0]
+        us, vs = np.linspace(-1, 1, 9), np.linspace(-1, 1, 7)
+        grid = np.empty((9, 7, 3))
+        for i, u in enumerate(us):
+            for j, v in enumerate(vs):
+                r = max(abs(u), abs(v)) / (math.hypot(u, v) + 1e-9)
+                du, dv = (u * r, v * r) if u or v else (0, 0)
+                grid[i, j] = (ex + s * 0.002 + 0.0270 * du, y - 0.003 + 0.0215 * dv - 0.004 * s * du, z - 0.029 + 0.010 * (s * du * 0.7 + 0.3) ** 2)
+        quads = [(grid[i, j], grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1]) for i in range(8) for j in range(6)]
+        p = np.array([t for c in quads for t in ((c[0], c[1], c[2]), (c[0], c[2], c[3]))])
+        n = np.tile(np.array((0.0, 0.15, -1.0)) / 1.0112, (len(p), 3, 1))
+        n[..., 0] = (p[..., 0] - ex) * 12
+        n /= np.linalg.norm(n, axis=-1, keepdims=True)
+        # Dark from behind as well.
+        out += [glued((p, n), (0.010, 0.010, 0.012), 1), glued((p + (0, 0, 0.001), -n), (0.010, 0.010, 0.012), 1)]
+        arm = [(ex + s * 0.029, y + 0.004, z - 0.016), (x0 + s * (wide - 0.006), y + 0.002, z + 0.050), (x0 + s * (wide - 0.002), y - 0.006, back)]
+        out.append(glued(tube(arm, 0.0016, 6), (0.30, 0.24, 0.12), 1))
+    bridge = [(eyes[0][0] + 0.024, y + 0.006, z - 0.028), (x0, y + 0.010, z - 0.033), (eyes[1][0] - 0.024, y + 0.006, z - 0.028)]
+    out.append(glued(tube(bridge, 0.0014, 6), (0.30, 0.24, 0.12), 1))
+    return out
+
+
+def longer_neck(p, n, uv, verts, pivot):
+    """The open edge of a neck goes on under the collar: some clothes leave more of it free than others."""
+    # Points on seams of the picture lie at one place but count twice.
+    _, same = np.unique((p.reshape(-1, 3) * 2e4).round().astype(int), axis=0, return_inverse=True)
+    same = same.reshape(-1, 3)
+    edges = {}
+    for t in range(len(p)):
+        for k in range(3):
+            a, b = same[t, k], same[t, (k + 1) % 3]
+            edges.setdefault((min(a, b), max(a, b)), []).append((t, k))
+    out = []
+    for own in edges.values():
+        if len(own) != 1:
+            continue
+        t, k = own[0]
+        j = (k + 1) % 3
+        a, b = p[t, k], p[t, j]
+        # Only the ring at the lower end; eyes and mouth have open edges too.
+        if max(a[1], b[1]) > pivot[1] - 0.02:
+            continue
+        rows = [(a, b)]
+        for down, close in ((0.022, 0.97), (0.055, 0.90)):
+            rows.append(tuple(np.array((pivot[0] + (q[0] - pivot[0]) * close, q[1] - down, pivot[2] + (q[2] - pivot[2]) * close)) for q in (a, b)))
+        for (a0, b0), (a1, b1) in zip(rows, rows[1:]):
+            for tri, pick in (((b0, a0, a1), (j, k, k)), ((b0, a1, b1), (j, k, j))):
+                out.append((np.array(tri), n[t][list(pick)], uv[t][list(pick)]))
+    return [np.array(v) for v in zip(*out)] if out else None
+
+
+def write(path, pieces, extras):
+    """Joins pieces into one shape; what can be left out comes last."""
+    place, normal, uv, tint, sheet, follow, extra = (np.concatenate(v) for v in zip(*pieces))
+    order = np.argsort(extra, kind="stable")
+    place, normal, uv, tint, sheet, follow, extra = (v[order] for v in (place, normal, uv, tint, sheet, follow, extra))
+    info = np.stack([np.repeat(sheet[:, None], 3, 1), follow * 255, np.repeat(extra[:, None], 3, 1), follow * 0], -1)
+    # The picture places are stored from above; `columns` turns them.
+    shape = base.pack(base.columns(place, normal, uv, tint, info.round()))
+    extras = {"credit": CREDIT, "always": int((extra == 0).sum()) * 3, **extras}
+    base.glb(path, {"person": shape}, extras)
+    return len(place)
+
+
+def linear(c):
+    return [round(float(v), 4) for v in base.linear(np.asarray(c, float))]
+
+
+def head(folder, out, name, figure):
+    gender = name[0]
+    arm, mesh = load(folder, figure)
+    follow = weights(mesh, ("Head", "REye", "LEye", "MJaw", *[b.name[6:] for b in arm.data.bones if any(w in b.name for w in ("Mouth", "Lip", "lip", "Cheek", "Masseter", "Caninus", "Blink", "Eyebrow", "Nose", "Tongue"))]))
+    own = face_tone(folder, figure)
+    arm, mesh = load(folder, figure)
+    skin = picture(folder, figure, "head")
+    hair = picture(folder, figure, "opacity")
+    pose = seat(arm, gender, {**SEATS[0], "x": 0.0})
+    pieces = []
+    p, n, uv, verts = corners(mesh, "_head")
+    uv = uv - np.floor(uv.mean(1, keepdims=True))
+    sheet = np.ones((SIZE, SIZE * 2, 4), np.float32)
+    sheet[:, :SIZE, :3] = skin[..., :3]
+    white = lambda count: np.ones((count, 3, 4))
+    pieces.append((p, n, uv.clip(0, 1) * (0.5, 1), white(len(p)), np.full(len(p), HEAD), follow[verts], np.zeros(len(p), int)))
+    more = longer_neck(p, n, uv, verts, air(np.array(pose.at("Head"))))
+    if more:
+        q, m, t = more
+        wrong = (np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]) * m.sum(1)).sum(1) < 0
+        q[wrong], m[wrong], t[wrong] = q[wrong][:, ::-1], m[wrong][:, ::-1], t[wrong][:, ::-1]
+        pieces.append((q, m, t.clip(0, 1) * (0.5, 1), white(len(q)), np.full(len(q), HEAD), np.zeros((len(q), 3)), np.zeros(len(q), int)))
+    cards = corners(mesh, "_opacity")
+    if cards and hair is not None:
+        hp, hn, huv, hv = cards
+        huv = huv - np.floor(huv.mean(1, keepdims=True))
+        sheet[:, SIZE:] = hair
+        # Hair is seen from both sides.
+        for side in (1, -1):
+            q, m, t, v = (a if side > 0 else a[:, ::-1] for a in (hp, hn * side, huv, hv))
+            pieces.append((q, m, t.clip(0, 1) * (0.5, 1) + (0.5, 0), white(len(q)), np.full(len(q), HEAD), follow[v], np.zeros(len(q), int)))
+    joint = lambda b: air(np.array(pose.at(b)))
+    eyes = sorted((joint("LEye"), joint("REye")), key=lambda e: e[0])
+    every = np.concatenate([p] + ([cards[0]] if cards else []))
+    pieces += gear(every if not cards else p, eyes)
+    pivot = joint("Head") - np.array((0, 0.01, 0))
+    count = write(os.path.join(out, f"{name}.glb"), pieces, {"tone": linear(own), "pivot": [round(float(v), 4) for v in pivot]})
+    save(sheet, os.path.join(out, f"{name}.webp"))
+    print("HEAD", name, figure, count, "neck", len(more[0]) if more else 0, "tone", linear(own), "eyes", eyes[0].round(3).tolist(), "top", every[..., 1].max().round(3))
+
+
+def face_tone(folder, figure):
+    """Color of somebody's face, linear. An outfit is measured by the head it came with."""
+    arm, mesh = load(folder, figure)
+    face = weights(mesh, ("RCheek", "LCheek", "RMasseter", "LMasseter", "MNose"))
+    skin = picture(folder, figure, "head")
+    _, _, uv, verts = corners(mesh, "_head")
+    uv = uv - np.floor(uv.mean(1, keepdims=True))
+    on = face[verts].mean(1)
+    return tone(skin, touched(uv[on > np.quantile(on, 0.90)], skin.shape[:2], 0))
+
+
+def outfit(folder, out, name, figure):
+    gender = name[0]
+    face = face_tone(folder, figure)
+    cloth = picture(folder, figure, "body")
+    pieces, own = [], None
+    for k, place in enumerate(SEATS):
+        arm, mesh = load(folder, figure)
+        hand = weights(mesh, [b.name[6:] for b in arm.data.bones if "Finger" in b.name or b.name.endswith("Hand")])
+        bare = weights(mesh, [b.name[6:] for b in arm.data.bones if any(w in b.name for w in ("Finger", "Hand", "Forearm", "UpperArm", "Neck", "Clavicle", "Spine2"))])
+        seat(arm, gender, place)
+        p, n, uv, verts = corners(mesh, "_body")
+        uv = uv - np.floor(uv.mean(1, keepdims=True))
+        if not k:
+            hands = touched(uv[hand[verts].mean(1) > 0.8], cloth.shape[:2], 0)
+            own = tone(cloth, hands)
+            # Skin is what looks like that of the hands, on arms and at the neck.
+            c = cloth[..., :3] + 1e-3
+            chroma = lambda a: a / a.sum(-1, keepdims=True)
+            off = np.linalg.norm(chroma(c) - chroma(own), axis=-1)
+            light = c.mean(-1) / own.mean()
+            like = np.clip((0.050 - off) / 0.020, 0, 1) * np.clip((light - 0.35) / 0.15, 0, 1) * np.clip((1.75 - light) / 0.2, 0, 1)
+            region = touched(uv[bare[verts].mean(1) > 0.6], cloth.shape[:2], 2)
+            mask = np.where(touched(uv[hand[verts].mean(1) > 0.8], cloth.shape[:2], 1), np.maximum(like, 0.0), like * region)
+            for _ in range(2):
+                mask = (mask + np.roll(mask, 1, 0) + np.roll(mask, -1, 0) + np.roll(mask, 1, 1) + np.roll(mask, -1, 1)) / 5
+            # Alpha 1 is cloth, 0.5 is skin: a file with real holes would lose the colors in them.
+            sheet = cloth.copy()
+            sheet[..., 3] = 1 - 0.5 * mask
+        # Nobody sees what is below the knees.
+        keep = p[..., 1].max(1) > -0.46
+        count = int(keep.sum())
+        pieces.append((p[keep], n[keep], uv[keep].clip(0, 1), np.ones((count, 3, 4)), np.full(count, BODY), np.zeros((count, 3)), np.full(count, k)))
+    write(os.path.join(out, f"{name}.glb"), pieces, {"tone": linear(face)})
+    save(sheet, os.path.join(out, f"{name}.webp"))
+    print("OUTFIT", name, figure, [len(q[0]) for q in pieces], "tone", linear(own), "skin", round(float(mask.mean()), 3))
+
+
+def main():
+    args = sys.argv[sys.argv.index("--") + 1 :]
+    folder, out = map(os.path.abspath, args[:2])
+    os.makedirs(out, exist_ok=True)
+    for table, build in ((HEADS, head), (OUTFITS, outfit)):
+        for name, figure in table.items():
+            if not args[2:] or name in args[2:]:
+                build(folder, out, name, figure)
+
+
+if __name__ == "__main__":
+    main()

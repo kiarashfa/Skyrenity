@@ -34,7 +34,7 @@ export class PoseKeeper {
     const turn = Math.max(-0.7, Math.min(0.7, model.euler.bank * 1.1));
     const wander = (s: number) =>
       Math.sin(this.time * FULL * s) + Math.sin(this.time * FULL * 2 * s + 1);
-    const looks = [turn + 0.16 * wander(5 / 60), 0.5 * turn + 0.3 + 0.28 * wander(3 / 60)];
+    const looks = [turn + 0.16 * wander(5 / 60), 0.5 * turn + 0.12 + 0.22 * wander(3 / 60)];
     const near = dt === 0 ? 1 : 1 - Math.exp(-dt / 0.35);
     for (const k of [0, 1] as const) pose.heads[k] += (looks[k]! - pose.heads[k]) * near;
     pose.lamps.panel = lit.panel ?? 0;

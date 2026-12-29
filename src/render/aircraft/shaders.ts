@@ -30,7 +30,7 @@ const int STROBE = 11;
  * Light that arrives from a direction: the sky above, the lit ground below. Mirrors on an aircraft
  * mostly show these two.
  */
-const GLSL_AROUND = /* glsl */ `
+export const GLSL_AROUND = /* glsl */ `
 vec3 groundLight() {
   return vec3(0.13, 0.14, 0.11) * (uSunColor * max(uSunDir.y, 0.0) + uAmbientUp);
 }

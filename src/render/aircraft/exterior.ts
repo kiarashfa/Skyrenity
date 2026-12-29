@@ -5,6 +5,7 @@ import { SunShadow } from '../sun-shadow.ts';
 import { type CabinTrim, TrimUniforms } from '../cockpit/trim.ts';
 import { FittingPicker, type Fittings } from './fittings.ts';
 import type { ExteriorModel } from './load.ts';
+import { People } from './people.ts';
 import { drawPaint, type PaintScheme, type SheetLines } from './paint.ts';
 import {
   CRAFT_LAMP_VERTEX,
@@ -83,6 +84,8 @@ export class Exterior {
   readonly glass: THREE.Mesh;
   readonly disc: THREE.Mesh;
   readonly shadow: SunShadow;
+  /** Those who sit in front. */
+  readonly people: People;
   /** The skin as something that only throws shadows. */
   readonly caster: () => THREE.Mesh;
   readonly pose = restingPose();
@@ -160,6 +163,13 @@ export class Exterior {
       blendSrc: THREE.OneFactor,
       blendDst: THREE.OneMinusSrcAlphaFactor,
     };
+    this.people = new People({
+      ...light,
+      ...pick(shared, 'uLampMap', 'uLampAt', 'uLampSize', 'uLampLayer', 'uLampPower'),
+      uSunView: this.shadow.matrix,
+      uShadow: { value: this.shadow.depth },
+      uOver: this.over,
+    });
     this.skin = new THREE.Mesh(
       model.skin,
       program(
@@ -214,7 +224,7 @@ export class Exterior {
     this.disc.position.copy(model.hinges['blades']!.at);
     const inner = new THREE.Group();
     inner.position.copy(center).negate();
-    inner.add(this.skin, this.glass, this.disc, this.glow);
+    inner.add(this.skin, this.people.group, this.glass, this.disc, this.glow);
     this.group.add(inner);
     for (const m of [this.skin, this.glass, this.disc]) m.frustumCulled = false;
 
@@ -270,8 +280,6 @@ export class Exterior {
     if ('cowlFlapLeft' in model.hinges) {
       turn('cowlFlapLeft', p.cowlFlaps * COWL);
       turn('cowlFlapRight', p.cowlFlaps * COWL);
-      turn('headPilot', -p.heads[0]);
-      turn('headCoPilot', -p.heads[1]);
     }
     turn('spinner', p.propeller.angle);
     const swept = p.propeller.speed * SHUTTER;
@@ -304,6 +312,7 @@ export class Exterior {
     [position, position, position, beacon / 5, strobe, strobe].forEach((v, k) => {
       this.spots.value[k]!.w = v * night * SPOT_POWER[k]!;
     });
+    this.people.update(p.heads, p.lamps.panel, inside);
     this.model.skin.setDrawRange(0, inside ? this.near : Infinity);
     this.glow.visible = !inside;
     this.inside.value = inside ? 1 : 0;
@@ -335,6 +344,7 @@ export class Exterior {
 
   dispose(): void {
     this.shadow.dispose();
+    this.people.dispose();
     this.colors.uPaint.value?.dispose();
     this.model.shade.dispose();
     for (const m of [this.skin, this.glass, this.disc]) m.geometry.dispose();

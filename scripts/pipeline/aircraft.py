@@ -22,9 +22,6 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import people  # noqa: E402
 
 # The middle of the model, its propeller, and how its size compares with the handbook.
 CENTER = 46.3475
@@ -41,7 +38,7 @@ PANES = ("Glass_01", "Glass_04", "Glass_06", "Glass_07", "Glass_09")
 PARTS = [
     "airframe", "flapLeft", "flapRight", "aileronLeft", "aileronRight", "tailplane", "tab",
     "rudder", "spinner", "blades", "noseStrut", "noseWheel", "gearLeft", "wheelLeft",
-    "gearRight", "wheelRight", "cowlFlapLeft", "cowlFlapRight", "headPilot", "headCoPilot", "cabinSkin",
+    "gearRight", "wheelRight", "cowlFlapLeft", "cowlFlapRight", "cabinSkin",
 ]  # fmt: skip
 P = {name: k for k, name in enumerate(PARTS)}
 # What a surface is: how it is colored and lit.
@@ -773,18 +770,11 @@ def main():
     hinge = hinges(place, part)
     level_tail(place, normal, part, hinge)
 
-    for name, p, n, t in people.crew():
-        count = len(p)
-        color = np.concatenate([t, np.full((count, 3, 1), 0.8)], 2)
-        for key, v in (("place", p), ("normal", n), ("uv", np.zeros((count, 3, 2))), ("tint", color), ("part", np.full(count, P[name])), ("kind", np.full(count, CABIN_KIND)), ("sheet", np.full(count, 3)), ("metal", np.zeros(count))):
-            store[key].append(v)
     p, n, cover = moving_map()
     count = len(p)
     color = np.where((cover == GLOWING)[:, None, None], np.ones((count, 3, 4)), np.array((0.021, 0.0205, 0.02, 0.8)))
     for key, v in (("place", p), ("normal", n), ("uv", np.zeros((count, 3, 2))), ("tint", color), ("part", np.zeros(count, int)), ("kind", np.full(count, CABIN_KIND)), ("sheet", np.full(count, 3 + fitted("map.dash"))), ("metal", cover / 255)):
         store[key].append(v)
-    for name, at in people.HEADS.items():
-        hinge[name] = {"at": [at[0], at[1] - 0.09, at[2] + 0.02], "axis": [0.0, 1.0, 0.0]}
     painted = np.isin(kind, (SIDE, TOP))
     metal[painted] = 0
     for (p, n), t, own, look, m, fit in ((d[:2], *d[2:]) for d in details(place, part, kind, sheet, hinge)):

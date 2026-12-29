@@ -427,6 +427,7 @@ export class WorldView {
     };
     this.scene.add(...this.trees.models, this.trees.mesh, this.grass.group);
     add('aircraft', order++, [this.aircraft.skin], world);
+    this.aircraft.people.onShape = (m) => add('aircraft', order, [m], world);
     this.scene.add(this.aircraft.group);
     add('terrain', 20, [this.terrain.mesh], world);
     add('water', 21, [this.terrain.waterMesh], world);

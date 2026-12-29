@@ -44,6 +44,8 @@ export interface Switches {
   gps: 'dash' | 'yoke' | null;
   /** Parts on the outside, as `com:bent,wheels:none`. */
   fit: Record<string, string>;
+  /** Those on board, left then right: `w6/w-pilot/glasses,m1/m-denim`. */
+  crew: { head?: string; outfit?: string; glasses?: boolean }[];
 }
 
 function numbers(text: string | null): number[] | null {
@@ -87,5 +89,9 @@ export function readSwitches(search: string): Switches {
     fit: Object.fromEntries(
       (q.get('fit') ?? '').split(',').flatMap((p) => (p.includes(':') ? [p.split(':')] : [])),
     ),
+    crew: (q.get('crew') ?? '').split(',').flatMap((one) => {
+      const [head, outfit, more] = one.split('/');
+      return head ? [{ head, outfit, glasses: more === 'glasses' }] : [];
+    }),
   };
 }

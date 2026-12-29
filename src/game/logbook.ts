@@ -33,6 +33,8 @@ export interface Flight {
   fastest: number;
   fuel: number;
   landings: Landing[];
+  /** How often the pilot went back in time; missing in the first flights that were kept. */
+  rewinds?: number;
   end: 'open' | 'landed' | 'left' | 'crashed';
 }
 

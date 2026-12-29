@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Fullscreen } from './fullscreen.ts';
 import { GLSL_DEPTH, GLSL_HAZE, GLSL_SKY } from './glsl.ts';
 import { Glow } from './glow.ts';
+import { type Focus, lensBlur } from './lens-blur.ts';
 import { DEPTH_KEYS, HAZE_KEYS, pick, type Shared } from './shared.ts';
 
 const BLEND = /* glsl */ `
@@ -94,10 +95,12 @@ uniform float uExposure;
 uniform float uNight;
 uniform vec3 uTrueSun;
 uniform sampler2D uAdapted;
+/** What the photographer adds to the exposure. */
+uniform float uPush;
 /** How far the eye has opened for what is in view. The cabin follows only half the way. */
 float opened(bool cabin) {
   float a = texelFetch(uAdapted, ivec2(0), 0).r;
-  return uExposure * (cabin ? sqrt(a) : a);
+  return uExposure * uPush * (cabin ? sqrt(a) : a);
 }
 /** Film-like curve: a soft shoulder that keeps bright skies colored. lamps is 0 in the cabin, 1 outside. */
 vec3 tone(vec3 c, float exposure, float lamps) {
@@ -147,15 +150,27 @@ void main() {
  * against warm light, richer color while the sun is low, and a little grain. At sunset and at night the
  * ground is dark already: there depth comes from color, not from darker shadows.
  */
-const FILM = /* glsl */ `
-/** 0 is the natural look, 1 the cinematic one. */
-uniform float uFilm;
-uniform float uTime;
+const GRAIN = /* glsl */ `
+/** Steps of the grain for a pixel: large pictures have the same film, seen more closely. */
+uniform float uGrainSize;
 float speck(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);
 }
+/** Film has grain where it is neither black nor white, new 24 times a second. */
+vec3 grained(vec3 c, vec2 at, float much) {
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float tick = floor(uTime * 24.0);
+  float dust = speck(at * 0.75 + tick * vec2(17.3, 9.1)) + speck(at * 0.75 + tick * vec2(3.7, 29.9) + 40.0) - 1.0;
+  return c + dust * 0.04 * much * (0.25 + 3.0 * l * (1.0 - l));
+}
+`;
+
+const FILM = /* glsl */ `
+/** 0 is the natural look, 1 the cinematic one. */
+uniform float uFilm;
+uniform float uTime;
 /** Takes and gives values of the screen, 0 to 1. The cabin gets less of it, so that every label stays readable. */
 vec3 film(vec3 s, bool cabin) {
   float much = uFilm * (cabin ? 0.5 : 1.0);
@@ -182,13 +197,6 @@ vec3 film(vec3 s, bool cabin) {
   c = mix(c, l * vec3(1.075, 0.985, 0.80), 0.62 * gold * warm * smoothstep(0.58, 0.95, l));
   return mix(s, clamp(c, 0.0, 1.0), much);
 }
-/** Film has grain where it is neither black nor white, new 24 times a second. */
-vec3 grained(vec3 c, vec2 at, float much) {
-  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float tick = floor(uTime * 24.0);
-  float dust = speck(at * 0.75 + tick * vec2(17.3, 9.1)) + speck(at * 0.75 + tick * vec2(3.7, 29.9) + 40.0) - 1.0;
-  return c + dust * 0.04 * much * (0.25 + 3.0 * l * (1.0 - l));
-}
 /** Dark corners. The upper half of the way leads to black. */
 float corners(vec2 uv, float much) {
   vec2 v = uv - 0.5;
@@ -209,6 +217,7 @@ uniform float uSharpen;
 ${BLEND}
 ${TONE}
 ${FILM}
+${GRAIN}
 ${GLOWING}
 uniform float uGrain;
 uniform float uCorners;
@@ -302,7 +311,7 @@ void main() {
   if (uFlare.z > 0.0) shown += flare(vUv) * min(textureLod(uGlow, uFlare.xy, 0.0).rgb, 1.5) * (1.0 - shown);
   vec3 o = toScreen(shown);
   if (uFilm > 0.0) o = film(o, cabin);
-  if (uGrain > 0.0) o = grained(o, gl_FragCoord.xy, cabin ? uGrain * 0.5 : uGrain);
+  if (uGrain > 0.0) o = grained(o, gl_FragCoord.xy * uGrainSize, cabin ? uGrain * 0.5 : uGrain);
   o *= corners(vUv, max(uCorners, uCorners + 0.35 * focus));
   // The panel stays readable, but no longer outshines the world.
   if (cabin) o *= 1.0 - 0.3 * focus * (1.0 - uFocusNight);
@@ -426,6 +435,7 @@ uniform vec2 uPixel;
 uniform float uSharpen;
 ${TONE}
 ${FILM}
+${GRAIN}
 ${GLOWING}
 uniform float uGrain;
 uniform float uCorners;
@@ -440,7 +450,7 @@ void main() {
   if (uGlows > 0.0) c = 1.0 - (1.0 - c) * exp(-textureLod(uGlow, vUv, 0.0).rgb * uGlows);
   vec3 o = toScreen(c);
   if (uFilm > 0.0) o = film(o, false);
-  if (uGrain > 0.0) o = grained(o, gl_FragCoord.xy, uGrain);
+  if (uGrain > 0.0) o = grained(o, gl_FragCoord.xy * uGrainSize, uGrain);
   o *= corners(vUv, uCorners);
   color = vec4(o + grain(gl_FragCoord.xy) / 255.0, 1.0);
 }`;
@@ -458,6 +468,8 @@ export interface Lens {
   fringes: number;
   sharp: number;
 }
+/** Points that a strip of a large blurred picture may read: some hundredths of a second. */
+const STRIP = 60e6;
 /** Seconds that the shutter of a film camera is open. */
 const SHUTTER = 1 / 48;
 /** A box around the aircraft in its own axes, m: middle and half its size. The ground under it stays outside. */
@@ -472,6 +484,16 @@ export class FinalPicture {
   private readonly adapt: Fullscreen;
   private readonly bright: Fullscreen;
   private readonly glow: Glow;
+  private readonly blurred: Fullscreen;
+  private plain: THREE.WebGLRenderTarget | null = null;
+  /** The lens of a photograph, or null for eyes, which see everything sharp. */
+  sharp: Focus | null = null;
+  /** Exposure added by hand, in stops. */
+  push = 0;
+  /** Time stands still: the eye gets used to every light at once. */
+  still = false;
+  /** Set for large pictures, so that their grain is not finer than on the screen. */
+  grainSize = 1;
   /** How strongly bright things glow; nothing is drawn for it at 0. */
   shine = 0;
   private glowed = false;
@@ -522,6 +544,13 @@ export class FinalPicture {
     uFlare: { value: new THREE.Vector4() },
     uShutter: { value: 0 },
     uCraftBox: { value: new THREE.Matrix4() },
+    ...{
+      uPush: { value: 1 },
+      uSharpAt: { value: 10 },
+      uSharpDepth: { value: 0 },
+      uBlur: { value: 0 },
+    },
+    ...{ uTaps: { value: 90 }, uWide: { value: 1.6 }, uGrainSize: { value: 1 } },
   };
   private mixed: THREE.WebGLRenderTarget | null = null;
   private past: THREE.WebGLRenderTarget[] = [];
@@ -552,6 +581,7 @@ export class FinalPicture {
     this.adapt = new Fullscreen(ADAPT, all);
     this.bright = new Fullscreen(BRIGHT, all);
     this.glow = new Glow(this.bright);
+    this.blurred = new Fullscreen(lensBlur(GRAIN), all);
   }
 
   cut(): void {
@@ -602,7 +632,7 @@ export class FinalPicture {
     u.uRayShift.value.set(p[8]! / p[0]!, p[9]! / p[5]!);
     u.uToWorld.value.setFromMatrix4(camera.matrixWorld);
     u.uPixel.value.set(1 / scene.width, 1 / scene.height);
-    u.uPassed.value = this.blink ? -1 : dt;
+    u.uPassed.value = this.blink || this.still ? -1 : dt;
     u.uBeforeEye.value = this.eyes[this.eye]!.texture;
     this.eye = 1 - this.eye;
     this.adapt.draw(renderer, this.eyes[this.eye]!);
@@ -619,8 +649,9 @@ export class FinalPicture {
     const due = u.uGlows.value > 0 || u.uFlare.value.z > 0 || !this.glowed;
     u.uGlow.value = due ? this.glow.draw(renderer, scene.width, scene.height) : null;
     this.glowed = true;
+    u.uPush.value = 2 ** this.push;
     if (!temporal) {
-      this.direct.draw(renderer, null);
+      this.develop(renderer, scene, camera.aspect);
       return;
     }
     const make = (w: number, h: number) =>
@@ -649,6 +680,74 @@ export class FinalPicture {
     this.fresh = false;
   }
 
+  /** The finished picture, through a lens when there is one. */
+  private develop(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.WebGLRenderTarget,
+    aspect: number,
+  ): void {
+    const { u, sharp } = this;
+    if (!sharp || sharp.blur < 0.0005) {
+      this.plain?.dispose();
+      this.plain = null;
+      this.direct.draw(renderer, null);
+      return;
+    }
+    if (this.plain?.width !== scene.width || this.plain.height !== scene.height) {
+      this.plain?.dispose();
+      this.plain = new THREE.WebGLRenderTarget(scene.width, scene.height, { depthBuffer: false });
+    }
+    // The grain belongs to the film, behind the lens: it comes last.
+    const grain = u.uGrain.value;
+    u.uGrain.value = 0;
+    this.direct.draw(renderer, this.plain);
+    u.uGrain.value = grain;
+    u.uPictureIn.value = this.plain.texture;
+    u.uSharpAt.value = sharp.meters;
+    u.uSharpDepth.value = sharp.depth;
+    u.uBlur.value = sharp.blur;
+    u.uTaps.value = sharp.taps;
+    u.uWide.value = aspect;
+    this.blurred.draw(renderer, null);
+  }
+
+  /**
+   * Blurs the last picture with so many points that the chip would stand still for seconds: strip by
+   * strip, with a pause after each. The canvas has it when this ends.
+   */
+  async blurSlowly(
+    renderer: THREE.WebGLRenderer,
+    taps: number,
+    next: () => Promise<unknown>,
+  ): Promise<void> {
+    const { u, plain } = this;
+    if (!plain) return;
+    const { width, height } = plain;
+    const slow = new THREE.WebGLRenderTarget(width, height, { depthBuffer: false });
+    slow.scissorTest = true;
+    const strips = Math.ceil((width * height * taps) / STRIP);
+    u.uTaps.value = taps;
+    const grain = u.uGrain.value;
+    u.uGrain.value = 0;
+    const gl = renderer.getContext();
+    for (let k = 0; k < strips; k++) {
+      const from = Math.floor((height * k) / strips);
+      slow.scissor.set(0, from, width, Math.floor((height * (k + 1)) / strips) - from);
+      u.uPictureIn.value = plain.texture;
+      this.blurred.draw(renderer, slow);
+      gl.flush();
+      await next();
+    }
+    // Without a blur the same shader only copies.
+    const { value } = u.uBlur;
+    u.uPictureIn.value = slow.texture;
+    u.uBlur.value = u.uTaps.value = 0;
+    u.uGrain.value = grain;
+    this.blurred.draw(renderer, null);
+    u.uBlur.value = value;
+    slow.dispose();
+  }
+
   /** Sets everything that belongs to the lens and the shutter. */
   private expose(
     camera: THREE.PerspectiveCamera,
@@ -658,6 +757,7 @@ export class FinalPicture {
   ): void {
     const { u, lens } = this;
     u.uGrain.value = lens.grain;
+    u.uGrainSize.value = this.grainSize;
     u.uCorners.value = lens.corners;
     u.uFringes.value = lens.fringes;
     u.uSharpen.value = lens.sharp;
@@ -685,6 +785,7 @@ export class FinalPicture {
 
   dispose(): void {
     this.mixed?.dispose();
+    this.plain?.dispose();
     this.glow.dispose();
     for (const t of [...this.past, ...this.eyes]) t.dispose();
   }

@@ -37,7 +37,22 @@ const COLUMNS = [
   ['windEastMps', 2],
   ['windSouthMps', 2],
   ['windUpMps', 2],
+  ['intakeInHg', 2],
+  ['propellerLever', 3],
+  ['trim', 3],
+  ['noseLegM', 3],
+  ['leftLegM', 3],
+  ['rightLegM', 3],
 ] as const;
+
+export type Column = (typeof COLUMNS)[number][0];
+/** One moment as it was written down. */
+export type Row = Record<Column, number>;
+const PLACE = Object.fromEntries(COLUMNS.map(([name], k) => [name, k])) as Record<Column, number>;
+/** Directions, which go on from 360 to 0. */
+const ROUND: ReadonlySet<Column> = new Set(['headingDeg', 'bankDeg']);
+/** Counts and switches that have nothing in between. */
+const WHOLE: ReadonlySet<Column> = new Set(['wheelsDown']);
 
 export interface FlightEvent {
   timeS: number;
@@ -77,7 +92,7 @@ export class FlightRecorder {
 
   constructor(
     readonly perSecond = 30,
-    private readonly capacity = perSecond * 60 * 20,
+    private readonly capacity = perSecond * 60 * 30,
   ) {
     this.rows = new Float64Array(this.capacity * this.width);
   }
@@ -141,6 +156,10 @@ export class FlightRecorder {
       m.wind.x,
       m.wind.z,
       m.wind.y,
+      m.engine?.intake ?? 0,
+      m.controls.propeller,
+      m.controls.trim,
+      ...[0, 1, 2].map((k) => m.wheels[k]?.compression ?? 0),
     ];
     this.rows.set(values, (this.count % this.capacity) * this.width);
     this.count++;
@@ -155,6 +174,73 @@ export class FlightRecorder {
     this.marks++;
     this.note('mark', `Moment ${this.marks}`);
     return this.marks;
+  }
+
+  /** Seconds since the recorder began; events and rows count from there. */
+  get now(): number {
+    return this.time;
+  }
+  /** Time of the oldest row that is still here. */
+  get oldest(): number {
+    const kept = Math.min(this.count, this.capacity);
+    return kept ? this.value(this.count - kept, 'timeS') : 0;
+  }
+  get happened(): readonly FlightEvent[] {
+    return this.events;
+  }
+
+  private value(n: number, c: Column): number {
+    return this.rows[(n % this.capacity) * this.width + PLACE[c]]!;
+  }
+
+  /** Number of the last row that is not later than `t`. */
+  private find(t: number): number {
+    let low = Math.max(0, this.count - this.capacity);
+    let high = this.count - 1;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (this.value(middle, 'timeS') <= t) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  }
+
+  /** How things stood at a time, between two rows if need be. */
+  at(t: number): Row | null {
+    if (!this.count) return null;
+    const n = this.find(t);
+    const next = Math.min(n + 1, this.count - 1);
+    const [a, b] = [this.value(n, 'timeS'), this.value(next, 'timeS')];
+    const k = b > a ? Math.max(0, Math.min(1, (t - a) / (b - a))) : 0;
+    const row = {} as Row;
+    for (const [name] of COLUMNS) {
+      const from = this.value(n, name);
+      let step = this.value(next, name) - from;
+      if (WHOLE.has(name)) step = 0;
+      else if (ROUND.has(name)) step = ((((step + 180) % 360) + 360) % 360) - 180;
+      row[name] = from + step * k;
+    }
+    return row;
+  }
+
+  /** Where the aircraft was. */
+  place(row: Row): Geo {
+    const o = this.origin ?? { lat: 0, lon: 0, height: 0 };
+    return {
+      lat: o.lat + row.northM / EARTH_A,
+      lon: o.lon + row.eastM / (EARTH_A * Math.cos(o.lat)),
+      height: row.heightM,
+    };
+  }
+
+  /** Forgets everything after a time: the flight goes on from there. */
+  cut(t: number): void {
+    if (!this.count) return;
+    const first = Math.max(0, this.count - this.capacity);
+    this.count = Math.max(first, this.find(t) + 1);
+    this.time = this.due = t;
+    this.events = this.events.filter((e) => e.timeS <= t);
+    this.aloft = this.value(this.count - 1, 'aboveGroundM') > 5;
   }
 
   get seconds(): number {

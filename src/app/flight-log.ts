@@ -18,7 +18,7 @@ export class FlightLog {
   constructor(
     private readonly watch: FlightWatch,
     /** What the watch does not know: fuel burned, kg, and seconds of night in the air. */
-    private readonly more: () => { fuel: number; night: number; help: string },
+    private readonly more: () => { fuel: number; night: number; help: string; rewinds: number },
   ) {}
 
   begin(b: FlightBegin): void {

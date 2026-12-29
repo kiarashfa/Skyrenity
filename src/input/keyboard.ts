@@ -10,6 +10,8 @@ export class Keyboard {
     trim: 0,
     propeller: 0,
     zoom: 0,
+    /** Shift is held: whatever moves by hand moves faster. */
+    fast: 0,
   };
   private readonly down = new Set<string>();
   private readonly off = new AbortController();
@@ -45,6 +47,7 @@ export class Keyboard {
     v.roll = ease(v.roll, held('ArrowRight') - held('ArrowLeft'), 5);
     v.yaw = ease(v.yaw, held('KeyD') - held('KeyA'), 4);
     v.brake = ease(v.brake, held('Space'), 4);
+    v.fast = Math.max(held('ShiftLeft'), held('ShiftRight'));
     v.power = held('KeyW') - held('KeyS');
     v.trim = held('KeyT') - held('KeyG');
     v.propeller = held('KeyE') - held('KeyQ');

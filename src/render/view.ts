@@ -40,6 +40,7 @@ import type { PanelFaces } from './cockpit/dials.ts';
 import type { Found } from './cockpit/controls.ts';
 import type { CockpitModel } from './cockpit/load.ts';
 import { FinalPicture, type Lens, type Look } from './final.ts';
+import type { Focus } from './lens-blur.ts';
 import { DEPTH_SPLIT } from './glsl.ts';
 import type { AntiAlias, QualitySettings } from './quality.ts';
 import { Boats, type BoatShapes } from './life/boats.ts';
@@ -532,6 +533,28 @@ export class WorldView {
     this.sky.set(h);
   }
 
+  /** Width of the drawn picture for a photograph, or null for what the screen and the chip ask for. */
+  private across: number | null = null;
+  photograph(across: number | null): void {
+    const { MAX_TEXTURE_SIZE } = this.renderer.getContext();
+    const most = this.renderer.getContext().getParameter(MAX_TEXTURE_SIZE) as number;
+    this.across = across && Math.min(across, most);
+    this.final.grainSize = this.across ? this.canvas.clientWidth / this.across : 1;
+    this.resize();
+  }
+
+  /** The last picture once more with a finer blur; without a lens nothing is left to do. */
+  finishPhoto(taps: number, next: () => Promise<unknown>): Promise<void> {
+    return this.final.sharp ? this.final.blurSlowly(this.renderer, taps, next) : Promise.resolve();
+  }
+
+  /** The lens of a photograph: what is sharp, and the exposure in stops. Null is the usual eye. */
+  setPhoto(sharp: Focus | null, push = 0, still = false): void {
+    this.final.still = still;
+    this.final.sharp = sharp;
+    this.final.push = push;
+  }
+
   resize(): void {
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
@@ -539,7 +562,8 @@ export class WorldView {
     const wanted =
       this.options.pixels ?? (this.inside ? this.settings.cockpitPixels : this.settings.pixels);
     const screen = w * h * devicePixelRatio ** 2;
-    const output = Math.sqrt(Math.min(wanted * 1e6, screen) / (w * h));
+    const usual = Math.sqrt(Math.min(wanted * 1e6, screen) / (w * h));
+    const output = this.across ? this.across / w : usual;
     // Temporal smoothing draws fewer pixels and rebuilds the rest from earlier frames.
     const inner = this.options.aa === 'temporal' ? 0.77 : 1;
     const [ow, oh] = [Math.round(w * output), Math.round(h * output)];

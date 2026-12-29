@@ -7,6 +7,7 @@
     minutesOf,
     readPlan,
     runwayOf,
+    SPOTS,
     spotOf,
     startOf,
     wayBetween,
@@ -44,7 +45,10 @@
   import Loading from './Loading.svelte';
   import { lightAt, MapStage } from './map-stage.ts';
   import { navigate } from './nav.ts';
+  import Over from './Over.svelte';
   import Pause from './Pause.svelte';
+  import Photo from './Photo.svelte';
+  import Replay from './Replay.svelte';
   import PicturePicker from './Picture.svelte';
   import Pins from './Pins.svelte';
   import { loadPrefs, type Prefs, readPrefs, savePrefs, STEPS, TEXT_SIZE } from './prefs.ts';
@@ -55,7 +59,16 @@
   import WeatherPicker from './Weather.svelte';
 
   type Screen =
-    'home' | 'setup' | 'settings' | 'loading' | 'flight' | 'debrief' | 'report' | 'message';
+    | 'home'
+    | 'setup'
+    | 'settings'
+    | 'loading'
+    | 'flight'
+    | 'debrief'
+    | 'replay'
+    | 'photo'
+    | 'report'
+    | 'message';
 
   let { begin }: { begin: 'home' | 'setup' } = $props();
 
@@ -282,6 +295,8 @@
     if (moving) return stage?.stop();
     if (screen === 'setup') void toHome();
     else if (screen === 'settings') leaveSettings();
+    else if (screen === 'photo') leavePhoto();
+    else if (screen === 'replay') leaveReplay();
     else if (screen === 'debrief') {
       if (hud?.over) void end();
       else intoFlight();
@@ -297,6 +312,90 @@
   function leaveSettings() {
     void show(settingsFrom);
   }
+
+  // ---- Back in time, replay, photo -----------------------------------------------------------------
+
+  /** The flight goes on from an earlier moment; a landing after it has not happened. */
+  function goOn() {
+    landed = simulator?.landings.at(-1) ?? null;
+    newLanding = false;
+    screen = 'flight';
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
+  function goBack(seconds: number) {
+    simulator?.back(seconds);
+    goOn();
+  }
+  function takeOver() {
+    const at = hud?.replay?.at;
+    if (at === undefined) return;
+    simulator?.back(0, at);
+    goOn();
+  }
+  function watch(from?: number) {
+    simulator?.startReplay(from);
+    void show('replay');
+  }
+  function leaveReplay() {
+    simulator?.leaveReplay();
+    void show('flight');
+  }
+
+  let photoFrom: 'flight' | 'replay' = 'flight';
+  let photoHour = $state(0);
+  let photoSky = $state('fair');
+  let photoLook = $state<ViewSettings['look']>('natural');
+  /** Of this picture only; the flight keeps its own. */
+  let photoEffects = $state<Effects>(effectsOf('natural', readView(null, false).effects, false));
+  function lookOfPhoto(look: ViewSettings['look'], change: Partial<Effects> = {}) {
+    const own = $state.snapshot(view.effects);
+    const from = look === photoLook ? $state.snapshot(photoEffects) : effectsOf(look, own, calm());
+    photoLook = look;
+    photoEffects = { ...from, ...change };
+    simulator?.setPicture(look, { ...from, ...change }, true);
+  }
+  let busy = $state(false);
+  function openPhoto() {
+    photoFrom = screen === 'replay' ? 'replay' : 'flight';
+    // None of the hours is chosen: the picture begins with the light of the flight.
+    photoHour = 0;
+    photoSky = weather.source === 'preset' ? weather.id : '';
+    photoLook = view.look;
+    photoEffects = effectsOf(view.look, $state.snapshot(view.effects), prefersCalm());
+    simulator?.startPhoto();
+    void show('photo');
+  }
+  function leavePhoto() {
+    simulator?.leavePhoto();
+    showPicture();
+    void show(photoFrom);
+  }
+  async function savePhoto(words: string) {
+    if (busy || !simulator) return;
+    busy = true;
+    const file = await simulator.takePicture(3840, words).catch(() => null);
+    busy = false;
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    const two = (v: number) => String(v).padStart(2, '0');
+    const d = new Date();
+    const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+    const time = `${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+    link.href = url;
+    link.download = `skyrenity-${day}-${time}.jpg`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 20_000);
+  }
+  /** Where the aircraft is, in words. */
+  const caption = $derived.by(() => {
+    if (!hud) return '';
+    const here = { lat: hud.latDeg, lon: hud.lonDeg };
+    const near = SPOTS.filter((s) => !['final', 'coast'].includes(s.id)).toSorted(
+      (a, b) => wayBetween(here, a).nm - wayBetween(here, b).nm,
+    )[0]!;
+    return near.name;
+  });
 
   // ---- After a landing ---------------------------------------------------------------------------
 
@@ -343,6 +442,12 @@
     screen = 'flight';
     (document.activeElement as HTMLElement | null)?.blur();
     simulator?.pause(false);
+  }
+  /** The landing once more, from half a minute before the touch. */
+  function watchLanding() {
+    if (!landed || !simulator) return;
+    stage?.close();
+    watch(simulator.began + landed.landing.t - 25);
   }
   function flyAgain() {
     const strip = landed?.strip;
@@ -441,7 +546,8 @@
   function showPicture() {
     const v = $state.snapshot(view);
     effects = effectsOf(v.look, v.effects, prefersCalm());
-    simulator?.setPicture(v.look, effects);
+    // While the flight stands still nothing glides: the new look is there at once.
+    simulator?.setPicture(v.look, effects, screen !== 'flight' || paused);
   }
 
   // ---- The flight ---------------------------------------------------------------------------------
@@ -685,6 +791,11 @@
       return skip?.();
     }
     if (e.code === 'KeyI') stats = !stats;
+    if (screen === 'photo' && e.code === 'Escape') {
+      // The pause that comes back must not hear the same key.
+      e.stopImmediatePropagation();
+      return leavePhoto();
+    }
     if (screen !== 'flight' || ended) return;
     if (e.code === 'Escape' && changing) openWeather(false);
     else if (e.code === 'Escape' && !paused && !simulator?.leaning) {
@@ -694,6 +805,10 @@
       e.stopImmediatePropagation();
     }
     if (paused) return;
+    if (e.code === 'Backspace' && !changing) {
+      e.preventDefault();
+      return goBack(10);
+    }
     if (e.code === 'Enter' && newLanding && !changing) {
       e.preventDefault();
       return void openDebrief();
@@ -745,7 +860,10 @@
     window.addEventListener('keydown', keys);
     const leave = navigate({
       root: () => root,
-      on: () => !falling && (screen === 'flight' ? paused || ended : screen !== 'loading'),
+      on: () =>
+        !falling &&
+        screen !== 'photo' &&
+        (screen === 'flight' ? paused || ended : screen !== 'loading'),
       back,
     });
     const walk = () => {
@@ -798,6 +916,8 @@
         'world',
         screen !== 'flight' &&
           screen !== 'report' &&
+          screen !== 'replay' &&
+          screen !== 'photo' &&
           !falling &&
           !(screen === 'settings' && hud) &&
           'unseen',
@@ -934,12 +1054,52 @@
       open={!!hud && !hud.over}
       onmoment={(m) => landed?.strip && stage?.standOn(landed.strip, m)}
       onagain={flyAgain}
+      onwatch={watchLanding}
       onflyon={intoFlight}
       ondone={end}
     />
   {/if}
 
-  {#if screen === 'flight' && effects?.bars}
+  {#if screen === 'replay' && hud?.replay}
+    <div class="ui">
+      <Replay
+        replay={hud.replay}
+        over={!!simulator?.cause}
+        onplay={(c) => simulator?.play(c)}
+        ontake={takeOver}
+        onphoto={openPhoto}
+        ondone={leaveReplay}
+      />
+    </div>
+  {/if}
+  {#if screen === 'photo' && hud?.photo}
+    <div class="ui">
+      <Photo
+        photo={hud.photo}
+        hour={photoHour}
+        sky={photoSky}
+        look={photoLook}
+        effects={photoEffects}
+        oneffect={(name, v) => lookOfPhoto(photoLook, { [name]: v })}
+        {caption}
+        {busy}
+        onset={(c) => simulator?.setPhoto(c)}
+        onhour={(h) => {
+          photoHour = h;
+          simulator?.photoLight({ utc: timeOf(h) });
+        }}
+        onsky={(id) => {
+          photoSky = id;
+          simulator?.photoLight({ sky: SKIES[id as keyof typeof SKIES] });
+        }}
+        onlook={(look) => lookOfPhoto(look)}
+        onsave={savePhoto}
+        ondone={leavePhoto}
+      />
+    </div>
+  {/if}
+
+  {#if (screen === 'flight' || screen === 'replay') && effects?.bars}
     <div class="bars" aria-hidden="true"></div>
   {/if}
   <div class="glass" aria-hidden="true">
@@ -1048,6 +1208,10 @@
           {news}
           onresume={() => simulator?.pause(false)}
           onagain={() => simulator?.again()}
+          past={simulator?.past ?? 0}
+          onback={goBack}
+          onwatch={() => watch()}
+          onphoto={openPhoto}
           onsettings={openSettings}
           onend={endFlight}
           ondebrief={landed ? () => void openDebrief() : null}
@@ -1055,23 +1219,18 @@
           onweather={setWeather}
           onhelp={(help) => setPrefs({ help })}
         />
-      {:else if ended}
-        <div class="box panel" role="alert">
-          <h2>The flight is over</h2>
-          <p>{hud.over}</p>
-          <button type="button" class="go" data-first onclick={() => simulator?.again()}>
-            Start again
-          </button>
-          <button type="button" class="plain" onclick={end}>Back to the map</button>
-        </div>
+      {:else if ended && simulator?.cause}
+        <Over
+          cause={simulator.cause}
+          ago={simulator.past - (simulator.cause.began - simulator.began)}
+          past={simulator.past}
+          onback={goBack}
+          onwatch={() => watch(simulator!.cause!.began - 6)}
+          onagain={() => simulator?.again()}
+          onend={end}
+        />
       {/if}
     </div>
-    <p class="credit">
-      Map: U.S. Geological Survey, USDA, © OpenStreetMap contributors{credited &&
-      weather.source === 'live'
-        ? ' · Weather: Open-Meteo.com'
-        : ''}
-    </p>
     {#if stats}
       <div class="stats">
         <p>
@@ -1085,6 +1244,15 @@
         {/each}
       </div>
     {/if}
+  {/if}
+
+  {#if hud && ['flight', 'replay', 'photo'].includes(screen)}
+    <p class="credit">
+      Map: U.S. Geological Survey, USDA, © OpenStreetMap contributors{credited &&
+      weather.source === 'live'
+        ? ' · Weather: Open-Meteo.com'
+        : ''}
+    </p>
   {/if}
 
   {#if screen === 'report' && report}

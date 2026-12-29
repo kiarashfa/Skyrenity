@@ -48,10 +48,20 @@ import { WorldView } from '../render/view.ts';
 import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
 import { type Help, HELP, levelOf, LEVELS as HELP_LEVELS } from '../sim/flight/help.ts';
 import { FlightModel, indicated, weigh } from '../sim/flight/model.ts';
-import { FlightRecorder } from '../sim/flight/recorder.ts';
+import { FlightRecorder, type Row } from '../sim/flight/recorder.ts';
 import { CARDINAL_LANDING } from '../data/aircraft/cessna-177b-landing.ts';
 import { FlightWatch, type Landed } from '../game/flight-watch.ts';
 import { fromStrip, pathAbove, type Strip } from '../game/runways.ts';
+import { type Cause, causeOf } from '../game/cause.ts';
+import {
+  directed,
+  fromStand,
+  fromWing,
+  type Path,
+  type ReplayCamera,
+  standFor,
+} from '../camera/replay-shots.ts';
+import { History, Memory } from '../sim/memory.ts';
 import { FlightLog } from './flight-log.ts';
 import { approachTo, STRIPS } from './flight-plan.ts';
 import { Avionics } from '../sim/nav/avionics.ts';
@@ -79,6 +89,7 @@ import { type AirportStore, openAirports } from '../world/airport-store.ts';
 import { bent, moonDirection, moonShare, starsToLocal, sunDirection } from '../world/sun.ts';
 import type { PackIndex } from '../world/tiles.ts';
 import { PoseKeeper } from './aircraft-pose.ts';
+import { PhotoCamera, type PhotoState, picture } from './photo.ts';
 import { type BenchReport, type BenchScene, type Pose, SCENES, spread } from './bench.ts';
 import { Ears, WARN } from './ears.ts';
 import { LiveWorld } from './live-world.ts';
@@ -138,6 +149,10 @@ export interface HudState {
   paused: boolean;
   /** Why the flight is over, or null. */
   over: string | null;
+  /** The replay that runs, or null. */
+  replay: ReplayState | null;
+  /** The camera of the photo mode, and how far the aircraft is, or null. */
+  photo: (PhotoState & { meters: number }) | null;
   /** Something that just happened, shown for a moment. */
   note: string | null;
   /** The open checklist, or null. */
@@ -179,6 +194,17 @@ export interface Progress {
   total: number;
   /** What the pilot waits for: files, or the graphics chip that gets everything ready. */
   stage: 'files' | 'picture';
+}
+
+/** A replay: seconds of the recorder, and what happened when. */
+export interface ReplayState {
+  from: number;
+  to: number;
+  at: number;
+  playing: boolean;
+  speed: number;
+  camera: ReplayCamera;
+  marks: { at: number; text: string }[];
 }
 
 /** Readings that must move smoothly. */
@@ -247,6 +273,15 @@ interface Moment {
   attitude: Quat;
 }
 
+/** What belongs to a moment and lies in no object of its own. */
+interface Aside {
+  timeUtc: number;
+  night: number;
+  fuelAtStart: number;
+  ownPressure: boolean;
+  landingLight: boolean | null;
+}
+
 /** Starts everything, runs the loop and connects the modules. */
 export class Simulator {
   private view!: WorldView;
@@ -266,6 +301,7 @@ export class Simulator {
     },
   );
   private readonly log = new FlightLog(this.watch, () => ({
+    rewinds: this.rewinds,
     fuel: Math.max(0, this.fuelAtStart - this.fuelNow),
     night: Math.round(this.night),
     help: helpName(this.assist.help),
@@ -346,6 +382,15 @@ export class Simulator {
   private now: Moment;
   private before: Moment;
   private over: string | null = null;
+  private why: Cause | null = null;
+  /** The last half hour, moment by moment, to go back to. */
+  private history!: History<Aside>;
+  private replay:
+    (ReplayState & { now: Memory; aside: Aside; over: string | null; inside: boolean }) | null =
+    null;
+  /** Seconds that the flight waits after going back, until the hands are ready. */
+  private ready = 0;
+  private rewinds = 0;
   private governor: Governor;
   private inside: boolean;
   private paused = false;
@@ -615,6 +660,11 @@ export class Simulator {
     this.setPressure(this.view.weather.pressureHpa * 100);
     this.live = this.begin.live && !this.switches.sky && !this.bench;
     this.model = new FlightModel(AIRCRAFT, this.world, LOAD);
+    const { model, assist, wish, yoke, aim, systems, avionics, instruments } = this;
+    this.history = new History([
+      ...[model, assist, wish, yoke, aim, systems, avionics, instruments],
+      ...[this.trouble, this.checklists, this.startUp, this.watch],
+    ]);
     await this.load();
     this.sound = await this.sounding;
     if (this.disposed) return;
@@ -772,7 +822,8 @@ export class Simulator {
   }
 
   private act(action: PadAction | OwnAction): void {
-    if (this.bench) return;
+    // A replay has buttons of its own.
+    if (this.bench || this.replay || this.photo) return;
     const { wish, pointer } = this;
     if (action === 'view') {
       this.inside = !this.inside;
@@ -843,7 +894,7 @@ export class Simulator {
 
   /** Stops the flight, or goes on with it. */
   pause(on: boolean): void {
-    if (this.over || this.falling !== null || this.asleep) return;
+    if (this.over || this.replay || this.falling !== null || this.asleep) return;
     this.paused = on;
     this.publish();
   }
@@ -870,6 +921,319 @@ export class Simulator {
     this.begin.plan = { from: strip.airport, runway: strip.name, to: null };
     this.begin.cold = false;
     this.again();
+  }
+
+  /** Why the flight is over, in full. */
+  get cause(): Cause | null {
+    return this.why;
+  }
+  /** Seconds of the recorder at which this flight began. */
+  get began(): number {
+    const start = this.recorder.happened.findLast((e) => e.kind === 'start');
+    return Math.max(this.recorder.oldest, start?.timeS ?? 0);
+  }
+  /** Seconds one can go back. */
+  get past(): number {
+    return this.recorder.now - this.began;
+  }
+
+  private get aside(): Aside {
+    const { timeUtc, night, fuelAtStart, ownPressure, landingLight } = this;
+    return { timeUtc, night, fuelAtStart, ownPressure, landingLight };
+  }
+
+  /** Goes back in time and flies on from there. Without `to` it is so many seconds before now. */
+  back(seconds: number, to = this.recorder.now - seconds): void {
+    if (this.fixed || this.asleep || this.falling !== null) return;
+    const was = this.replay ? this.replay.to : this.recorder.now;
+    this.leaveReplay();
+    const found = this.history.restore(to);
+    if (!found) return;
+    Object.assign(this, found.more);
+    this.recorder.cut(found.t);
+    this.over = this.why = null;
+    this.paused = false;
+    this.owed = 0;
+    this.rewinds++;
+    this.ready = 1.6;
+    this.afterJump();
+    this.aimAhead();
+    this.tell(`Back ${Math.max(1, Math.round(was - found.t))} seconds`);
+    this.publish();
+  }
+
+  /** The aircraft is somewhere else at once: nothing may glide there. */
+  private afterJump(): void {
+    const { model } = this;
+    this.now = this.before = { at: { ...model.position }, attitude: model.attitude };
+    this.cut = true;
+    this.world.flow.reset();
+    this.ears.reset(model);
+    this.head.reset();
+    this.cabin.reset(model);
+    this.updateSun();
+  }
+
+  /** Shows the flight once more, from a second of the recorder on. */
+  startReplay(from?: number): void {
+    if (this.fixed || this.asleep || this.past < 2) return;
+    this.lean.back();
+    const { began } = this;
+    const to = this.recorder.now;
+    const words = { touchdown: 'Touchdown', mark: '', end: 'End', help: '', start: '' };
+    this.replay ??= {
+      ...{ from: began, to, at: began, playing: true, speed: 1, camera: 'director' as const },
+      marks: this.recorder.happened
+        .filter((e) => e.timeS >= began && (words[e.kind] || e.kind === 'mark'))
+        .map((e) => ({ at: e.timeS, text: words[e.kind] || e.text })),
+      now: new Memory([this.model, this.instruments]),
+      ...{ aside: this.aside, over: this.over, inside: this.inside },
+    };
+    this.over = null;
+    this.paused = false;
+    this.play({ at: from ?? Math.max(began, to - 60), playing: true });
+  }
+
+  /** Changes a replay: place, speed, camera, or whether it runs. */
+  play(change: Partial<Pick<ReplayState, 'at' | 'playing' | 'speed' | 'camera'>>): void {
+    const r = this.replay;
+    if (!r) return;
+    // From the end it begins anew.
+    if (change.playing && change.at === undefined && r.at >= r.to - 0.05) change.at = r.from;
+    if (change.at !== undefined) change.at = Math.max(r.from, Math.min(r.to, change.at));
+    Object.assign(r, change);
+    if (change.at !== undefined) {
+      this.showMoment(r.at);
+      this.afterJump();
+    }
+    if (change.camera) this.cut = true;
+    this.publish();
+  }
+
+  /** Back to how things stand; the flight stays paused. */
+  leaveReplay(): void {
+    const r = this.replay;
+    if (!r) return;
+    this.replay = null;
+    r.now.restore();
+    Object.assign(this, r.aside);
+    this.over = r.over;
+    this.inside = r.inside;
+    this.shownBy = '';
+    this.paused = r.over === null;
+    this.afterJump();
+    this.publish();
+  }
+
+  /** Puts a recorded moment into the aircraft. Everything that looks at it then sees that moment. */
+  private showMoment(t: number): void {
+    const row = this.recorder.at(t);
+    const r = this.replay;
+    if (!row || !r) return;
+    const { model: m } = this;
+    const [a, b] = [this.recorder.at(t - 0.07)!, this.recorder.at(t + 0.07)!];
+    const dt = Math.max(0.03, b.timeS - a.timeS);
+    Object.assign(m.position, this.recorder.place(row));
+    m.attitude = attitudeToQuat({
+      heading: row.headingDeg * DEG,
+      pitch: row.pitchDeg * DEG,
+      bank: row.bankDeg * DEG,
+    });
+    m.velocity.x = (b.eastM - a.eastM) / dt;
+    m.velocity.y = row.climbMps;
+    m.velocity.z = -(b.northM - a.northM) / dt;
+    m.rates.x = row.rollRateDegS * DEG;
+    m.rates.y = row.pitchRateDegS * DEG;
+    m.rates.z = row.yawRateDegS * DEG;
+    m.heightOverGround = row.aboveGroundM;
+    m.airspeed = row.trueKt * KNOT;
+    m.alpha = row.attackDeg * DEG;
+    m.beta = row.slipDeg * DEG;
+    m.loadFactor = row.load;
+    m.wing.stallMargin = row.stallMarginDeg * DEG;
+    m.aileronLeft = row.aileronDeg * DEG;
+    m.aileronRight = -row.aileronDeg * DEG;
+    m.elevator = row.elevatorDeg * DEG;
+    m.rudder = row.rudderDeg * DEG;
+    m.flaps = row.flapsDeg * DEG;
+    Object.assign(m.controls, {
+      ...{ pitch: row.handPitch, roll: row.handRoll, yaw: row.handYaw },
+      ...{ throttle: row.throttle, propeller: row.propellerLever, trim: row.trim },
+      flaps: m.flaps / AIRCRAFT.controls.flapsMax,
+    });
+    [row.noseLegM, row.leftLegM, row.rightLegM].forEach((bent, k) => {
+      const w = m.wheels[k];
+      if (!w) return;
+      w.compression = bent;
+      w.onGround = bent > 0.001 && row.wheelsDown > 0;
+      w.load = bent * w.data.stiffness;
+    });
+    const spin = (row.rpm * Math.PI) / 30;
+    if (m.propeller) {
+      m.propeller.speed = spin;
+      m.propeller.thrust = 3200 * row.throttle * Math.max(0, 1 - row.trueKt / 220);
+      m.propeller.streamSpeed = 14 * row.throttle;
+    }
+    if (m.engine) {
+      m.engine.intake = row.intakeInHg;
+      m.engine.fuelKgS = row.rpm > 400 ? 0.004 + 0.007 * row.throttle : 0;
+    }
+    this.now = this.before = { at: { ...m.position }, attitude: m.attitude };
+    this.timeUtc = r.aside.timeUtc - (r.to - t) * 1000;
+  }
+
+  /** The picture of a replay, or null when the usual cameras show it. */
+  private replayShot(at: Geo, attitude: Quat) {
+    const r = this.replay;
+    if (!r) return null;
+    const kind = directed(r.camera, r.at - r.from);
+    if (kind === 'wing') return fromWing(at, attitude);
+    if (kind !== 'flyby' && kind !== 'ground') return null;
+    const path: Path = {
+      at: (t) => this.recorder.place(this.recorder.at(t)!),
+      ground: (g) => this.world.groundHeight(g),
+      ...{ from: r.from, to: r.to },
+      sun: sunDirection(this.timeUtc, at.lat, at.lon),
+    };
+    const stand = standFor(r.at, kind, path);
+    if (this.standing !== stand.from) this.cut = true;
+    this.standing = stand.from;
+    return fromStand(stand, at, r.at, kind);
+  }
+  private standing = 0;
+  private shownBy = '';
+
+  private photo: {
+    camera: PhotoCamera;
+    /** What is as before when the photographer has gone. */
+    was: { timeUtc: number; sky: Weather; inside: boolean; mouse: boolean; playing: boolean };
+    look: { x: number; y: number };
+  } | null = null;
+  private snapping = false;
+
+  /** Stops everything and gives the camera into the player's hands. */
+  startPhoto(): void {
+    if (this.photo || this.fixed || this.asleep || this.falling !== null) return;
+    const { replay, inside, timeUtc } = this;
+    const was = {
+      ...{ timeUtc, inside, mouse: this.pointer.flying, playing: replay?.playing ?? false },
+      sky: structuredClone(this.view.weather) as Weather,
+    };
+    if (replay) replay.playing = false;
+    else if (!this.over) this.paused = true;
+    // From the seat there is little to photograph: it begins behind the aircraft.
+    this.inside = false;
+    const { eye, look, angle } = this.shot(0, 1);
+    this.pointer.setFlying(false);
+    this.pointer.take();
+    this.photo = {
+      ...{ camera: new PhotoCamera({ eye, look }, angle), was },
+      look: { ...this.pointer.look },
+    };
+    this.publish();
+  }
+
+  setPhoto(change: Partial<PhotoState>): void {
+    if (!this.photo) return;
+    Object.assign(this.photo.camera.state, change);
+    this.publish();
+  }
+
+  /** Another hour or sky for the picture only. */
+  photoLight(change: { utc?: number; sky?: Weather }): void {
+    if (!this.photo) return;
+    if (change.utc !== undefined) {
+      this.timeUtc = change.utc;
+      this.updateSun();
+    }
+    if (change.sky) this.view.setWeather(change.sky, true);
+  }
+
+  leavePhoto(): void {
+    const { photo } = this;
+    if (!photo) return;
+    this.photo = null;
+    const { was } = photo;
+    this.view.setPhoto(null);
+    this.inside = was.inside;
+    this.timeUtc = was.timeUtc;
+    this.updateSun();
+    this.view.setWeather(was.sky, true);
+    this.pointer.look.x = this.pointer.look.y = 0;
+    this.pointer.setFlying(was.mouse);
+    if (this.replay) this.replay.playing = was.playing;
+    this.cut = true;
+    this.publish();
+  }
+
+  private walk(dt: number): void {
+    const { photo, pointer, keys, now } = this;
+    if (!photo) return;
+    const pad = this.pads.state;
+    const k = keys.value;
+    const { wheel } = pointer.take();
+    const { x, y } = pointer.look;
+    photo.camera.move(
+      {
+        ahead: k.power - (pad?.pitch ?? 0),
+        right: k.yaw + (pad?.roll ?? 0),
+        up: k.propeller + (pad?.power ?? 0),
+        turn: photo.look.x - x + (k.roll - (pad?.look.x ?? 0) * 0.5) * dt,
+        nod: y - photo.look.y + (-k.pitch + (pad?.look.y ?? 0)) * dt,
+        ...{ wheel, fast: k.fast > 0 },
+      },
+      dt,
+      now.at,
+      (g) => this.world.groundHeight(g),
+    );
+    photo.look = { x, y };
+  }
+
+  /** `taps` are the points of the blur for each pixel; none while a picture is getting ready. */
+  private photoShot(taps = 56) {
+    const { photo } = this;
+    if (!photo) return null;
+    const { camera } = photo;
+    this.view.setPhoto(taps ? camera.sharp(this.now.at, taps) : null, camera.state.push, true);
+    return { ...this.shot(0, 1), ...camera.pose(), inside: false };
+  }
+
+  /** Draws the picture once more, large and with everything it has, and gives it as a file. */
+  async takePicture(across: number, caption: string): Promise<Blob | null> {
+    if (!this.photo || this.snapping) return null;
+    this.snapping = true;
+    const next = () => new Promise((r) => requestAnimationFrame(r));
+    try {
+      this.view.setQuality(LEVELS[0]!);
+      this.view.photograph(across);
+      // Finer ground still has to come, and clouds become smooth over some pictures.
+      for (let k = 0; k < 40; k++) {
+        this.view.draw(this.photoShot(0)!);
+        await next();
+        if (this.disposed || !this.photo) return null;
+        if (k > 18 && this.view.terrain.settled) break;
+      }
+      // The sharp picture is kept beside the canvas, and a short blur costs little.
+      this.view.draw(this.photoShot(6)!);
+      await this.view.finishPhoto(260, next);
+      return await picture(this.canvas, caption);
+    } finally {
+      this.snapping = false;
+      if (!this.disposed) {
+        this.view.photograph(null);
+        this.view.setQuality(LEVELS[this.governor.level]!);
+        this.last = performance.now();
+      }
+    }
+  }
+
+  /** Chooses between seat and outside for a replay. */
+  private seatOf(r: ReplayState): void {
+    const kind = directed(r.camera, r.at - r.from);
+    if (kind === this.shownBy) return;
+    this.shownBy = kind;
+    this.inside = kind === 'cockpit';
+    this.cut = true;
   }
 
   again(): void {
@@ -1022,6 +1386,10 @@ export class Simulator {
   /** Puts the aircraft back where the flight began, ready to go. */
   private restart(): void {
     this.log.close(this.ending);
+    this.leaveReplay();
+    this.history.clear();
+    this.why = null;
+    this.rewinds = this.ready = 0;
     const { model, assist, wish } = this;
     const { at, heading, flying } = this.begin.start;
     Object.assign(wish, noWishes());
@@ -1163,12 +1531,25 @@ export class Simulator {
       } else if (model.struck) this.over = `The ${model.struck} hit the ground.`;
     }
     this.runSystems(dt);
+    if (!this.over) this.history.step(this.recorder.now, () => this.aside);
     if (this.over) {
       this.owed = 0;
       this.watch.stop();
       this.log.write('crashed');
-      this.recorder.note('end', this.over);
+      this.why = this.findCause();
+      this.recorder.note('end', this.why.what);
     }
+  }
+
+  private findCause(): Cause {
+    const end = this.recorder.now;
+    const rows: Row[] = [];
+    for (let t = Math.max(this.began, end - 60); t <= end; t += 0.1) {
+      const row = this.recorder.at(t);
+      if (row) rows.push(row);
+    }
+    const water = this.over?.includes('water') ?? false;
+    return causeOf(rows, { struck: this.model.struck, water });
   }
 
   private runSystems(dt: number): void {
@@ -1459,6 +1840,7 @@ export class Simulator {
     this.view.aircraft.pose.lamps.taxi = panel.taxiLight ? electrical.at('landing') : 0;
     const { cut } = this;
     const inside = this.inside && falling === null;
+    const other = falling === null && !this.photo ? this.replayShot(at, attitude) : null;
     const pose = inside
       ? cockpitCamera(at, attitude, seat, look, this.head)
       : this.chase.pose(
@@ -1478,6 +1860,7 @@ export class Simulator {
       dt,
       cut,
     };
+    if (other) return { ...shot, ...other, cut: shot.cut || this.cut };
     if (falling === null) return shot;
     const { heading } = quatToAttitude(attitude);
     const behind = pictureAngle(false, 1.6, this.zoom.outside);
@@ -1503,6 +1886,7 @@ export class Simulator {
     const real = now - this.last;
     this.elapsed = dt;
     this.last = now;
+    if (this.snapping) return;
     if (this.asleep) {
       // Until then the ground for the way down arrives.
       this.view.prepare(this.shot(0, 1, FALL.seconds * 0.42));
@@ -1517,19 +1901,34 @@ export class Simulator {
       this.now = this.before = moment(this.bench.scene.at(Math.min(t, this.switches.seconds)));
     } else {
       this.keys.update(dt);
-      this.moveZoom(dt);
+      if (!this.photo) this.moveZoom(dt);
       this.pads.update(dt);
       if (this.padHand) this.movePadHand(dt);
       this.devices.update(dt);
-      if (!this.paused && !this.fixed && !this.over && !high) this.fly(dt);
-      blend = this.owed / STEP;
+      const r = this.replay;
+      if (r) {
+        this.seatOf(r);
+        if (r.playing) {
+          r.at = Math.min(r.to, r.at + dt * r.speed);
+          if (r.at >= r.to) r.playing = false;
+          this.showMoment(r.at);
+        }
+      } else if (this.ready > 0) this.ready -= dt;
+      else if (!this.paused && !this.fixed && !this.over && !high) this.fly(dt);
+      blend = r ? 1 : this.owed / STEP;
     }
-    const still = this.paused || this.over !== null || high;
-    if (!this.bench) this.runClock(dt, still);
+    const { replay } = this;
+    const still = replay
+      ? !replay.playing
+      : this.paused || this.over !== null || high || this.ready > 0;
+    if (!this.bench && !replay) this.runClock(dt, still);
+    if (replay) this.updateSun();
+    // Slow motion slows everything: propeller, water, clouds.
+    const flow = still ? 0 : dt * (replay?.speed ?? 1);
     this.world.beforeTiles(this.now.at);
     const { panel, electrical } = this.systems;
     const shines = (on: boolean, c: Circuit) => (on ? electrical.at(c) : 0);
-    this.keeper.update(this.model, this.view.aircraft.pose, still ? 0 : dt, {
+    this.keeper.update(this.model, this.view.aircraft.pose, flow, {
       position: shines(panel.navLights, 'navLights'),
       beacon: shines(panel.beacon, 'beacon'),
       strobe: shines(panel.strobes, 'strobes'),
@@ -1537,7 +1936,8 @@ export class Simulator {
     });
     this.pointAt(now);
     this.showInstruments(dt, still);
-    const shot = this.shot(still ? 0 : dt, blend);
+    if (this.photo) this.walk(dt);
+    const shot = this.photoShot() ?? this.shot(flow, blend);
     this.view.draw(shot);
     this.listen(shot, dt, still);
     this.world.afterTiles(this.now.at, dt);
@@ -1725,7 +2125,7 @@ export class Simulator {
   };
 
   private get reachable(): boolean {
-    return this.inside && !this.over && !this.bench;
+    return this.inside && !this.over && !this.bench && !this.replay;
   }
 
   private answer(word: string | null): void {
@@ -1998,7 +2398,7 @@ export class Simulator {
   private measured(name: string, ms: number): void {
     this.smoothed.set(name, (this.smoothed.get(name) ?? ms) * 0.9 + ms * 0.1);
     this.bench?.run.gpu(name, ms);
-    if (name !== 'frame' || this.switches.quality !== null || this.bench) return;
+    if (name !== 'frame' || this.switches.quality !== null || this.bench || this.photo) return;
     if (this.governor.sample(ms, performance.now())) {
       this.view.setQuality(LEVELS[this.governor.level]!);
     }
@@ -2103,6 +2503,15 @@ export class Simulator {
       dark: this.view.isDark,
       paused: this.paused,
       over: this.over,
+      replay: this.replay && {
+        ...{ from: this.replay.from, to: this.replay.to, at: this.replay.at },
+        ...{ playing: this.replay.playing, speed: this.replay.speed },
+        ...{ camera: this.replay.camera, marks: this.replay.marks },
+      },
+      photo: this.photo && {
+        ...this.photo.camera.state,
+        meters: this.photo.camera.way(at),
+      },
       note: this.note && performance.now() < this.note.until ? this.note.text : null,
       check: this.check,
       pilot: this.pilotWords,

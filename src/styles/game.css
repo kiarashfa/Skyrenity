@@ -222,7 +222,8 @@
   background: var(--field);
 }
 .set output {
-  min-width: 58px;
+  min-width: 66px;
+  white-space: nowrap;
   padding-right: 9px;
   text-align: right;
   font-weight: 600;

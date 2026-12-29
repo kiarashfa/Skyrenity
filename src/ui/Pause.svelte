@@ -13,6 +13,11 @@
     news: string;
     onresume: () => void;
     onagain: () => void;
+    /** Seconds one can go back. */
+    past: number;
+    onback: (seconds: number) => void;
+    onwatch: () => void;
+    onphoto: () => void;
     onsettings: () => void;
     onend: () => void;
     /** Shows the last landing, or null when there was none. */
@@ -47,6 +52,21 @@
   <h2>Paused</h2>
   <button type="button" class="item" data-first onclick={p.onresume}>Fly on<kbd>P</kbd></button>
   <button type="button" class="item" onclick={p.onagain}>Start again<kbd>R</kbd></button>
+  {#if p.past > 5}
+    <div class="back" role="group" aria-label="Go back in time">
+      <span>Go back</span>
+      {#each [10, 30, 60].filter((s, k) => !k || p.past > s * 0.6) as s (s)}
+        <button
+          type="button"
+          class="item"
+          aria-label={`Go back ${s} seconds`}
+          onclick={() => p.onback(s)}>{s} s</button
+        >
+      {/each}
+    </div>
+    <button type="button" class="item" onclick={p.onwatch}>Watch the flight</button>
+  {/if}
+  <button type="button" class="item" onclick={p.onphoto}>Take a picture</button>
   {#if p.ondebrief}
     <button type="button" class="item" onclick={p.ondebrief}>The last landing</button>
   {/if}
@@ -91,6 +111,21 @@
     padding: 10px 11px 11px;
     font-size: 18px;
     font-weight: 600;
+  }
+  .back {
+    display: flex;
+    gap: 3px;
+    align-items: center;
+    padding-left: 11px;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .back span {
+    flex: 1;
+  }
+  .back .item {
+    width: auto;
+    background: var(--field);
   }
   kbd {
     font: inherit;

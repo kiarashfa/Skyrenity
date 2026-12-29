@@ -58,8 +58,10 @@ function change(e: Element | null, d: number): boolean {
     return true;
   }
   if (e instanceof HTMLInputElement && e.type === 'range') {
-    if (d > 0) e.stepUp();
-    else e.stepDown();
+    // A handle that glides in fine steps says how many of them a key goes.
+    const many = Number(e.dataset.by ?? 1);
+    if (d > 0) e.stepUp(many);
+    else e.stepDown(many);
     e.dispatchEvent(new Event('input', { bubbles: true }));
     e.dispatchEvent(new Event('change', { bubbles: true }));
     return true;

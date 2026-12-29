@@ -14,6 +14,7 @@ export const KEYS: Rows = [
   ['Z, Y', 'Small map, levers'],
   ['Esc, P', 'Pause'],
   ['R', 'Start again'],
+  ['Backspace', 'Go back ten seconds'],
   ['J', 'Change weather and picture'],
   ['[, ]', 'Move the sun back, forward'],
   ['L', 'Relaxed, Assisted or Real'],

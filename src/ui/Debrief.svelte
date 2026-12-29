@@ -17,10 +17,11 @@
     /** The aircraft on the map follows the hand. */
     onmoment: (m: Moment) => void;
     onagain: () => void;
+    onwatch: () => void;
     onflyon: () => void;
     ondone: () => void;
   }
-  let { landed, best, units, open, onmoment, onagain, onflyon, ondone }: Props = $props();
+  let { landed, best, units, open, onmoment, onagain, onwatch, onflyon, ondone }: Props = $props();
 
   const FT = 0.3048;
   const { landing, way } = $derived(landed);
@@ -172,6 +173,7 @@
     {#if landing.runway}
       <button type="button" class="go" data-first onclick={onagain}>Fly this approach again</button>
     {/if}
+    <button type="button" class="act panel" onclick={onwatch}>Watch it</button>
     {#if open}<button type="button" class="act panel" onclick={onflyon}>Fly on</button>{/if}
     <button type="button" class="act panel" onclick={ondone}>Back to the map</button>
   </div>

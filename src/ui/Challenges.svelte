@@ -25,8 +25,10 @@
     onhelp: (help: Help) => void;
     /** `counts`: the one try of the day. */
     onstart: (counts: boolean) => void;
+    /** To the home page. */
+    onhome: () => void;
   }
-  let { chosen, today, week, flights, help, onpick, onhelp, onstart }: Props = $props();
+  let { chosen, today, week, flights, help, onpick, onhelp, onstart, onhome }: Props = $props();
 
   const GROUPS = $derived([
     {
@@ -84,6 +86,7 @@
   parts={GROUPS.map(({ id, name, icon }) => ({ id, name, icon: icon as IconName }))}
   open={group.id}
   onopen={(id) => onpick(GROUPS.find((g) => g.id === id)!.list[0]!)}
+  {onhome}
 />
 <section class="drawer panel" aria-label={group.name}>
   <h2>{group.name}</h2>

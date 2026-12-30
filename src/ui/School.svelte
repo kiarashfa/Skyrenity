@@ -13,8 +13,10 @@
     onstart: () => void;
     /** Opens the drawing of the lesson, when it has one. */
     ondrawing: (() => void) | null;
+    /** To the home page. */
+    onhome: () => void;
   }
-  let { lesson, passed, onpick, onstart, ondrawing }: Props = $props();
+  let { lesson, passed, onpick, onstart, ondrawing, onhome }: Props = $props();
 
   const PARTS = SCHOOL.map(({ id, name, icon }) => ({ id, name, icon: icon as IconName }));
   const block = $derived(SCHOOL.find((b) => b.lessons.includes(lesson))!);
@@ -28,7 +30,7 @@
 </script>
 
 <h1 class="sr-only">Flight School</h1>
-<Rail label="Parts of the school" parts={PARTS} open={block.id} onopen={open} />
+<Rail label="Parts of the school" parts={PARTS} open={block.id} onopen={open} {onhome} />
 <section class="drawer panel" aria-label={block.name}>
   <h2>{block.name}</h2>
   {#each block.lessons as l (l.id)}

@@ -87,7 +87,7 @@ test('the school shows its lessons and keeps the own plan', async ({ page }) => 
   await expect(page.locator('.sum')).toContainText('Lesson 1: Look around');
   await expect(page.locator('.sum')).toContainText('0 of 21 passed');
   const names = new Set<string>();
-  for (const part of await page.locator('.rail button').all()) {
+  for (const part of await page.locator('.rail button[aria-pressed]').all()) {
     await part.click();
     for (const l of await page.locator('.drawer .item b').allInnerTexts()) names.add(l);
   }
@@ -115,6 +115,23 @@ test('the school shows its lessons and keeps the own plan', async ({ page }) => 
   await expect(page.locator('.sum')).toContainText('Golden Gate');
 });
 
+test('a house at the head of the rail leads home from every menu', async ({ page }) => {
+  for (const menu of ['fly', 'school', 'challenges', 'logbook']) {
+    await page.goto(`./${menu}/`);
+    await expect(page.locator('.ui').first()).not.toHaveAttribute('inert');
+    await button(page, 'Home').click();
+    await expect(page.getByRole('link', { name: 'Free flight' })).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe('/Skyrenity/');
+  }
+  // By keyboard too.
+  await page.getByRole('link', { name: 'Free flight' }).click();
+  await button(page, 'From').focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(button(page, 'Home')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('link', { name: 'Free flight' })).toBeFocused();
+});
+
 test('the engine can be off on the ground only', async ({ page }) => {
   await ready(page);
   const engine = page.getByRole('combobox', { name: 'Engine' });
@@ -139,7 +156,7 @@ test('the challenges show today, this week and twelve more', async ({ page }) =>
   await expect(page.locator('.sum')).toContainText('One try counts');
   await expect(button(page, 'Practice first')).toBeVisible();
   const names = new Set<string>();
-  for (const part of (await page.locator('.rail button').all()).slice(1)) {
+  for (const part of (await page.locator('.rail button[aria-pressed]').all()).slice(1)) {
     await part.click();
     for (const c of await page.locator('.drawer .item b').allInnerTexts()) names.add(c);
   }

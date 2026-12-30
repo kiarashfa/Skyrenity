@@ -2031,6 +2031,10 @@
         onkept={() => void goOnFlying()}
         ondrop={dropShared}
         onfly={start}
+        onhome={() => {
+          sharing = null;
+          void toHome();
+        }}
       />
       {#if part === 'route' && profile}
         <Profile
@@ -2062,6 +2066,7 @@
           onpick={pickLesson}
           onstart={startLesson}
           ondrawing={DRAWINGS[lesson.id] ? openBriefing : null}
+          onhome={() => void toHome()}
         />
       {/if}
     {:else if screen === 'challenges'}
@@ -2074,6 +2079,7 @@
         onpick={pickTask}
         onhelp={(help) => setPrefs({ help })}
         onstart={(c) => void startTask(c)}
+        onhome={() => void toHome()}
       />
     {:else if screen === 'logbook'}
       <Logbook
@@ -2092,6 +2098,7 @@
           void toSetup().then(() => setPlan({ from: id, runway: null, to: null, via: [] }))}
         onskill={practice}
         onfly={() => void toSetup()}
+        onhome={() => void toHome()}
       />
     {:else if screen === 'settings'}
       <div class="veil"></div>

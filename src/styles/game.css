@@ -112,6 +112,19 @@
   background: var(--cream);
   color: var(--on-cream);
 }
+/* The way home stands apart from the parts of the page. */
+.rail .house {
+  margin-bottom: 9px;
+}
+.rail .house::after {
+  position: absolute;
+  right: 8px;
+  bottom: -7px;
+  left: 8px;
+  height: 1px;
+  background: var(--hair);
+  content: '';
+}
 /* The name of a part appears beside it. */
 .rail .name {
   position: absolute;
@@ -128,7 +141,7 @@
   pointer-events: none;
   translate: 0 -50%;
 }
-.rail button[aria-pressed='false']:hover .name,
+.rail button:not([aria-pressed='true']):hover .name,
 .rail button:focus-visible .name,
 .game[data-hands='pad'] .rail button:focus .name {
   opacity: 1;
@@ -284,6 +297,14 @@
   }
   .rail .name {
     display: none;
+  }
+  .rail .house {
+    margin: 0 9px 0 0;
+  }
+  .rail .house::after {
+    inset: 8px -7px 8px auto;
+    width: 1px;
+    height: auto;
   }
   .drawer,
   .drawer.wide {

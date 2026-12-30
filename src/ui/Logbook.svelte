@@ -42,6 +42,8 @@
     onfrom: (airport: string) => void;
     onskill: (go: Skill['go']) => void;
     onfly: () => void;
+    /** To the home page. */
+    onhome: () => void;
   }
   let p: Props = $props();
 
@@ -86,7 +88,13 @@
 </script>
 
 <h1 class="sr-only">Logbook</h1>
-<Rail label="Parts of the logbook" parts={PARTS} open={p.part} onopen={p.onpart} />
+<Rail
+  label="Parts of the logbook"
+  parts={PARTS}
+  open={p.part}
+  onopen={p.onpart}
+  onhome={p.onhome}
+/>
 <section class="drawer panel" aria-label={PARTS.find((x) => x.id === p.part)!.name}>
   <h2>{PARTS.find((x) => x.id === p.part)!.name}</h2>
   {#if p.part === 'flights'}

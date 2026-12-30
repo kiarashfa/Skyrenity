@@ -63,6 +63,8 @@
     onfile: (file: File | undefined) => void;
     /** Leaves the shared flight for the own plan. */
     ondrop: () => void;
+    /** To the home page. */
+    onhome: () => void;
   }
   let p: Props = $props();
 
@@ -139,6 +141,7 @@
   label="Parts of the flight"
   parts={PARTS}
   open={p.part}
+  onhome={p.onhome}
   onopen={(id) => {
     typed = '';
     p.onpart(id);

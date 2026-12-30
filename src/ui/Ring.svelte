@@ -137,7 +137,8 @@
   const withLevers = $derived(step > 0 && (levers ?? (step > 3 && !hud.inside)));
 </script>
 
-<div class={['ring', hud.inside && 'inside']} aria-label="Flight display" role="group">
+<!-- Not named after the ring: the styles of the site have a class of that name that draws an edge. -->
+<div class={['halo', hud.inside && 'inside']} aria-label="Flight display" role="group">
   <!-- Three small drawings: one across the whole window would be drawn anew for every picture. -->
   <svg class={['left-scale', !scales && 'off']} viewBox="222 330 140 460" {...PEN}>
     <g class="shade">
@@ -262,7 +263,7 @@
 
 <style>
   /* It grows with the height of the window, as the aircraft in the middle does. */
-  .ring {
+  .halo {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -271,7 +272,7 @@
     transform: translate(-50%, -50%) scale(var(--ring, 1));
     pointer-events: none;
   }
-  .ring > svg {
+  .halo > svg {
     position: absolute;
     overflow: visible;
     transition: opacity 0.3s;
@@ -318,7 +319,7 @@
     width: 40px;
     height: 40px;
   }
-  .ring .off {
+  .halo .off {
     opacity: 0;
   }
   .off {

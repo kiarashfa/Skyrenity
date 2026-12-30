@@ -87,7 +87,7 @@
     </div>
     <span class="time">{clock(long)}</span>
   </div>
-  <div class="line">
+  <div class="line" data-row>
     <Choose
       name="Camera"
       value={replay.camera}

@@ -12,6 +12,9 @@ function choices(root: HTMLElement): HTMLElement[] {
   return [...top.querySelectorAll<HTMLElement>(REACH)].filter(seen);
 }
 
+/** Most that a choice loses for not being in line, pixels. */
+const LINE = 12;
+
 /** To the closest choice in a direction. */
 export function moveFocus(root: HTMLElement, dx: number, dy: number): void {
   const all = choices(root);
@@ -39,10 +42,13 @@ export function moveFocus(root: HTMLElement, dx: number, dy: number): void {
       : dy * (r.top + r.bottom - b.top - b.bottom);
     const size = across ? Math.min(r.width, b.width) : Math.min(r.height, b.height);
     if (middle <= 2 || ahead < -0.45 * size) continue;
+    // What lies beside the way costs much. Of what lies on it, the one in line comes first, but a small
+    // button at the far end of a row is still closer than the next row.
     const off = across
       ? Math.max(0, r.top - b.bottom, b.top - r.bottom) +
-        Math.abs(r.top + r.bottom - b.top - b.bottom) * 0.12
-      : Math.max(0, r.left - b.right, b.left - r.right) + Math.abs(r.left - b.left) * 0.12;
+        Math.min(LINE, Math.abs(r.top + r.bottom - b.top - b.bottom) * 0.12)
+      : Math.max(0, r.left - b.right, b.left - r.right) +
+        Math.min(LINE, Math.abs(r.left - b.left) * 0.12);
     const far = Math.max(0, ahead) + off * 2.4;
     if (far < least) [least, best] = [far, e];
   }
@@ -76,6 +82,8 @@ export interface NavOptions {
   root: () => HTMLElement | undefined;
   /** The interface, not the aircraft, has the keys. */
   on: () => boolean;
+  /** Keys and sticks belong to a camera; the pad and the buttons of a controller choose. */
+  buttons?: () => boolean;
   back: () => void;
 }
 
@@ -99,7 +107,9 @@ export function navigate(o: NavOptions): () => void {
     if (!root) return;
     const [dx, dy] = WAYS[way]!;
     const at = document.activeElement;
-    if (dx && root.contains(at) && change(at, dx)) return;
+    // In a row of lists left and right go from one to the next; the button changes them.
+    const row = !!at?.closest('[data-row]') && at instanceof HTMLSelectElement;
+    if (dx && !row && root.contains(at) && change(at, dx)) return;
     moveFocus(root, dx, dy);
   }
 
@@ -131,12 +141,13 @@ export function navigate(o: NavOptions): () => void {
   const look = (now: number) => {
     frame = requestAnimationFrame(look);
     const pad = navigator.getGamepads?.().find((p) => p?.connected && p.mapping === 'standard');
-    if (!pad || !o.on()) {
+    const only = o.buttons?.() ?? false;
+    if (!pad || (!o.on() && !only)) {
       first = true;
       return;
     }
     const press = (k: number) => pad.buttons[k]?.pressed ?? false;
-    const [x = 0, y = 0] = pad.axes;
+    const [x = 0, y = 0] = only ? [] : pad.axes;
     const down: Record<string, boolean> = {
       up: press(12) || y < -0.6,
       down: press(13) || y > 0.6,

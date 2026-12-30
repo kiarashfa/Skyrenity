@@ -1,6 +1,7 @@
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import { DEG, EARTH_A, type Geo } from '../../sim/math/geo.ts';
 import { latToV } from '../../sim/math/mercator.ts';
+import { redraw, screenOf } from './screen-texture.ts';
 import type { GpsMap } from './gps-map.ts';
 
 /** Size of the picture, pixels. */
@@ -90,7 +91,7 @@ type Pen = OffscreenCanvasRenderingContext2D;
 
 /** Draws the moving map and the lists of the GPS. */
 export class GpsScreen {
-  readonly texture: THREE.CanvasTexture<OffscreenCanvas>;
+  readonly texture: THREE.DataTexture;
   private readonly pen: Pen;
   private dark = false;
 
@@ -99,10 +100,7 @@ export class GpsScreen {
     // Drawn by the processor: on the graphics chip every redraw would cost a frame 3 ms.
     this.pen = canvas.getContext('2d', { willReadFrequently: true })!;
     this.pen.fillRect(0, 0, W, H);
-    this.texture = new THREE.CanvasTexture(canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.minFilter = THREE.LinearMipmapLinearFilter;
-    this.texture.anisotropy = 4;
+    this.texture = screenOf(this.pen, 4);
   }
 
   /** Meters from the aircraft to the farthest corner that the map shows. */
@@ -118,7 +116,7 @@ export class GpsScreen {
       this.dark = true;
       c.fillStyle = '#050607';
       c.fillRect(0, 0, W, H);
-      this.texture.needsUpdate = true;
+      redraw(this.texture, this.pen);
       return;
     }
     this.dark = false;
@@ -143,7 +141,7 @@ export class GpsScreen {
       const ink = lit ? '#14060f' : '#ff9bff';
       write(c, text, STRIP.x + STRIP.w / 2, STRIP.y + STRIP.h / 2 + 1, 22, ink, true, 'center');
     }
-    this.texture.needsUpdate = true;
+    redraw(this.texture, this.pen);
   }
 
   private drawList({ title, lines, empty }: NonNullable<GpsView['list']>): void {

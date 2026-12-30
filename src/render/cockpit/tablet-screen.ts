@@ -1,6 +1,7 @@
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import { DEG, EARTH_A, type Geo } from '../../sim/math/geo.ts';
 import { latToV, vToLat } from '../../sim/math/mercator.ts';
+import { redraw, screenOf } from './screen-texture.ts';
 import type { GpsMap } from './gps-map.ts';
 import type { MapPlace } from './gps-screen.ts';
 
@@ -123,7 +124,7 @@ const INK = { B: '#2457c5', C: '#a83279', D: '#2b7fb8', R: '#c0392b' } as const;
 /** Draws the tablet: a light chart, the ground ahead, lists and cards. */
 export class TabletScreen {
   readonly canvas = new OffscreenCanvas(W, H);
-  readonly texture: THREE.CanvasTexture<OffscreenCanvas>;
+  readonly texture: THREE.DataTexture;
   private readonly pen: Pen;
 
   constructor(readonly map: GpsMap) {
@@ -131,10 +132,7 @@ export class TabletScreen {
     this.pen = this.canvas.getContext('2d', { willReadFrequently: true })!;
     this.pen.fillStyle = DARK;
     this.pen.fillRect(0, 0, W, H);
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.minFilter = THREE.LinearMipmapLinearFilter;
-    this.texture.anisotropy = 8;
+    this.texture = screenOf(this.pen, 8);
   }
 
   /** What the relief below the map has to cover: its middle, and meters from there to a corner. */
@@ -167,7 +165,7 @@ export class TabletScreen {
     });
     for (const key of view.keys) drawKey(c, key);
     c.restore();
-    this.texture.needsUpdate = true;
+    redraw(this.texture, this.pen);
   }
 
   private drawMap(m: TabletMap): void {

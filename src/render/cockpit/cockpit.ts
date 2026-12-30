@@ -23,6 +23,7 @@ import { drawFrames } from './frames.ts';
 import { grainTexture } from './grain.ts';
 import { Blocks } from './blocks.ts';
 import type { CockpitModel } from './load.ts';
+import { pictureOf } from './screen-texture.ts';
 import { drawRadio, type RadioState } from './radios.ts';
 import { drawPanelLight, type PanelLamps } from './panel-light.ts';
 import {
@@ -348,7 +349,7 @@ export class Cockpit {
   private setting = 29.92;
   /** What the radios show, and pieces of the printed picture that wait to be sent. */
   private readonly shown = new Map<string, string>();
-  private readonly patches: { picture: Prints; at: THREE.Vector2 }[] = [];
+  private readonly patches: { picture: THREE.Texture; at: THREE.Vector2 }[] = [];
 
   constructor(
     private readonly shared: Shared,
@@ -516,11 +517,9 @@ export class Cockpit {
     const [x, y, w, h] = cell;
     const canvas = new OffscreenCanvas(w, h);
     // Drawn by the processor, so that the chip does not have to stop for it.
-    draw(canvas.getContext('2d', { willReadFrequently: true })!, { [name]: [0, 0, w, h] });
-    const picture = new THREE.CanvasTexture(canvas);
-    picture.flipY = false;
-    picture.colorSpace = THREE.SRGBColorSpace;
-    picture.generateMipmaps = false;
+    const pen = canvas.getContext('2d', { willReadFrequently: true })!;
+    draw(pen, { [name]: [0, 0, w, h] });
+    const picture = pictureOf(pen, false);
     this.patches.push({ picture, at: new THREE.Vector2(x, y) });
   }
 

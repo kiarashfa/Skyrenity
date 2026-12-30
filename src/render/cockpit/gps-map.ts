@@ -135,7 +135,9 @@ export class GpsMap {
     } while (n.row < side && performance.now() < end);
     if (n.row < side) return;
     const picture = new OffscreenCanvas(side, side);
-    picture.getContext('2d')!.putImageData(n.data, 0, 0);
+    // Kept by the processor, which draws the screens. From the graphics chip it would have to be
+    // fetched back for every redraw, and that waits until the chip has nothing else to do.
+    picture.getContext('2d', { willReadFrequently: true })!.putImageData(n.data, 0, 0);
     this.sheet = { picture, u: n.u, v: n.v, half: n.half };
     this.next = null;
   }

@@ -244,3 +244,27 @@ it('a flight that was laid aside comes back as it was, or not at all', async () 
     expect(await readKept(wrong)).toBeNull();
   }
 });
+
+it('many copies of a logbook join to the same one, in whatever order they meet', () => {
+  // Numbers by chance that are the same in every run.
+  let seed = 7;
+  const roll = (n: number) => (seed = (seed * 48_271) % 2_147_483_647) % n;
+  const all = Array.from({ length: 400 }, (_, k) => flight('KHAF', [], { id: `m${k}` }));
+  const copy = (): Entry[] =>
+    all.flatMap((f): Entry[] => {
+      const luck = roll(10);
+      if (luck < 4) return [];
+      if (luck === 4) return [{ id: f.id, removed: 1000 + roll(50) }];
+      return [{ ...f, written: f.written + roll(4), seconds: 700 + roll(3) }];
+    });
+  const copies = Array.from({ length: 5 }, copy);
+  const whole = join(...copies);
+  const known = new Set(copies.flat().map((e) => e.id));
+  expect(whole).toHaveLength(known.size);
+  for (let k = 0; k < 12; k++) {
+    const turned = copies.toSorted(() => roll(3) - 1);
+    // One after the other, as computers meet through a cloud, and some of them twice.
+    const met = [...turned, turned[0]!].reduce((a, b) => join(a, b), [] as Entry[]);
+    expect(met).toEqual(whole);
+  }
+});

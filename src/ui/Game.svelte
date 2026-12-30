@@ -1670,6 +1670,13 @@
     else (document.activeElement as HTMLElement | null)?.blur();
   }
 
+  /** The lists that keys open in flight, for hands on a controller. They stay open afterwards. */
+  function openList(list: 'checklist' | 'stations' | 'failures', on: boolean) {
+    if (list === 'checklist') simulator?.showChecklist(on);
+    else if (list === 'stations') simulator?.showStations(on);
+    else simulator?.showFailures(on);
+  }
+
   function tellStep(d: number) {
     const now = (step + d + STEPS.length) % STEPS.length;
     setPrefs(hud?.inside ? { inside: now } : { outside: now });
@@ -1772,6 +1779,7 @@
         !falling &&
         screen !== 'photo' &&
         (screen === 'flight' ? paused || ended || asked : screen !== 'loading'),
+      buttons: () => screen === 'photo',
       back,
     });
     const linked = () => {
@@ -2367,6 +2375,8 @@
           onwatch={() => watch()}
           onphoto={openPhoto}
           onkeep={!taught && !tasked && simulator?.situation ? () => void saveAndLeave() : null}
+          lists={{ checklist: !!hud.check, stations: !!hud.stations, failures: !!hud.failures }}
+          onlist={openList}
           onsettings={openSettings}
           onend={endFlight}
           ondebrief={landed ? () => void openDebrief() : null}

@@ -28,6 +28,10 @@
   const FINE = 0.55;
   const metric = $derived(units === 'metric');
 
+  const PEN = {
+    ...{ fill: 'none', stroke: '#fff8ec', 'stroke-width': 2 },
+    'aria-hidden': true,
+  } as const;
   const pt = (a: number, r = R) =>
     `${(X + Math.sin(a * DEG) * r).toFixed(1)} ${(Y - Math.cos(a * DEG) * r).toFixed(1)}`;
   const arc = (a: number, b: number, r = R) =>
@@ -60,7 +64,7 @@
 
   let speed = $state<HTMLElement>();
   let height = $state<HTMLElement>();
-  let card = $state<SVGGElement>();
+  let card = $state<SVGSVGElement>();
   let fast = $state<SVGPathElement>();
   let high = $state<SVGPathElement>();
   let climb = $state<SVGPathElement>();
@@ -78,7 +82,7 @@
     say(speed, nice(g.speedKt * kmh));
     const h = g.altitudeFt * meters;
     say(height, nice(Math.round(h / (metric ? 1 : 10)) * (metric ? 1 : 10)));
-    card?.setAttribute('transform', `rotate(${(-g.headingDeg * FINE).toFixed(3)} ${X} ${Y})`);
+    if (card) card.style.transform = `rotate(${(-g.headingDeg * FINE).toFixed(3)}deg)`;
     fast?.setAttribute('transform', `rotate(${speedAt(g.speedKt * kmh).toFixed(2)} ${X} ${Y})`);
     const floor = Math.floor(Math.max(0, h) / reach) * reach;
     if (floor !== low) low = floor;
@@ -134,43 +138,40 @@
 </script>
 
 <div class={['ring', hud.inside && 'inside']} aria-label="Flight display" role="group">
-  <svg viewBox="0 0 1440 900" fill="none" stroke="#fff8ec" stroke-width="2" aria-hidden="true">
-    <defs>
-      <linearGradient id="ring-fade">
-        <stop offset="0" stop-color="#000" />
-        <stop offset="0.16" stop-color="#fff" />
-        <stop offset="0.84" stop-color="#fff" />
-        <stop offset="1" stop-color="#000" />
-      </linearGradient>
-      <mask id="ring-mask" maskUnits="userSpaceOnUse" x="510" y="40" width="420" height="130">
-        <rect x="510" y="40" width="420" height="130" fill="url(#ring-fade)" stroke="none" />
-      </mask>
-    </defs>
-    <g class={[!scales && 'off']}>
+  <!-- Three small drawings: one across the whole window would be drawn anew for every picture. -->
+  <svg class={['left-scale', !scales && 'off']} viewBox="222 330 140 460" {...PEN}>
+    <g class="shade">
       <path d={arc(-116, -64) + ticks(-116, -64)} opacity="0.75" />
-      <path d={arc(116, 64) + ticks(116, 64)} opacity="0.75" />
       {#if best}<path d={arc(best[0]!, best[1]!, R - 6)} stroke="#8fe0a8" stroke-width="6" />{/if}
-      <g class="ends">
-        <text x="308" y="771">{speeds[0]}</text>
-        <text x="305" y="368">{speeds[1]}</text>
-        <text x="1132" y="771" text-anchor="end">{nice(low)}</text>
-        <text x="1135" y="368" text-anchor="end">{nice(low + reach)}</text>
-      </g>
-      <path bind:this={fast} d={inner} class="amber" />
-      <path bind:this={high} d={inner} class="amber" />
-      <path bind:this={climb} stroke="#ffcf87" stroke-width="5" />
+      <text x="308" y="771">{speeds[0]}</text>
+      <text x="305" y="368">{speeds[1]}</text>
     </g>
-    <g class={[step < 2 && 'off']}>
-      <g mask="url(#ring-mask)">
+    <path bind:this={fast} d={inner} class="amber shade" />
+  </svg>
+  <svg class={['right-scale', !scales && 'off']} viewBox="1078 330 140 460" {...PEN}>
+    <g class="shade">
+      <path d={arc(116, 64) + ticks(116, 64)} opacity="0.75" />
+      <text x="1132" y="771" text-anchor="end">{nice(low)}</text>
+      <text x="1135" y="368" text-anchor="end">{nice(low + reach)}</text>
+    </g>
+    <path bind:this={high} d={inner} class="amber shade" />
+    <path bind:this={climb} stroke="#ffcf87" stroke-width="5" />
+  </svg>
+  <!-- The card is drawn once and only turned; its ends fade by a mask of the page. -->
+  <div class={['compass', step < 2 && 'off']} aria-hidden="true">
+    <svg bind:this={card} class="card" viewBox="220 60 1000 1000" {...PEN}>
+      <g class="shade">
+        <path d={roseTicks} opacity="0.85" />
+        {#each roseNames as n (n.a)}
+          <text x={X} y={Y - R + 24} text-anchor="middle" transform={`rotate(${n.a} ${X} ${Y})`}
+            >{n.name}</text
+          >
+        {/each}
+      </g>
+    </svg>
+    <svg class="line" viewBox="510 40 420 130" {...PEN}>
+      <g class="shade">
         <path d={arc(-26, 26)} opacity="0.75" />
-        <g bind:this={card} class="card">
-          <path d={roseTicks} opacity="0.85" />
-          {#each roseNames as n (n.a)}
-            <text x={X} y={Y - R + 24} text-anchor="middle" transform={`rotate(${n.a} ${X} ${Y})`}
-              >{n.name}</text
-            >
-          {/each}
-        </g>
         {#if goal}
           <circle
             cx={X}
@@ -183,8 +184,10 @@
           />
         {/if}
       </g>
-      <path d={pointer} class="amber" />
-    </g>
+    </svg>
+  </div>
+  <svg class={['nose', step < 2 && 'off']} viewBox="700 50 40 40" {...PEN}>
+    <path d={pointer} class="amber shade" />
   </svg>
 
   <div class={['block', 'left', step < 1 && 'off']}>
@@ -270,14 +273,57 @@
   }
   .ring > svg {
     position: absolute;
-    inset: 0;
     overflow: visible;
+    transition: opacity 0.3s;
+  }
+  /* Inside the drawings, so that only what moves is drawn again. */
+  .shade {
     filter: drop-shadow(0 1px 3px #0b1114b0);
+  }
+  .left-scale,
+  .right-scale {
+    top: 330px;
+    left: 222px;
+    width: 140px;
+    height: 460px;
+  }
+  .right-scale {
+    left: 1078px;
+  }
+  .compass {
+    position: absolute;
+    top: 40px;
+    left: 510px;
+    width: 420px;
+    height: 130px;
+    overflow: hidden;
+    transition: opacity 0.3s;
+    mask-image: linear-gradient(90deg, transparent, #000 16%, #000 84%, transparent);
+  }
+  .compass svg {
+    position: absolute;
+    inset: 0;
+  }
+  .compass .card {
+    top: 20px;
+    left: -290px;
+    width: 1000px;
+    height: 1000px;
+    transform-origin: 500px 500px;
+    will-change: transform;
+  }
+  .nose {
+    top: 50px;
+    left: 700px;
+    width: 40px;
+    height: 40px;
+  }
+  .ring .off {
+    opacity: 0;
   }
   .off {
     opacity: 0;
   }
-  g,
   p,
   .block {
     transition: opacity 0.3s;
@@ -421,11 +467,16 @@
     padding: 9px 18px 10px;
     font-weight: 600;
     text-align: center;
+    /* Not only see-through: its blur would be worked out for every picture. */
+    visibility: hidden;
     opacity: 0;
-    transition: opacity 0.35s;
+    transition:
+      opacity 0.35s,
+      visibility 0.35s;
     translate: -50% 0;
   }
   .step.on {
+    visibility: visible;
     opacity: 1;
   }
   .step span {

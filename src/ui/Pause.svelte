@@ -26,6 +26,9 @@
     fixed: boolean;
     /** In a lesson: this step once more. */
     onstep: (() => void) | null;
+    /** Lists that lie over the flight, and whether they are open. */
+    lists: { checklist: boolean; stations: boolean; failures: boolean };
+    onlist: (list: 'checklist' | 'stations' | 'failures', on: boolean) => void;
     /** Keeps the flight for later; null when it cannot be. */
     onkeep: (() => void) | null;
     onsettings: () => void;
@@ -38,6 +41,11 @@
   }
   let p: Props = $props();
 
+  const LISTS = [
+    { id: 'checklist', name: 'Checklist' },
+    { id: 'stations', name: 'Stations' },
+    { id: 'failures', name: 'Failures' },
+  ] as const;
   const skies = [
     ...SKY_LIST.map(({ id, name }) => ({ id: id as string, name: name as string })),
     { id: 'live', name: 'Live weather' },
@@ -83,6 +91,16 @@
   {#if p.ondebrief}
     <button type="button" class="item" onclick={p.ondebrief}>The last landing</button>
   {/if}
+  <div class="back lists" role="group" aria-label="Lists">
+    {#each LISTS.filter((l) => !(p.fixed && l.id === 'failures')) as l (l.id)}
+      <button
+        type="button"
+        class="item"
+        aria-pressed={p.lists[l.id]}
+        onclick={() => p.onlist(l.id, !p.lists[l.id])}>{l.name}</button
+      >
+    {/each}
+  </div>
   {#if p.onshare}
     <button type="button" class="item" onclick={p.onshare}>Share this flight</button>
   {/if}
@@ -95,7 +113,7 @@
     >{p.onshare ? 'End the flight' : `Back to the ${p.home}`}</button
   >
 </div>
-{#if !p.fixed}
+{#if !p.fixed && !Object.values(p.lists).some(Boolean)}
   <div class="day panel">
     <Sun hour={p.hour} onpick={p.onhour} />
     <Pick name="Weather" value={sky as string} options={skies} onpick={change} />
@@ -149,6 +167,21 @@
   .back .item {
     width: auto;
     background: var(--field);
+  }
+  .lists {
+    padding-left: 0;
+  }
+  .lists .item {
+    flex: 1;
+    padding-right: 6px;
+    padding-left: 6px;
+    background: var(--field);
+    font-size: 16px;
+    text-align: center;
+  }
+  .lists .item[aria-pressed='true'] {
+    background: var(--cream);
+    color: var(--on-cream);
   }
   kbd {
     font: inherit;

@@ -206,6 +206,16 @@
   cursor: default;
 }
 
+/* Lists of the flight stand beside the menu of the pause, over the veil. */
+.ui:has(> .menu) > :is(.checklist, .stations, .failures) {
+  top: 50%;
+  right: auto;
+  left: 394px;
+  z-index: 4;
+  max-height: calc(100% - 80px);
+  translate: 0 -50%;
+}
+
 /* One setting: its name, and its value at the right. */
 .set {
   position: relative;

@@ -683,6 +683,15 @@ describe('trees', () => {
     expect(low[1]).toBeCloseTo(east * 128, 0);
     expect(high[1]! - foot).toBeGreaterThan(list.height[0]! - 1);
     expect(low[0]).toBeGreaterThan(high[0]!);
+    // Nothing grows on an outline that has to stay bare; all others keep their size.
+    const span = tileSpan(at.z);
+    const [u, v] = [tileU(at.z, at.x) + east * span, tileV(at.z, at.y)];
+    const wide = span / 2000;
+    const ring = [u - wide, v, u + wide, v, u + wide, v - span / 100, u - wide, v - span / 100];
+    const bare = plantTrees(list, at, [{ ...at, heights, pixels }], [ring]).data;
+    expect((bare[1]! >>> 16) & 255).toBe(0);
+    expect(bare[2]! >>> 24).toBe(0);
+    expect(bare[13]).toBe(data[13]);
   });
 
   it('refuse other files', async () => {

@@ -95,7 +95,7 @@ void main() {
   float vivid = smoothstep(0.35, 0.7, 1.0 - min(base.r, min(base.g, base.b)) / max(most, 1e-3)) * smoothstep(0.02, 0.08, most);
   if (vPaint.x == 1 || vPaint.x == 4) base = mix(base, base.bgr, vivid);
   else if (vPaint.x == 2) base = mix(base, vec3(dot(base, vec3(0.4, 0.4, 0.2))) * vec3(1.0, 1.02, 1.05), vivid);
-  else if (vPaint.x == 6) base = mix(base, base.rbg * vec3(0.8, 0.7, 0.8), vivid);
+  else if (vPaint.x == 6) base = mix(base, vec3(base.r * 0.75, base.r * 0.55 + base.b * 0.5, base.g * 0.4), vivid);
   int look = int(vColor.a + 0.5);
   vec3 glow = vec3(0.0);
   float lit = uWindows.z;

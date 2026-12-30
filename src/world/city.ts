@@ -73,6 +73,44 @@ export async function readCity(buffer: ArrayBuffer): Promise<CityPart> {
   return { count, height, base, look, corners };
 }
 
+/** Leaves out buildings whose middle is at one of these places (pairs from the southwestern corner, m). */
+export function without(city: CityPart, away: readonly number[]): CityPart {
+  const stay: number[] = [];
+  const from: number[] = [];
+  let at = 0;
+  city.count.forEach((n, b) => {
+    let [e, v] = [0, 0];
+    for (let k = at; k < at + n; k++) {
+      e += city.corners[2 * k]! / n;
+      v += city.corners[2 * k + 1]! / n;
+    }
+    let gone = false;
+    for (let k = 0; k < away.length && !gone; k += 2)
+      gone = Math.hypot(away[k]! - e, away[k + 1]! - v) < SAME;
+    if (!gone) {
+      stay.push(b);
+      from.push(at);
+    }
+    at += n;
+  });
+  if (stay.length === city.count.length) return city;
+  const few = <T extends Uint8Array | Float32Array>(list: T, each = 1): T =>
+    (list.constructor as unknown as { from(v: number[]): T }).from(
+      stay.flatMap((b) => [...list.subarray(b * each, (b + 1) * each)]),
+    );
+  return {
+    ...{ count: few(city.count), height: few(city.height), base: few(city.base) },
+    look: few(city.look, 4),
+    corners: Float32Array.from(
+      stay.flatMap((b, k) => [
+        ...city.corners.subarray(2 * from[k]!, 2 * (from[k]! + city.count[b]!)),
+      ]),
+    ),
+  };
+}
+/** Two middles that are this close belong to the same building, m. */
+const SAME = 1.5;
+
 /** Cuts a simple outline (counterclockwise) into triangles. `p` holds pairs from `from` on. */
 export function triangulate(p: ArrayLike<number>, from: number, n: number): number[] {
   const out: number[] = [];

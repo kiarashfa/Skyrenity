@@ -18,6 +18,7 @@ import { Roads } from './roads/roads.ts';
 import type { GroundScans } from './terrain/ground.ts';
 import type { Airport, AirportEntry } from '../world/airports.ts';
 import type { Airline } from './aircraft/livery.ts';
+import { groundsOf, type HangarField } from '../world/hangars.ts';
 import { Airfields, type ParkedShapes } from './airports/airfields.ts';
 import type { MovingCraft } from './airports/movers.ts';
 import { type LandmarkIndex, type PackIndex, TileTree } from '../world/tiles.ts';
@@ -231,6 +232,8 @@ export class WorldView {
       fields: { entries: AirportEntry[]; folder: string };
       parked: ParkedShapes;
       airlines: readonly Airline[];
+      /** Hangars that take the place of plain buildings. */
+      hangars: readonly HangarField[];
       /** Address of the font for their titles. */
       letters: string;
       harbors: Listed<HarborIndex> | null;
@@ -348,6 +351,7 @@ export class WorldView {
       { uPhotoLook: mesh.material.uniforms['uPhotoLook']!, ...lit },
       ground.city?.index ?? null,
       ground.city?.address ?? '',
+      ground.hangars.flatMap((h) => h.away),
     );
     this.roads = new Roads(
       this.shared,
@@ -385,6 +389,7 @@ export class WorldView {
       tiles,
       pack.address,
       ground.leaves,
+      groundsOf(ground.hangars),
     );
     this.grass = new Grass(this.shared, lit, this.terrain);
     this.airfields = new Airfields(
@@ -394,6 +399,7 @@ export class WorldView {
       folder,
       ground.parked,
       ground.airlines,
+      ground.hangars,
       this.renderer,
       packed,
       ground.letters,

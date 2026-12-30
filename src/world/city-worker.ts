@@ -1,7 +1,7 @@
 import { getData } from '../platform/data.ts';
 import { buildParts, type PartsMesh } from './building-parts.ts';
 import { sortHouses } from './building-shape.ts';
-import { buildCity, type CityMesh, type CityPart, readCity } from './city.ts';
+import { buildCity, type CityMesh, type CityPart, readCity, without } from './city.ts';
 import { settle } from './true-place.ts';
 
 interface Source {
@@ -10,6 +10,8 @@ interface Source {
   side: number;
   /** Latitude of the middle, rad. */
   lat: number;
+  /** Middles of buildings that something else takes the place of, east and north of the southwestern corner, m. */
+  away?: number[];
 }
 
 /** Asks for the buildings of a map square, or for the parts of those in a small square of it. */
@@ -26,10 +28,11 @@ export type CityAnswer =
 const kept = new Map<string, Promise<CityPart>>();
 const KEPT = 12;
 
-async function load({ url, side, lat }: Source): Promise<CityPart> {
+async function load({ url, side, lat, away }: Source): Promise<CityPart> {
   const reply = await getData(url);
-  const city = await readCity(await reply.arrayBuffer());
+  let city = await readCity(await reply.arrayBuffer());
   settle(city.corners, side, { lat });
+  if (away) city = without(city, away);
   sortHouses(city);
   return city;
 }

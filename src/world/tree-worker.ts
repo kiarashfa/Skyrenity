@@ -11,6 +11,8 @@ export interface TreeJob {
   x: number;
   y: number;
   below: Below[];
+  /** Outlines on which nothing grows. */
+  bare?: number[][];
 }
 
 /** The pictures of all kinds of trees, one square below the other. */
@@ -49,7 +51,7 @@ async function plant(job: TreeJob): Promise<void> {
     load(job.url).then(readTrees),
     ...job.below.map(readGround),
   ]);
-  const planted = plantTrees(list, job, ground);
+  const planted = plantTrees(list, job, ground, job.bare);
   self.postMessage({ id: job.id, planted } satisfies TreeAnswer, {
     transfer: [planted.data, planted.count, planted.low, planted.high].map((a) => a.buffer),
   });

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { counted } from '../../platform/data.ts';
-import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
+import { DEG, LocalFrame, type Vec3 } from '../../sim/math/geo.ts';
 import type { CityAnswer, CityJob } from '../../world/city-worker.ts';
 import type { CityIndex, CityMesh } from '../../world/city.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
@@ -86,6 +86,8 @@ export class City {
     ground: Record<string, THREE.IUniform>,
     index: CityIndex | null,
     address: string,
+    /** Middles of buildings that something else takes the place of: latitude and longitude, degrees. */
+    away: readonly number[] = [],
   ) {
     this.material = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
@@ -105,6 +107,7 @@ export class City {
     });
     this.cast = castMaterial(CITY_VERTEX, this.material.uniforms);
     if (index) this.list(index, address);
+    this.leaveOut(away);
     const near = this.parts.filter((p) => p.kind !== 'block') as (Part & {
       kind: 'house' | 'tall';
     })[];
@@ -145,6 +148,27 @@ export class City {
     add(index.tallZoom, 'tall', index.tall, 'tall_');
   }
 
+  /** What each square leaves out. */
+  private readonly out = new Map<string, number[]>();
+  private leaveOut(away: readonly number[]): void {
+    for (const p of this.parts) {
+      if (p.kind === 'block' || !away.length) continue;
+      const { lat, lon } = p.middle;
+      // Buildings may reach over the edge of their square.
+      const reach = (p.side / 2 + 60) / 6.371e6;
+      let frame: LocalFrame | null = null;
+      for (let k = 0; k < away.length; k += 2) {
+        const [a, o] = [away[k]! * DEG, away[k + 1]! * DEG];
+        if (Math.abs(a - lat) > reach || Math.abs(o - lon) * Math.cos(lat) > reach) continue;
+        frame ??= new LocalFrame(p.middle);
+        const v = frame.toLocal({ lat: a, lon: o, height: 0 });
+        const list = this.out.get(p.url) ?? [];
+        list.push(p.side / 2 + v.x, p.side / 2 - v.z);
+        this.out.set(p.url, list);
+      }
+    }
+  }
+
   private hire(): void {
     const known = new Map(this.parts.map((p) => [p.id, p]));
     for (let k = 0; k < 2; k++) {
@@ -173,7 +197,8 @@ export class City {
 
   private give(slot: { worker: Worker; busy: number }, job: CityJob): void {
     slot.busy++;
-    slot.worker.postMessage(job);
+    const away = this.out.get(job.url);
+    slot.worker.postMessage(away ? { ...job, away } : job);
   }
 
   /** Materials of things that are not there from the beginning. */

@@ -103,7 +103,7 @@ describe('vehicles at the gates', () => {
         for (const d of [j.there, j.home]) {
           for (let w = 0; w < d.long; w += 0.5) {
             const [ahead, left] = inStand(gate, d.at(w));
-            expect(atCraft(work.shape, ahead, left, false), where).toBe(false);
+            expect(atCraft(work.shape!, ahead, left, false), where).toBe(false);
           }
         }
         expect(slots[k]).toBe(j.slot);
@@ -273,7 +273,7 @@ describe('people at the gates', () => {
           const settled = t > came + 110 && t < goes - 50;
           if (settled) {
             const [ahead, left] = inStand(gate, p);
-            expect(atCraft(work.shape, ahead, left, false), `${gate.stand} at ${t}`).toBe(false);
+            expect(atCraft(work.shape!, ahead, left, false), `${gate.stand} at ${t}`).toBe(false);
           }
           last = p;
         }

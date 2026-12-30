@@ -99,6 +99,14 @@ node <yards.mjs> <around.json> <built>/assets-core/aircraft/parked/index.json <p
 node <yards.mjs> <around.json> <built>/assets-core/aircraft/parked/index.json src/data/terminals/yards.json join <part.json>...
 ```
 
+## Hangars
+
+```sh
+python scripts/pipeline/hangars.py --pack <built>/<region> --raw <raw>/<region> --out src/data/airfields/<region>.json
+```
+
+Outlines, floors and doors of all hangars that OpenStreetMap knows, and a place for the fuel point of each small airfield. The site takes the plain buildings of the city away there. Which doors are open, colors and what stands inside is decided by the site. Run it again after the city or the airports of the region have changed; it takes about three minutes.
+
 ## Voices on the radio
 
 All that can be said is listed by the site itself, spoken once by each reader, checked by a speech recognizer and packed into one file per reader. After a change of the phrases, airlines or airports only what is new is spoken.

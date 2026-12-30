@@ -29,6 +29,8 @@ import type { Gate, TerminalField } from '../../world/terminals.ts';
 import { type Bridge, planBridges } from '../../world/bridges.ts';
 import type { Yard, YardFile } from '../../world/service.ts';
 import { Bridges, type Fleet, type Visit } from './bridges.ts';
+import { airfieldLife, type HangarField } from '../../world/hangars.ts';
+import { Hangars } from './hangars.ts';
 import { type Crew, type GearShapes, Service } from './gear.ts';
 import { Terminals } from './terminals.ts';
 import { Windsocks } from './windsocks.ts';
@@ -41,6 +43,8 @@ const THIN = 1600;
 const FAR = 9000;
 /** Windsocks are a few pixels high at this way, m. */
 const SOCKS = 3500;
+/** Hangars are seen a little longer than the single houses of the city, m. */
+const HANGARS = 4000;
 /** How far aircraft of each class are seen, m. */
 const SEEN = [3200, 3800, 4500, 8500, 9500];
 const AGAIN = 10_000;
@@ -101,6 +105,7 @@ interface Place extends Square {
   group: THREE.Group;
   things: THREE.Mesh | null;
   terminals: THREE.Mesh | null;
+  hangars: THREE.Mesh | null;
   bridges: Fleet | null;
   crew: Crew | null;
   /** Type of each aircraft of its file. */
@@ -141,6 +146,7 @@ export class Airfields {
   private readonly pictures: LiveryPictures;
   readonly movers: Movers;
   private readonly terminals: Terminals;
+  private readonly hangars: Hangars;
   private readonly bridges: Bridges;
   readonly service: Service;
   /** Who is at the gates of each airport, and at what time; nobody moves without. */
@@ -156,6 +162,7 @@ export class Airfields {
     folder: string,
     shapes: ParkedShapes,
     private readonly airlines: readonly Airline[],
+    hangarFields: readonly HangarField[],
     renderer: THREE.WebGLRenderer,
     packed: boolean,
     letters: string,
@@ -208,6 +215,7 @@ export class Airfields {
     });
     this.parkedCast = this.parked.map((m) => castMaterial(m.vertexShader, m.uniforms));
     this.terminals = new Terminals(uniforms);
+    this.hangars = new Hangars(uniforms, hangarFields);
     this.bridges = new Bridges({ ...uniforms, ...pick(shared, 'uTime') });
     this.service = new Service({ ...uniforms, ...pick(shared, 'uTime') });
     this.lamps = new THREE.ShaderMaterial({
@@ -246,6 +254,7 @@ export class Airfields {
         group: new THREE.Group(),
         things: null,
         terminals: null,
+        hangars: null,
         bridges: null,
         crew: null,
         types: new Map(),
@@ -264,6 +273,7 @@ export class Airfields {
     const standing = [
       this.solid,
       this.terminals.material,
+      this.hangars.material,
       this.bridges.material,
       ...this.service.later,
       this.solidCast,
@@ -307,6 +317,7 @@ export class Airfields {
       group.visible = near < SEEN[4]!;
       const { header, things } = p;
       things!.visible = near < FAR;
+      if (p.hangars) p.hangars.visible = near < HANGARS;
       if (p.socks) p.socks.visible = near < SOCKS;
       this.moveGates(p);
       things!.geometry.setDrawRange(0, 3 * (near < THIN ? header!.triangles : header!.thick));
@@ -361,7 +372,14 @@ export class Airfields {
     p.header = header;
     add(p.things);
     this.raise(p);
-    const all = fillPlaces(header, this.kinds, this.airlines, p.ident);
+    p.hangars = this.hangars.of(p.ident);
+    if (p.hangars) {
+      p.hangars.userData['cast'] = this.solidCast;
+      add(p.hangars);
+    }
+    // Those in hangars come after those of the file, whose numbers stay as they are.
+    const aircraft = [...header.aircraft, ...this.hangars.aircraft(p.ident)];
+    const all = fillPlaces({ ...header, aircraft }, this.kinds, this.airlines, p.ident);
     p.types = new Map(all.map((a) => [a.place, a.kind]));
     this.kinds.forEach((kind, k) => {
       const those = all.filter((a) => a.kind === k);
@@ -416,21 +434,24 @@ export class Airfields {
       const plans: Bridge[] = bridge ? planBridges(field.bridges, gates) : [];
       this.service.use(field, gates, plans, lanes, yard, gear, height);
     }
+    if (gear)
+      for (const ident of this.hangars.idents) {
+        const { field, hangars } = this.hangars.known(ident)!;
+        const up = field.halls[0]?.floor ?? 0;
+        this.service.settle(ident, field.at, airfieldLife(field, hangars), up, gear, height);
+      }
     for (const p of this.places) if (p.state === 'here') this.raise(p);
   }
 
   private raise(p: Place): void {
-    if (p.terminals) return;
-    const mesh = this.terminals.of(p.ident);
-    if (!mesh) return;
-    p.terminals = mesh;
-    mesh.userData['cast'] = this.solidCast;
-    mesh.renderOrder = 11;
-    mesh.onBeforeRender = () => this.onDraw();
-    p.group.add(mesh);
+    if (p.terminals || p.crew) return;
+    p.terminals = this.terminals.of(p.ident);
+    if (p.terminals) p.terminals.userData['cast'] = this.solidCast;
     p.bridges = this.bridges.of(p.ident);
     p.crew = this.service.of(p.ident);
-    for (const m of [...(p.bridges?.meshes ?? []), ...(p.crew?.meshes ?? [])]) {
+    const all = [p.terminals, ...(p.bridges?.meshes ?? []), ...(p.crew?.meshes ?? [])];
+    for (const m of all) {
+      if (!m) continue;
       m.renderOrder ||= 11;
       m.onBeforeRender = () => this.onDraw();
       p.group.add(m);
@@ -478,6 +499,7 @@ export class Airfields {
       state: 'idle',
       things: null,
       terminals: null,
+      hangars: null,
       bridges: null,
       crew: null,
       socks: null,
@@ -491,6 +513,7 @@ export class Airfields {
     for (const m of all) m.dispose();
     this.windsocks.dispose();
     this.terminals.dispose();
+    this.hangars.dispose();
     this.bridges.dispose();
     this.service.dispose();
     this.pictures.dispose();

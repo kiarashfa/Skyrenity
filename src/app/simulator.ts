@@ -18,6 +18,7 @@ import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { type Grip, Pointer } from '../input/pointer.ts';
+import { loadHangars } from '../data/airfields/index.ts';
 import { AIRLINES } from '../data/airlines.ts';
 import { RadioRoom, type RadioView } from './radio.ts';
 import { loadWays } from '../data/traffic.ts';
@@ -682,6 +683,7 @@ export class Simulator {
       hulls,
       cars,
       stars,
+      hangars,
     ] = await Promise.all([
       openAirports(address, index.airports).then(async (f) => {
         await f.store.around(this.now.at);
@@ -704,6 +706,7 @@ export class Simulator {
       getData(assets('scenery/sky')('stars.bin'))
         .then((r) => r.arrayBuffer())
         .catch(() => null),
+      loadHangars(),
     ]);
     this.airports = fields.store;
     this.closeAirports = fields.dispose;
@@ -733,6 +736,7 @@ export class Simulator {
         fields,
         parked,
         airlines: AIRLINES,
+        hangars,
         letters,
         harbors,
         lamps,

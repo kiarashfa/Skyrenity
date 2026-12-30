@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { counted, type Files, getData } from '../../platform/data.ts';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
+import { latToV, tileSpan, tileU, tileV } from '../../sim/math/mercator.ts';
 import type { TreeAnswer, TreeJob, TreePictureJob } from '../../world/tree-worker.ts';
 import { type Below, FIELDS, type Planted, type TreeIndex } from '../../world/trees.ts';
 import { tileKey, type TileInfo, type TileTree } from '../../world/tiles.ts';
@@ -124,6 +125,8 @@ interface Part extends MapSquare {
 }
 
 const NONE = new Float32Array();
+/** Outlines reach this far into other squares, rad. */
+const EDGE = 5e-5;
 const MOST = 6000;
 /** The same for shadows, which are drawn around the camera and not only before it. */
 const MOST_CAST = 9000;
@@ -172,7 +175,10 @@ export class Trees {
     private readonly tree: TileTree,
     private readonly tiles: string,
     shapes: TreeShapes,
+    /** Outlines on which nothing grows: longitude and latitude, rad. */
+    bare: readonly (readonly number[])[] = [],
   ) {
+    this.bare = bare.map((r) => r.map((v, k) => (k % 2 ? latToV(v) : v)));
     this.gl = renderer.getContext() as WebGL2RenderingContext;
     this.zoom = index?.zoom ?? 0;
     const g = new THREE.InstancedBufferGeometry();
@@ -473,9 +479,21 @@ export class Trees {
       p.state = 'asked';
       const { id, url, x, y } = p;
       const below = this.below(x, y);
-      slot.worker.postMessage({ id, url, z: this.zoom, x, y, below } satisfies TreeJob);
+      const span = tileSpan(this.zoom);
+      const [west, north] = [tileU(this.zoom, x), tileV(this.zoom, y)];
+      const bare = this.bare.filter(
+        ([u, v]) =>
+          u! > west - EDGE &&
+          u! < west + span + EDGE &&
+          v! < north + EDGE &&
+          v! > north - span - EDGE,
+      );
+      const job: TreeJob = { id, url, z: this.zoom, x, y, below, bare };
+      slot.worker.postMessage(job);
     }
   }
+
+  private readonly bare: number[][];
 
   /** Ground tiles under a square: its four children where the pack has them, or a coarser one. */
   private below(x: number, y: number): Below[] {

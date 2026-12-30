@@ -3,6 +3,7 @@ import { type Files, getData } from '../../platform/data.ts';
 import { DEG, type Geo, LocalFrame } from '../../sim/math/geo.ts';
 import type { ParkedKind } from '../../world/airfields.ts';
 import type { Bridge } from '../../world/bridges.ts';
+import type { Nook } from '../../world/hangars.ts';
 import {
   GEAR,
   type Gear,
@@ -142,7 +143,9 @@ interface Thing extends Placed {
 interface Post {
   gate: Gate;
   slots: Slot[];
-  around: Surroundings;
+  around: Surroundings | null;
+  /** Things that never move and people who stay there, where no aircraft comes and goes. */
+  fixed: { things: Placed[]; work: Work } | null;
   /** What happens there with each type of aircraft. */
   works: Map<number, Work | null>;
   /** Heights of the ground in squares of some meters, asked for when they are needed. */
@@ -162,6 +165,16 @@ interface Post {
   };
   /** Which things stood still when the shadows were drawn. */
   still: string;
+}
+
+/** What is known about an airport before anybody looks at it. */
+interface Known {
+  heading: number;
+  up: number;
+  ground: (x: number, y: number) => number;
+  yard: Yard | null;
+  file: YardFile | null;
+  nooks: readonly Nook[];
 }
 
 /** Everything around the gates of one airport. */
@@ -198,10 +211,7 @@ export class Service {
   readonly shade: THREE.ShaderMaterial;
   readonly stats = { gear: 0, people: 0, moving: 0, unplanned: 0 };
   private shapes: GearShapes | null = null;
-  private readonly fields = new Map<
-    string,
-    { field: TerminalField; yard: Yard; file: YardFile; ground: (x: number, y: number) => number }
-  >();
+  private readonly fields = new Map<string, Known>();
   private readonly pictures: THREE.IUniform<THREE.Texture | null> = { value: null };
   private readonly moves: THREE.IUniform<THREE.Texture | null> = { value: null };
 
@@ -232,16 +242,47 @@ export class Service {
     /** Height of the ground above the sea. */
     height: (g: Geo) => number,
   ): void {
+    this.take(shapes);
+    const rings = [...field.halls.map((h) => h.ring), ...file.rings].map(corners);
+    const place = this.known(field.ident, field.at, field.halls[0]?.floor ?? 0, height);
+    place.yard = { gates, bridges, rings, lanes };
+    place.file = file;
+  }
+
+  /** People and machines that stay around some places of an airport. */
+  settle(
+    ident: string,
+    at: readonly [number, number, number],
+    nooks: readonly Nook[],
+    up: number,
+    shapes: GearShapes,
+    height: (g: Geo) => number,
+  ): void {
+    this.take(shapes);
+    this.known(ident, at, up, height).nooks = nooks;
+  }
+
+  private take(shapes: GearShapes): void {
     this.shapes = shapes;
     this.pictures.value = shapes.pictures;
     this.moves.value = shapes.moves;
-    const rings = [...field.halls.map((h) => h.ring), ...file.rings].map(corners);
-    const [lat, lon, heading] = field.at;
+  }
+  private known(
+    ident: string,
+    at: readonly [number, number, number],
+    up: number,
+    height: (g: Geo) => number,
+  ): Known {
+    const old = this.fields.get(ident);
+    if (old) return old;
+    const [lat, lon, heading] = at;
     const frame = new LocalFrame({ lat: lat * DEG, lon: lon * DEG, height: 0 });
     const [sin, cos] = [Math.sin(heading * DEG), Math.cos(heading * DEG)];
     const ground = (x: number, y: number) =>
       height(frame.toGeo({ x: x * sin - y * cos, y: 0, z: -(x * cos + y * sin) }));
-    this.fields.set(field.ident, { field, file, ground, yard: { gates, bridges, rings, lanes } });
+    const made: Known = { heading: heading * DEG, up, ground, yard: null, file: null, nooks: [] };
+    this.fields.set(ident, made);
+    return made;
   }
 
   of(ident: string): Crew | null {
@@ -279,16 +320,25 @@ export class Service {
     const size = new THREE.InstancedBufferAttribute(new Float32Array(4 * MOST), 4);
     shade.mesh.geometry.setAttribute('aSize', size.setUsage(THREE.DynamicDrawUsage));
     shade.mesh.renderOrder = 21;
-    const { field, yard, file, ground } = found;
-    const heading = field.at[2] * DEG;
+    const { heading, up, yard, file, ground, nooks } = found;
     const [sin, cos] = [Math.sin(heading), Math.cos(heading)];
     const never = { time: NaN, kind: -1, came: 0, goes: 0, work: null, moves: false };
-    const posts = yard.gates.map((gate): Post => ({
+    const post = (gate: Gate, rest: Pick<Post, 'slots' | 'around' | 'fixed'>): Post => ({
       ...{ east: gate.x * sin - gate.y * cos, south: -(gate.x * cos + gate.y * sin) },
       ...{ things: [], seen: { ...never } },
-      ...{ gate, slots: slotsOf(file, gate.stand), around: new Surroundings(yard, gate) },
-      ...{ works: new Map(), heights: new Map(), still: '' },
-    }));
+      ...{ gate, ...rest, works: new Map(), heights: new Map(), still: '' },
+    });
+    const posts = (yard?.gates ?? []).map((gate) =>
+      post(gate, {
+        ...{ slots: slotsOf(file!, gate.stand), around: new Surroundings(yard!, gate) },
+        fixed: null,
+      }),
+    );
+    nooks.forEach(({ x, y, people: walkers, things }, k) => {
+      const gate: Gate = { name: '', x, y, turn: 0, place: 0, craft: -1, stand: -1 - k };
+      const work: Work = { shape: null, jobs: [], people: walkers, marks: [] };
+      posts.push(post(gate, { slots: [], around: null, fixed: { things, work } }));
+    });
     return {
       meshes: [...[...piles.values()].flat(), ...people, shade].map((p) => p.mesh),
       ...{
@@ -297,8 +347,8 @@ export class Service {
         shade,
         posts,
         ground,
-        heading: field.at[2] * DEG,
-        up: field.halls[0]?.floor ?? 0,
+        heading,
+        up,
         stirred: true,
         age: SORT,
         turn: 0,
@@ -334,12 +384,15 @@ export class Service {
       const { gate, seen } = post;
       const way = Math.hypot(post.east - eye.x, post.south - eye.z, eye.y - c.up);
       if (way > LEVELS[2]) continue;
-      const visit: Visit | undefined = visits
-        ? visits.get(gate.stand)
-        : gate.craft >= 0
-          ? { craft: gate.craft, kind: -1, came: -Infinity, goes: Infinity }
-          : undefined;
-      let work: Work | null = null;
+      const { fixed } = post;
+      const visit: Visit | undefined = fixed
+        ? undefined
+        : visits
+          ? visits.get(gate.stand)
+          : gate.craft >= 0
+            ? { craft: gate.craft, kind: -1, came: -Infinity, goes: Infinity }
+            : undefined;
+      let work: Work | null = fixed?.work ?? null;
       let kind = -1;
       if (visit) {
         kind = visit.craft >= 0 ? (kindOf(visit.craft) ?? -1) : visit.kind;
@@ -350,10 +403,13 @@ export class Service {
           if (!nearest || way < nearest.way) nearest = { post, kind, way };
         }
       }
-      const [came, goes] = visit ? [visit.came, visit.goes] : [Infinity, Infinity];
+      const [came, goes] = visit
+        ? [visit.came, visit.goes]
+        : [fixed ? -Infinity : Infinity, Infinity];
       const same = seen.work === work && seen.came === came && seen.goes === goes;
       if (!same || seen.moves || !(Math.abs(time - seen.time) < LOOK)) {
-        this.look(c, post, gearAt(gate, post.slots, work, time, came, goes), sin, cos, ground, way);
+        const things = fixed?.things ?? gearAt(gate, post.slots, work, time, came, goes);
+        this.look(c, post, things, sin, cos, ground, way);
         const moves = post.things.some((t) => t.moves);
         // Not all gates in the same picture.
         const from = time - luck(gate.stand, 5) * LOOK * (same ? 0 : 1);
@@ -413,7 +469,7 @@ export class Service {
   private planning: { post: Post; kind: number; steps: ReturnType<typeof workSteps> } | null = null;
   private plan(post: Post, kind: number, kinds: readonly ParkedKind[], many: boolean): void {
     const until = performance.now() + PLANNING[many ? 1 : 0];
-    this.planning ??= { post, kind, steps: workSteps(post.around, post.slots, kinds[kind]!) };
+    this.planning ??= { post, kind, steps: workSteps(post.around!, post.slots, kinds[kind]!) };
     const { steps, ...now } = this.planning;
     do {
       const { done, value } = steps.next();

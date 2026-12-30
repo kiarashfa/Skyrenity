@@ -92,6 +92,16 @@ export interface GroundTile {
   pixels: Uint8ClampedArray;
 }
 
+/** Whether a place lies inside of an outline of pairs. */
+function within(ring: readonly number[], x: number, y: number): boolean {
+  let odd = false;
+  for (let k = 0, j = ring.length - 2; k < ring.length; j = k, k += 2) {
+    const [ax, ay, bx, by] = [ring[k]!, ring[k + 1]!, ring[j]!, ring[j + 1]!];
+    if (ay > y !== by > y && x < ax + ((y - ay) / (by - ay)) * (bx - ax)) odd = !odd;
+  }
+  return odd;
+}
+
 export interface Planted {
   data: Uint32Array<ArrayBuffer>;
   /** Trees in each field, lowest foot and highest top, m. */
@@ -112,6 +122,8 @@ export function plantTrees(
   list: TreeList,
   square: { z: number; x: number; y: number },
   ground: GroundTile[],
+  /** Outlines on which nothing grows: longitude and place to the north on the map, rad. */
+  bare: readonly (readonly number[])[] = [],
 ): Planted {
   const n = list.kind.length;
   const data = new Uint32Array(n * TREE_VALUES);
@@ -137,7 +149,8 @@ export function plantTrees(
       color = g.pixels[p]! | (g.pixels[p + 1]! << 8) | (g.pixels[p + 2]! << 16);
       break;
     }
-    const height = Math.min(255, Math.round(list.height[k]! * 2.5));
+    const gone = bare.some((ring) => within(ring, u, v));
+    const height = gone ? 0 : Math.min(255, Math.round(list.height[k]! * 2.5));
     const f = Math.floor(list.south[k]! / PLACES) * FIELDS + Math.floor(list.east[k]! / PLACES);
     low[f] = Math.min(low[f]!, foot);
     high[f] = Math.max(high[f]!, foot + list.height[k]!);
@@ -146,7 +159,7 @@ export function plantTrees(
       Math.min(65535, Math.max(0, Math.round((foot + 100) * 10))) |
       (height << 16) |
       (list.kind[k]! << 24);
-    data[4 * k + 2] = color | (Math.min(255, Math.round(list.radius[k]! * 20)) << 24);
+    data[4 * k + 2] = color | ((gone ? 0 : Math.min(255, Math.round(list.radius[k]! * 20))) << 24);
     data[4 * k + 3] = hash(h, k);
   }
   return { data, count: list.count, low, high };

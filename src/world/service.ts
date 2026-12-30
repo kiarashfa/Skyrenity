@@ -418,7 +418,7 @@ function standing(slot: Slot, spot: Spot, there: Drive | null): Rect[] {
 
 /** Everything that happens at a gate while one type of aircraft is there. */
 export interface Work {
-  shape: CraftShape;
+  shape: CraftShape | null;
   jobs: (Job | null)[];
   people: Walker[];
   /** Cones and chocks. */

@@ -1,5 +1,14 @@
 /** Who lends the radio a voice: names of the recordings. */
-export const US = ['bella', 'heart', 'sarah', 'fenrir', 'adam', 'puck', 'michael'] as const;
+export const US = [
+  'bella',
+  'heart',
+  'sarah',
+  'nicole',
+  'fenrir',
+  'adam',
+  'puck',
+  'michael',
+] as const;
 export const UK = ['emma', 'george'] as const;
 export type Reader = (typeof US)[number] | (typeof UK)[number];
 

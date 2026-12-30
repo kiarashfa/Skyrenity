@@ -166,7 +166,7 @@
   let paint = $state<string>(CARDINAL_PAINT[0]!.id);
   let weather = $state<WeatherChoice>(readChoice(null));
   let view = $state<ViewSettings>(readView(null, false));
-  let sound = $state<SoundSettings>({ on: true, volume: 0.7, radio: true });
+  let sound = $state<SoundSettings>({ on: true, volume: 0.7, radio: true, talk: false });
   let part = $state<SetupPart>('from');
   let over = $state<string | null>(null);
   /** A flight that came with a link or a file, until something else is planned. */
@@ -244,9 +244,6 @@
   let fresh = $state(false);
   /** The sky of this flight came from the weather service. */
   let credited = $state(false);
-  /** Layout of the radio. */
-  const radioLook = (new URLSearchParams(globalThis.location?.search).get('radio') ?? 'dock') as
-    'dock' | 'side' | 'unit';
   let effects = $state.raw<Effects | null>(null);
   let map = $state<boolean | null>(null);
   let levers = $state<boolean | null>(null);
@@ -942,10 +939,12 @@
     chosen = true;
     void end();
   }
+  // Not the display itself, which is new many times a second: somebody may be typing.
+  const taskPhase = $derived(hud?.task?.phase);
   $effect(() => {
     const on = asked && !paused;
     // One question may follow another: the result, and then the next start.
-    void hud?.task?.phase;
+    void taskPhase;
     void finished;
     void tick().then(() => {
       if (on) root?.querySelector<HTMLElement>('[data-layer] [data-first]')?.focus();
@@ -1727,7 +1726,11 @@
     if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !changing && hud?.radio) {
       if (e.target instanceof HTMLButtonElement) e.target.blur();
       e.preventDefault();
-      return simulator?.openRadio();
+      // Enter opens the list, once more and one can type.
+      const line = document.querySelector<HTMLInputElement>('.radio form input');
+      if (!line) return simulator?.openRadio();
+      document.exitPointerLock?.();
+      return line.focus();
     }
     if (e.code === 'KeyJ') openWeather(!changing);
     if (e.code === 'KeyU') {
@@ -2262,10 +2265,13 @@
       {#if hud.radio && !paused && !ended && !changing && !newLanding}
         <Radio
           radio={hud.radio}
+          talk={hud.talk}
           hands={hud.hands}
-          look={radioLook}
+          beside={!!hud.check}
           ontoggle={() => simulator?.openRadio()}
           onsay={(k) => simulator?.sayRadio(k)}
+          ontalk={(on) => simulator?.holdTalk(on)}
+          ontype={(text) => simulator?.typeRadio(text) ?? false}
         />
       {/if}
       {#if hud.stations}

@@ -4,7 +4,7 @@ import { RADIO } from '../data/radio/index.ts';
 import { TRAFFIC } from '../data/traffic.ts';
 import { type Call, Desk, type FieldScene, type Near, type Scene } from '../radio/desk.ts';
 import { RadioVoice } from '../audio/radio-voice.ts';
-import { frequency, small } from '../radio/line.ts';
+import { frequency, small, wordsOf } from '../radio/line.ts';
 import { Others } from '../radio/others.ts';
 import { DEG, EARTH_A, type Geo } from '../sim/math/geo.ts';
 import type { LiveTraffic, Mover, Player } from '../traffic/live.ts';
@@ -62,7 +62,16 @@ export interface RadioView {
   hint: string | null;
   /** A controller waits for an answer. */
   asked: boolean;
+  /** Why typed words were no call. */
+  note: string | null;
 }
+
+/** A note about typed words stays for this time, s. */
+const NOTED = 9;
+/** What pilots say, for the recognizer. */
+const PILOT_WORDS =
+  'runway taxi via alfa bravo charlie delta echo foxtrot golf juliett kilo zulu downwind final inbound information holding short ready for departure takeoff touch and go flight following squawk niner';
+const pieceOf = (say: string) => ({ say, end: '' as const });
 
 /** Captions stay for this time after the last word, s. */
 const STAYS = 7;
@@ -75,8 +84,11 @@ export class RadioRoom {
   private scene: Scene | null = null;
   private open = false;
   private at = 0;
+  private note: { text: string; until: number } | null = null;
   private safe = { ft: 1000, time: -Infinity };
   readonly voice = new RadioVoice();
+  /** The line that the player has spoken: nobody says it once more. */
+  private live = 0;
   /** The line that was given to the voice last. */
   private spoken = 0;
   /** Whether it is really heard, and how long it was thought to take, s. */
@@ -114,9 +126,11 @@ export class RadioRoom {
     const heard = now?.khz === s.com ? now : null;
     if (heard && heard.id !== this.spoken) {
       this.spoken = heard.id;
+      if (heard.id === this.live) heard.seconds = 0.6;
       this.length = heard.seconds;
       const station = this.stations(s).find((q) => q.khz === s.com)?.name ?? null;
-      voice.say({ id: heard.id, voice: heard.voice, line: heard.line, station });
+      if (heard.id === this.live) voice.stop();
+      else voice.say({ id: heard.id, voice: heard.voice, line: heard.line, station });
       this.voiced = voice.busy;
     } else if (!heard && voice.busy) voice.stop();
     if (heard && this.voiced) {
@@ -259,6 +273,7 @@ export class RadioRoom {
 
   toggle(open = !this.open): void {
     this.open = open;
+    this.note = null;
     this.at = 0;
   }
   get isOpen(): boolean {
@@ -291,6 +306,48 @@ export class RadioRoom {
     ]);
   }
 
+  /** Words that are likely now: names around here, and what pilots say. */
+  get likely(): { names: string; more: string } {
+    const { scene } = this;
+    const own = scene ? wordsOf({ text: '', pieces: scene.me.full.say.map(pieceOf) }) : '';
+    const names = scene ? this.stations(scene).map((q) => q.name) : [];
+    return { names: [own, ...new Set(names)].join(' '), more: PILOT_WORDS };
+  }
+
+  /**
+   * Says something in free words, typed or spoken by the player. True if somebody could make sense of
+   * it.
+   */
+  type(text: string, spoken = false): boolean {
+    const { scene } = this;
+    if (!scene || !text.trim() || !this.w.powered()) return false;
+    const out = this.desk.listen(text, scene, scene.auto ? null : scene.com);
+    const { now, waiting } = this.desk.channel;
+    if (spoken) this.live = [...waiting, now].find((o) => o?.voice === 'me')?.id ?? 0;
+    if (out.said) {
+      if (scene.auto) this.w.tune(out.said.khz);
+      this.scene = { ...scene, com: out.said.khz };
+      this.open = false;
+      this.note = null;
+      return true;
+    }
+    const why = {
+      unclear: 'Nobody understood that. Say it like one of these calls.',
+      unfit: 'That does not fit right now. These calls do.',
+      frequency: '',
+    }[out.why];
+    const other = 'call' in out ? out.call : null;
+    this.note = {
+      text: other
+        ? `${other.name} is on ${frequency(other.khz).text}. Turn COM 1 there first.`
+        : why,
+      until: scene.time + NOTED,
+    };
+    // Whoever talks has no list open; it shows what would fit.
+    this.open = true;
+    return false;
+  }
+
   get view(): RadioView | null {
     const { scene, desk } = this;
     if (!scene) return null;
@@ -316,6 +373,7 @@ export class RadioRoom {
       mhz: frequency(com).text,
       name: known.find((q) => q.khz === com)?.name ?? null,
       asked: !!desk.mind.reading && !desk.mind.due,
+      note: this.note && time < this.note.until ? this.note.text : null,
     };
   }
 }

@@ -16,9 +16,10 @@ import onnxruntime as ort
 
 HERE = Path(__file__).parent
 RATE = 24000
+# Two names are a mix of both, half and half.
 READERS = {
     "bella": "af_bella", "heart": "af_heart", "sarah": "af_sarah", "michael": "am_michael", "fenrir": "am_fenrir",
-    "adam": "am_adam", "puck": "am_puck", "emma": "bf_emma", "george": "bm_george",
+    "nicole": "af_nicole+af_sarah", "adam": "am_adam", "puck": "am_puck", "emma": "bf_emma", "george": "bm_george",
 }
 # How a piece is put before the reader, and how fast: the first one is usual, the others help where it was unclear.
 WAYS = ((lambda t, e: t + e, 1.18), (lambda t, e: t + e, 1.0), (lambda t, e: f"\u2026 {t} \u2026", 1.1), (lambda t, e: t + ".", 0.9))
@@ -132,7 +133,7 @@ def main():
         todo = [w for w in words["uk" if uk else "us"] if w not in notes]
         if a.only:
             todo = todo[:: max(1, len(todo) // a.only)][: a.only]
-        style = np.fromfile(Path(a.model) / f"voices/{voice}.bin", np.float32).reshape(-1, 1, 256)
+        style = np.mean([np.fromfile(Path(a.model) / f"voices/{v}.bin", np.float32) for v in voice.split("+")], axis=0, dtype=np.float32).reshape(-1, 1, 256)
         tries = [[how(w.rstrip("."), "." if w.endswith(".") else ",") for how, _ in WAYS] for w in todo]
         flat = iter(sounds([t for row in tries for t in row], "en-gb" if uk else "en-us", a.sounds))
         phones = {w: [next(flat) for _ in WAYS] for w in todo}

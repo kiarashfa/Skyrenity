@@ -44,6 +44,7 @@ export const PILOT = {
   bravoRead: 'Cleared through the bravo at {height}, {me}.',
   endFollow: '{station}, {me}, cancel flight following.',
   repeat: 'Say again, {me}.',
+  roger: 'Roger, {me}.',
 } as const;
 
 /** What controllers say. */
@@ -74,6 +75,7 @@ export const TOWER = {
   traffic: '{me}, traffic, {clock}, {miles}, {type} at {height}.',
   roger: '{me}, roger.',
   wrong: '{me}, negative, I say again.',
+  missing: '{me}, read back {what}.',
   again2: 'Station calling, say again.',
   closed: '{me}, unable, {why}.',
   stop: '{me}, stop, hold your position, you are entering runway {runway}.',
@@ -135,6 +137,12 @@ export const WORDS = {
     aircraft: 'aircraft on the runway',
     ahead: 'traffic ahead',
     airspace: 'too much traffic',
+  },
+  what: {
+    cross: 'which runway you cross',
+    runway: 'the runway',
+    height: 'the height',
+    code: 'the code',
   },
   type: {
     small: 'a Cessna',

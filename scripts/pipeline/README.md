@@ -81,7 +81,7 @@ python scripts/pipeline/voices/record.py --words <words.json> --model <Kokoro> -
 python scripts/pipeline/voices/pack.py --takes <takes> --words <words.json> --out <built>/assets-core/voices
 ```
 
-Needed as well: `onnxruntime`, `ffmpeg` with `libopus`, [Kokoro-82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (`model.onnx` and `voices`), the npm package `phonemizer`, and tinyasr with its English model. Nine readers take about two hours; it can be stopped at any time.
+Needed as well: `onnxruntime`, `ffmpeg` with `libopus`, [Kokoro-82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (`model.onnx` and `voices`), the npm package `phonemizer`, and tinyasr with its English model. Ten readers take about two hours; it can be stopped at any time.
 
 ## 4. Look at it
 

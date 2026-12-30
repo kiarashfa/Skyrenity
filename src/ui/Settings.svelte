@@ -111,6 +111,13 @@
       options={yesNo}
       onpick={(radio) => hear({ radio })}
     />
+    <Pick
+      name="Talk on the radio"
+      tip="Hold Y and speak. Loads 36 MB once and asks for the microphone; what you say stays on this computer"
+      value={sound.talk}
+      options={yesNo}
+      onpick={(talk) => hear({ talk })}
+    />
   {:else if part === 'flying'}
     <HelpRows help={prefs.help} onchange={(help) => onprefs({ help })} />
   {:else if part === 'controls'}

@@ -79,7 +79,7 @@ const PATIENCE = 2.5;
 /** Decoded recordings that are kept. */
 const KEPT = 240;
 /** How loud voices are against the engine. */
-const LOUD = 1.5;
+const LOUD = 1.7;
 
 /** The voices on the radio: recordings, put together piece by piece and sent through a radio. */
 export class RadioVoice {

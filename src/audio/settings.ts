@@ -7,6 +7,8 @@ export interface SoundSettings {
   volume: number;
   /** Calls on the radio are spoken, not only written. */
   radio: boolean;
+  /** The player talks on the radio with a microphone. */
+  talk: boolean;
 }
 
 export function readSettings(stored: unknown): SoundSettings {
@@ -16,6 +18,7 @@ export function readSettings(stored: unknown): SoundSettings {
     on: s.on !== false,
     volume: typeof v === 'number' && v >= 0 && v <= 1 ? v : 0.7,
     radio: s.radio !== false,
+    talk: s.talk === true,
   };
 }
 

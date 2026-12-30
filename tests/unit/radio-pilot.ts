@@ -18,6 +18,18 @@ const kinds = Object.values(CRAFT).map((c) => ({
   fin: [0, 0, 0, 0] as [number, number, number, number],
 }));
 
+/** A sentence as a speech recognizer would write it: numbers in words, no marks. */
+const NAMES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'niner'];
+const spoken = (text: string): string =>
+  text
+    .replace(/(\d),(\d{3}) ft/g, (_, k: string, h: string) =>
+      [`${NAMES[+k]} thousand`, ...(+h ? [`${NAMES[+h / 100]} hundred`] : [])].join(' '),
+    )
+    .replace(/(\d)\.(\d)/g, '$1 point $2')
+    .replace(/\d/g, (d) => ` ${NAMES[+d]} `)
+    .replace(/[.,]/g, '')
+    .replace(/\s+/g, ' ');
+
 /** A pilot by script: moves through the world and uses the radio like a player with buttons. */
 export class Pilot {
   readonly desk = new Desk();
@@ -31,6 +43,8 @@ export class Pilot {
   com = 0;
   private last = 0;
   private readonly planner: Planner;
+  /** How it uses the radio. */
+  by: 'buttons' | 'typing' | 'talking' = 'buttons';
   /** Buttons that it leaves alone. */
   mute = false;
   bravo = false;
@@ -114,7 +128,12 @@ export class Pilot {
   /** Presses a button; fails when it is not there. */
   press(id: string): void {
     const s = this.scene();
-    if (!this.desk.choose(id, s)) {
+    const call = this.desk.calls(s).find((c) => c.id === id);
+    if (call && this.by !== 'buttons') {
+      const text = this.by === 'typing' ? call.text : spoken(call.text);
+      const { said } = this.desk.listen(text, s);
+      if (said?.id !== id) throw new Error(`"${text}" became ${said?.id ?? 'nothing'}, not ${id}`);
+    } else if (!this.desk.choose(id, s)) {
       const there = this.desk.calls(s).map((c) => c.id);
       throw new Error(
         `No "${id}" at ${this.time}, only ${there.join(', ') || 'nothing'}\n${this.talk.join('\n')}`,

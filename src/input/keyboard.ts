@@ -48,6 +48,11 @@ export class Keyboard {
     window.addEventListener('blur', () => this.down.clear(), on);
   }
 
+  /** Whether a key is held right now. */
+  holds(code: string): boolean {
+    return this.down.has(code);
+  }
+
   update(dt: number): void {
     const held = (code: string) => (this.down.has(code) ? 1 : 0);
     const v = this.value;

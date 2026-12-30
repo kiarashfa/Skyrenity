@@ -14,8 +14,12 @@ CODEC = ["-c:a", "libopus", "-b:a", "16k", "-vbr", "on", "-application", "voip",
 
 
 def encode(file):
-    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(file), *CODEC, "-f", "ogg", "-"], capture_output=True, check=True)
-    return r.stdout
+    """The packed take. It is kept beside the take, as long as that does not change."""
+    done = file.with_suffix(".ogg")
+    if not done.exists() or done.stat().st_mtime < file.stat().st_mtime:
+        r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(file), *CODEC, "-f", "ogg", "-"], capture_output=True, check=True)
+        done.write_bytes(r.stdout)
+    return done.read_bytes()
 
 
 def main():

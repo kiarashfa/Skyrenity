@@ -4,6 +4,7 @@ import { loadWays } from '../../src/data/traffic.ts';
 import { RADIO } from '../../src/data/radio/index.ts';
 import { AIRLINES } from '../../src/data/airlines.ts';
 import { MARK } from '../../src/data/aircraft/cessna-177b-paint.ts';
+import { hear } from '../../src/radio/hear.ts';
 import { MAKERS } from '../../src/radio/callsigns.ts';
 import { castOf, EUROPE } from '../../src/radio/cast.ts';
 import { Channel, CHAT, OWN, URGENT } from '../../src/radio/channel.ts';
@@ -245,63 +246,70 @@ function rollOut(p: Pilot, e: End): void {
 const last = (p: Pilot, who: string) => p.talk.filter((t) => t.startsWith(who)).at(-1) ?? '';
 
 describe('a flight by radio', () => {
-  it('goes from San Carlos to Half Moon Bay and back', () => {
-    const p = new Pilot('KSQL', 'KHAF');
-    const out = goOut(p, 'west');
-    p.follow(leaveBy(out, 20, 230, CARDINAL), () => p.has('leaving'));
-    p.press('leaving');
-    p.settle();
-    expect(last(p, 'San Carlos Tower')).toContain('frequency change approved');
-    expect(p.desk.mind.phase).toBe('free');
+  it.each(['buttons', 'typing', 'talking'] as const)(
+    'goes to Half Moon Bay and back by %s',
+    (by) => {
+      const p = new Pilot('KSQL', 'KHAF');
+      p.by = by;
+      const out = goOut(p, 'west');
+      p.follow(leaveBy(out, 20, 230, CARDINAL), () => p.has('leaving'));
+      p.press('leaving');
+      p.settle();
+      expect(last(p, 'San Carlos Tower')).toContain('frequency change approved');
+      expect(p.desk.mind.phase).toBe('free');
 
-    // No tower there: only announcements, and nobody answers.
-    p.move('KHAF');
-    const [name] = p.scene().fields[0]!.land;
-    const coast = p.end(name!);
-    const said = new Set<string>();
-    p.follow(circle(coast, 0, 110, false, 0, CARDINAL).slice(ROW * 60), () => {
-      for (const leg of ['downwind', 'base', 'final']) {
-        const id = `common:${leg}`;
-        if (said.has(id) || !p.has(id)) continue;
-        said.add(id);
-        p.press(id);
-      }
-      return p.spot.up <= 0;
-    });
-    expect([...said]).toEqual(['common:downwind', 'common:base', 'common:final']);
-    expect(p.talk.at(-1)).toMatch(
-      /^You: Half Moon Bay traffic, .*final runway 30, Half Moon Bay\.$/,
-    );
-    expect(p.desk.mind.reading).toBeNull();
+      // No tower there: only announcements, and nobody answers.
+      p.move('KHAF');
+      const [name] = p.scene().fields[0]!.land;
+      const coast = p.end(name!);
+      const said = new Set<string>();
+      p.follow(circle(coast, 0, 110, false, 0, CARDINAL).slice(ROW * 60), () => {
+        for (const leg of ['downwind', 'base', 'final']) {
+          const id = `common:${leg}`;
+          if (said.has(id) || !p.has(id)) continue;
+          said.add(id);
+          p.press(id);
+        }
+        return p.spot.up <= 0;
+      });
+      expect([...said]).toEqual(['common:downwind', 'common:base', 'common:final']);
+      expect(p.talk.at(-1)).toMatch(
+        /^You: Half Moon Bay traffic, .*final runway 30, Half Moon Bay\.$/,
+      );
+      expect(p.desk.mind.reading).toBeNull();
 
-    // Back again: from the west into the circuit of San Carlos.
-    const back = new Pilot('KSQL', 'KSQL');
-    const home = back.end(back.scene().fields[0]!.land[0]!);
-    const rows = comeBy(home, home.displaced + 110, home.course, CARDINAL);
-    back.follow(rows.slice(ROW * 60), () => back.has('inbound'));
-    back.press('inbound');
-    back.settle();
-    expect(last(back, 'San Carlos Tower')).toMatch(
-      /enter (left|right) downwind runway 30, report midfield/,
-    );
-    const lap = circle(home, 0, home.displaced + 110, false, 0, CARDINAL).slice(ROW * 60);
-    let asked = false;
-    const down = () => {
-      if (!asked && back.has('downwind')) {
-        asked = true;
-        back.press('downwind');
-      }
-      return back.spot.up <= 0;
-    };
-    back.follow(lap, down);
-    // The clearance came in time.
-    expect(back.talk.some((t) => /cleared to land/.test(t) && t.startsWith('San Carlos'))).toBe(
-      true,
-    );
-    rollOut(back, home);
-    expect(back.talk.join('\n')).toMatch(/contact ground 118\.025/);
-    expect(back.talk.join('\n')).toMatch(/Ground: Cessna SKY, San Carlos Ground, taxi to parking/);
-  });
+      // Back again: from the west into the circuit of San Carlos.
+      const back = new Pilot('KSQL', 'KSQL');
+      back.by = by;
+      const home = back.end(back.scene().fields[0]!.land[0]!);
+      const rows = comeBy(home, home.displaced + 110, home.course, CARDINAL);
+      back.follow(rows.slice(ROW * 60), () => back.has('inbound'));
+      back.press('inbound');
+      back.settle();
+      expect(last(back, 'San Carlos Tower')).toMatch(
+        /enter (left|right) downwind runway 30, report midfield/,
+      );
+      const lap = circle(home, 0, home.displaced + 110, false, 0, CARDINAL).slice(ROW * 60);
+      let asked = false;
+      const down = () => {
+        if (!asked && back.has('downwind')) {
+          asked = true;
+          back.press('downwind');
+        }
+        return back.spot.up <= 0;
+      };
+      back.follow(lap, down);
+      // The clearance came in time.
+      expect(back.talk.some((t) => /cleared to land/.test(t) && t.startsWith('San Carlos'))).toBe(
+        true,
+      );
+      rollOut(back, home);
+      expect(back.talk.join('\n')).toMatch(/contact ground 118\.025/);
+      expect(back.talk.join('\n')).toMatch(
+        /Ground: Cessna SKY, San Carlos Ground, taxi to parking/,
+      );
+    },
+  );
 
   it('corrects a wrong readback', () => {
     const p = new Pilot('KSQL', 'KHAF', undefined, false);
@@ -311,11 +319,11 @@ describe('a flight by radio', () => {
     p.second();
     p.press('taxi:west');
     p.until(() => p.has('read') && p.desk.channel.quiet(p.time));
-    p.desk.choose('read', p.scene(), { runway: '12' });
+    p.desk.choose('read', p.scene(), { runway: runway('12') });
     p.until(() => p.talk.some((t) => t.includes('negative, I say again')), 40);
     p.until(() => p.has('read') && p.desk.channel.quiet(p.time));
     expect(last(p, 'San Carlos Ground')).toContain('runway 30, taxi via');
-    p.desk.choose('read', p.scene(), { runway: '30' });
+    p.desk.choose('read', p.scene(), { runway: runway('30') });
     p.until(() => !p.desk.mind.reading, 20);
     expect(p.desk.mind.phase).toBe('taxi');
   });
@@ -500,6 +508,112 @@ describe('a clearance', () => {
   });
 });
 
+describe('free words', () => {
+  const found = (text: string) => {
+    const { about, values, plan } = hear(text);
+    const all = Object.entries(values).map(([k, v]) => `${k} ${v.text}`);
+    return [about[0] ?? '-', ...all.toSorted(), ...(plan ? [`plan ${plan}`] : [])].join(' | ');
+  };
+
+  it.each([
+    ['ready for departure runway 30', 'ready | runway 30'],
+    ['N77SKY holding short rwy 28R, ready to go', 'ready | runway 28R'],
+    ['San Carlos ground, request taxi, southbound', 'taxi | plan south'],
+    ['ready to taxi, departing to the north west', 'taxi | side northwest | plan northwest'],
+    ['taxi please, staying in the pattern', 'taxi | plan pattern'],
+    ['runway three zero via juliet, kilo, Cessna sierra kilo yankee', '- | runway 30 | way J, K'],
+    ['Runway 30, taxi via J and K1', 'taxi | runway 30 | way J, K1'],
+    ['cross 28 left, runway 28 right via alpha', '- | cross 28L | runway 28R | way A'],
+    ['Cleared to land three zero', 'inbound | runway 30'],
+    [
+      '5 miles south at 2,500 with information kilo, landing',
+      'inbound | height 2,500 ft | letter K | miles 5 miles | side south',
+    ],
+    [
+      'ten miles northeast, four thousand five hundred, inbound',
+      'inbound | height 4,500 ft | miles 10 miles | side northeast',
+    ],
+    ['left downwind runway one four, midfield', 'downwind | hand left | runway 14'],
+    ['3 mile final 30', 'final | miles 3 miles | runway 30'],
+    ['contact ground one one eight point zero two five', '- | khz 118.025'],
+    ['ground 118.02, bye', '- | khz 118.025'],
+    ['one two one decimal seven', '- | khz 121.7'],
+    ['squawk 4213', '- | code 4213'],
+    ['squawking four two one three', '- | code 4213'],
+    ['Squawk 4-5-15, Cessna', '- | code 4515'],
+    ['clear of runway 19 are right', 'clear | runway 19R'],
+    ['midfield right down one, runway 1-9 or right', 'downwind | hand right | runway 19R'],
+    ['Runway 2.8 left, taxi via Zulu', 'taxi | runway 28L | way Z'],
+    ['ready runway to eight left', 'ready | runway 28L'],
+    ['going around', 'around'],
+    ['request touch-and-go', 'again'],
+    ['request flight following to Half Moon Bay', 'follow'],
+    ['cancel flight following', 'endFollow'],
+    ['request transition through the bravo', 'bravo'],
+    ['negative contact', 'looking'],
+    ['traffic in sight', 'sight'],
+    ['number two, cleared to land runway 30', 'inbound | number 2 | runway 30'],
+    ['clear of runway 12, taxi to parking', 'clear | runway 12'],
+    ['good morning', '-'],
+  ])('%s', (text, meant) => expect(found(text)).toBe(meant));
+
+  const atRamp = () => {
+    const p = new Pilot('KSQL', 'KHAF', undefined, false);
+    p.mute = true;
+    const s = p.live.field('KSQL').ways.stands[5]!;
+    p.put(s.x, s.y, s.turn);
+    p.second();
+    return p;
+  };
+  const waits = (p: Pilot) => p.until(() => p.has('read') && p.desk.channel.quiet(p.time), 60);
+
+  it('may ask for any direction', () => {
+    const p = atRamp();
+    expect(p.desk.listen('request taxi, southbound', p.scene()).said?.id).toBe('taxi:south');
+    p.second();
+    expect(last(p, 'You')).toContain('departing to the south');
+    expect(p.desk.mind.plan).toBe('south');
+  });
+
+  it('are asked for again when nobody understands them', () => {
+    const p = atRamp();
+    p.com = 118_025;
+    const nothing = p.desk.listen('what a lovely day', p.scene());
+    expect(nothing).toEqual({ said: null, why: 'unclear' });
+    p.until(() => last(p, 'San Carlos Ground') !== '', 20);
+    expect(last(p, 'You')).toBe('You: What a lovely day');
+    expect(last(p, 'San Carlos Ground')).toContain('Station calling, say again.');
+    p.settle();
+    expect(p.desk.listen('traffic in sight', p.scene())).toEqual({ said: null, why: 'unfit' });
+    p.settle();
+    // With a real radio the tower does not hear what is said on another frequency.
+    const wrong = p.desk.listen('ready to taxi', p.scene(), 119_000);
+    expect(wrong).toMatchObject({ why: 'frequency', call: { khz: 118_025 } });
+    expect(p.desk.mind.phase).toBe('free');
+  });
+
+  it('are compared with the clearance', () => {
+    const p = atRamp();
+    p.press('taxi:west');
+    waits(p);
+    p.desk.listen('roger', p.scene());
+    p.until(() => p.talk.some((t) => t.includes('read back the runway')), 20);
+    expect(last(p, 'You')).toBe('You: Roger, Cessna SKY.');
+    waits(p);
+    p.desk.listen('runway 12 via juliett', p.scene());
+    p.until(() => p.talk.some((t) => t.includes('negative, I say again')), 20);
+    expect(last(p, 'You')).toContain('unway 12');
+    waits(p);
+    p.desk.listen('say again?', p.scene());
+    p.second();
+    waits(p);
+    expect(p.desk.mind.phase).not.toBe('ready');
+    p.desk.listen('three zero, sierra kilo yankee', p.scene());
+    p.until(() => !p.desk.mind.reading, 20);
+    expect(p.desk.mind.phase).toBe('taxi');
+  });
+});
+
 describe('the recordings', () => {
   const words = new Set(recordings(false));
   const british = new Set(recordings(true));
@@ -508,7 +622,9 @@ describe('the recordings', () => {
 
   it('cover everything that was said in all flights above', () => {
     expect(Pilot.said.length).toBeGreaterThan(200);
-    expect([...new Set(Pilot.said.flatMap((l) => missing(l, words)))]).toEqual([]);
+    const free = /lovely|raffic in sight$|eady to taxi$/;
+    const all = Pilot.said.filter((l) => !free.test(l.text)).flatMap((l) => missing(l, words));
+    expect([...new Set(all)]).toEqual([]);
   });
 
   it('cover what others say at every airport, also those from Europe', () => {
@@ -574,7 +690,7 @@ describe('the recordings', () => {
       }
     }
     const all = Array.from({ length: 200 }, (_, id) => castOf(`a${id}`));
-    expect(new Set(all.map((p) => p.reader)).size).toBe(6);
+    expect(new Set(all.map((p) => p.reader)).size).toBe(7);
     expect(new Set(all.map((p) => `${p.reader} ${p.rate}`)).size).toBeGreaterThan(30);
   });
 });

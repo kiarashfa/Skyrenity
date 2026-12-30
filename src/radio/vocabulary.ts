@@ -123,6 +123,7 @@ export function vocabulary(p: Places, europe: boolean): string[] {
     plan: words(WORDS.plan),
     where: words(WORDS.where),
     why: words(WORDS.why),
+    what: words(WORDS.what),
     sky: words(WORDS.sky),
   };
   const said = europe

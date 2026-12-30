@@ -52,6 +52,7 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | --- | --- | --- |
 | ["Cessna 177 Cardinal"](https://sketchfab.com/3d-models/rainy-night-cessna-177-cardinal-0e04e712643041c3be6cdae51d1e3bba) by Escou | The aircraft from outside and its cabin | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); modified: scene removed, simplified, resized, split into moving parts, repainted; panel, instruments and radios built new |
 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad | The voices on the radio | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); phrases spoken by a computer with this model, cut and evened out |
+| [tinyasr](https://github.com/dkaraush/tinyasr) by dkaraush, with [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) | Understands what you say on the radio | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); unchanged. Its models were trained mainly on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)) |
 | [Microsoft Rocketbox avatars](https://github.com/microsoft/Microsoft-Rocketbox), Copyright (c) 2020 Microsoft | The people on board | MIT, text below; modified: seated, heads and clothes taken apart, reduced, resized; headsets and glasses built new |
 
 ## License texts

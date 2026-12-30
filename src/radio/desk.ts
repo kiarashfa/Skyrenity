@@ -3,6 +3,7 @@ import type { RunwayUse } from '../traffic/live.ts';
 import { type Span, Tower } from '../traffic/tower.ts';
 import type { End, Ways } from '../traffic/ways.ts';
 import { ANSWER, Channel, OWN, URGENT } from './channel.ts';
+import { hear, type Heard } from './hear.ts';
 import {
   altitude,
   type Callsign,
@@ -114,6 +115,29 @@ export interface Call {
   name: string;
 }
 
+/** A call with all that is needed to say it. */
+interface Option extends Call {
+  line: Line;
+  phrase?: string;
+  values?: Values;
+}
+
+/** What became of free words: they were a call, or why not. */
+export type Outcome =
+  | { said: Call }
+  /** Nobody could make sense of it, or it is nothing for this moment. */
+  | { said: null; why: 'unclear' | 'unfit' }
+  /** It was meant for a frequency that is not set. */
+  | { said: null; why: 'frequency'; call: Call };
+
+/** Some words can mean another call, when the first one is not possible. */
+const ALSO: Record<string, readonly string[]> = {
+  ...{ go: ['ready'], ready: ['go'], inbound: ['final', 'downwind'], again: ['downwind', 'final'] },
+  ...{ taxi: ['clear'], leaving: ['pass'], pass: ['leaving'] },
+};
+/** What has to be in a readback. */
+const NEEDED = ['cross', 'runway', 'height', 'code'] as const;
+
 /** A clearance that waits to be read back. */
 interface Reading {
   phrase: Pilot;
@@ -171,6 +195,12 @@ const fresh = (): Mind => ({
   ...{ touch: false, known: [], reading: null, due: null, follow: 'no', code: '', bravo: 'no' },
   ...{ told: {}, traffic: null, warned: -99, began: 0, mine: null },
 });
+
+/** Words as they came, for the caption. */
+const asSaid = (text: string): Line => {
+  const t = text.trim().slice(0, 160);
+  return { text: t.charAt(0).toUpperCase() + t.slice(1), pieces: [{ say: t, end: '.' }] };
+};
 
 const OWN_CRAFT = CRAFT['high']!;
 /** Seconds that the player needs on a runway to leave it. */
@@ -233,22 +263,24 @@ export class Desk {
     label: string,
     phrase: Pilot,
     values: Values = {},
-  ): Call & { line: Line } {
+  ): Option {
     const name = this.nameOf(f, station);
-    const said = line(PILOT[phrase], { me: this.me(s, name), station: word(name), ...values });
-    return { id, label, text: said.text, station, khz: this.khz(f, station), name, line: said };
+    const all = { me: this.me(s, name), station: word(name), ...values };
+    const said = line(PILOT[phrase], all);
+    const more = { line: said, phrase: PILOT[phrase], values: all };
+    return { id, label, text: said.text, station, khz: this.khz(f, station), name, ...more };
   }
 
   /** All that makes sense now, the most likely first. */
   calls(s: Scene): Call[] {
-    return this.options(s).map(({ line: _, ...c }) => c);
+    return this.options(s).map(({ line: _, phrase: _p, values: _v, ...c }) => c);
   }
 
-  private options(s: Scene): (Call & { line: Line })[] {
+  private options(s: Scene): Option[] {
     const { mind } = this;
     const f = this.here(s);
     if (!f) return [];
-    const out: (Call & { line: Line })[] = [];
+    const out: Option[] = [];
     const add = (...a: Parameters<Desk['make']> extends [Scene, ...infer R] ? R : never) =>
       out.push(this.make(s, ...a));
     const { reading } = mind;
@@ -339,12 +371,12 @@ export class Desk {
     return out;
   }
 
-  private addFinal(s: Scene, f: FieldScene, nm: number, out: (Call & { line: Line })[]): void {
+  private addFinal(s: Scene, f: FieldScene, nm: number, out: Option[]): void {
     const values = { miles: miles(nm), runway: runwayName(this.mind.runway!) };
     out.push(this.make(s, f, 'tower', 'final', 'Report final', 'final', values));
   }
 
-  private addWeather(s: Scene, f: FieldScene, out: (Call & { line: Line })[]): void {
+  private addWeather(s: Scene, f: FieldScene, out: Option[]): void {
     if (!f.facts.weather) return;
     const name = this.nameOf(f, 'weather');
     const text = `Listen to the weather of ${f.facts.name}`;
@@ -360,7 +392,7 @@ export class Desk {
     });
   }
 
-  private addArea(s: Scene, f: FieldScene, out: (Call & { line: Line })[]): void {
+  private addArea(s: Scene, f: FieldScene, out: Option[]): void {
     const { mind } = this;
     if (mind.follow === 'no') {
       const goal = this.field(s, s.goal)?.facts ?? f.facts;
@@ -381,20 +413,20 @@ export class Desk {
   }
 
   /** Without a tower pilots tell each other where they are. Nobody answers. */
-  private commons(s: Scene, f: FieldScene): (Call & { line: Line })[] {
-    const out: (Call & { line: Line })[] = [];
+  private commons(s: Scene, f: FieldScene): Option[] {
+    const out: Option[] = [];
     const name = this.nameOf(f, 'common');
     const khz = this.khz(f, 'common');
     const add = (id: string, label: string, phrase: keyof typeof COMMON, values: Values) => {
-      const said = line(COMMON[phrase], { me: s.me.full, place: word(f.facts.name), ...values });
+      const all = { me: s.me.full, place: word(f.facts.name), ...values };
+      const said = line(COMMON[phrase], all);
       out.push({
         id: `common:${id}`,
         label,
         text: said.text,
         station: 'common',
         khz,
-        name,
-        line: said,
+        ...{ name, line: said, phrase: COMMON[phrase], values: all },
       });
     };
     const under = runwayUnder(f.ways, f.spot);
@@ -467,9 +499,12 @@ export class Desk {
    * Says one of the calls. `given` holds values that were spoken or typed and may be wrong; without it
    * they are right.
    */
-  choose(id: string, s: Scene, given?: Readonly<Record<string, string>>): Call | null {
+  choose(id: string, s: Scene, given?: Readonly<Values>): Call | null {
     const c = this.options(s).find((o) => o.id === id);
-    if (!c) return null;
+    return c ? this.say(c, s, given) : null;
+  }
+
+  private say(c: Option, s: Scene, given: Readonly<Values> = {}): Call {
     const { mind, channel } = this;
     const f = this.here(s)!;
     if (c.station === 'weather') {
@@ -479,13 +514,20 @@ export class Desk {
       );
       return c;
     }
-    channel.say({ voice: 'me', who: 'You', line: c.line, khz: c.khz, rank: OWN }, s.time);
+    // It is said as it was given, also when that is wrong.
+    const own = Object.entries(given).filter(([k]) => c.values?.[k]);
+    const said =
+      own.length && c.phrase ? line(c.phrase, { ...c.values, ...Object.fromEntries(own) }) : c.line;
+    channel.say({ voice: 'me', who: 'You', line: said, khz: c.khz, rank: OWN }, s.time);
     if (c.station === 'common') return c;
     if (!mind.known.includes(c.name)) mind.known.push(c.name);
     const answer = (what: string) =>
       (mind.due = { at: s.time + c.line.pieces.length * 0.3 + THINK, what });
-    const [what, more] = id.split(':') as [string, string?];
-    if (what === 'read') return this.readBack(s, f, given) ?? c;
+    const [what, more] = c.id.split(':') as [string, string?];
+    if (what === 'read') {
+      mind.due = { at: s.time + 2 + THINK, what: this.wrongIn(given) ? 'wrong' : 'read' };
+      return c;
+    }
     mind.field = f.facts.ident;
     if (more) mind.plan = more as Mind['plan'];
     if (what === 'sight' || what === 'looking') mind.traffic = null;
@@ -496,16 +538,85 @@ export class Desk {
   }
 
   /** What was said is compared with what was meant. */
-  private readBack(s: Scene, f: FieldScene, given?: Readonly<Record<string, string>>): null {
+  private wrongIn(given: Readonly<Values>): boolean {
+    const meant = this.mind.reading?.values ?? {};
+    return Object.entries(given).some(([k, v]) => {
+      const right = meant[k];
+      if (!right) return false;
+      // Whoever names only some of the taxiways is not wrong.
+      const names = right.text.split(', ');
+      return k === 'way'
+        ? v.text.split(', ').some((n) => !names.includes(n))
+        : right.text !== v.text;
+    });
+  }
+
+  /** Free words, typed or spoken. With a real radio only `khz` is heard. */
+  listen(text: string, s: Scene, khz: number | null = null): Outcome {
+    const heard = hear(text);
+    const { reading } = this.mind;
+    const all = this.options(s);
+    if (reading && all.length) return this.listenRead(heard, text, s, all, khz);
+    const kinds = heard.about.flatMap((k) => [k, ...(ALSO[k] ?? [])]);
+    const kindOf = (o: Option) => o.id.replace(/^common:/, '').split(':')[0]!;
+    // A call on the right frequency comes before one that would need another.
+    const near = [...all.filter((o) => khz === null || o.khz === khz), ...all];
+    for (const kind of [...heard.about, ...kinds]) {
+      const fits = near.filter((o) => kindOf(o) === kind);
+      const [first] = fits;
+      if (!first) continue;
+      if (khz !== null && first.khz !== khz) {
+        this.mumble(text, s, khz);
+        return { said: null, why: 'frequency', call: first };
+      }
+      const { plan, values } = heard;
+      if (!plan || !first.values?.['plan']) return { said: this.say(first, s, values) };
+      const same = fits.find((o) => o.id.endsWith(`:${plan}`));
+      if (same) return { said: this.say(same, s, values) };
+      // Any direction will do, not only those on the buttons.
+      const id = /:(?:pattern|\w*(?:north|south|east|west)\w*)$/.test(first.id)
+        ? first.id.replace(/:\w+$/, `:${plan}`)
+        : first.id;
+      this.mind.plan = plan;
+      return { said: this.say({ ...first, id }, s, { ...values, plan: word(WORDS.plan[plan]) }) };
+    }
+    this.mumble(text, s, khz);
+    return { said: null, why: heard.about.length ? 'unfit' : 'unclear' };
+  }
+
+  private listenRead(h: Heard, text: string, s: Scene, all: Option[], khz: number | null): Outcome {
     const { mind } = this;
-    const r = mind.reading!;
-    const plain = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const wrong = Object.entries(given ?? {}).some(
-      ([k, v]) => r.values[k] && plain(r.values[k].text) !== plain(v),
+    const { values, phrase } = mind.reading!;
+    const [read, repeat] = all as [Option, Option];
+    if (khz !== null && read.khz !== khz) {
+      this.mumble(text, s, khz);
+      return { said: null, why: 'frequency', call: read };
+    }
+    if (h.about[0] === 'repeat') return { said: this.say(repeat, s) };
+    const given = Object.fromEntries(Object.entries(h.values).filter(([k]) => values[k]));
+    if (this.wrongIn(given)) return { said: this.say(read, s, given) };
+    const lacks = NEEDED.find((k) => PILOT[phrase].includes(`{${k}}`) && !given[k]);
+    if (!lacks) return { said: this.say(read, s, given) };
+    // Too little was said: the controller wants to hear the rest.
+    const only = h.nod && !Object.keys(h.values).length && !h.about.length;
+    const words = only ? line(PILOT.roger, { me: read.values!['me']! }) : asSaid(text);
+    this.channel.say({ voice: 'me', who: 'You', line: words, khz: read.khz, rank: OWN }, s.time);
+    mind.due = { at: s.time + 1 + THINK, what: `missing:${lacks}` };
+    return { said: { ...read, text: words.text } };
+  }
+
+  /** Something that nobody understands. A controller who hears it asks. */
+  private mumble(text: string, s: Scene, khz: number | null): void {
+    const f = this.here(s);
+    if (!f) return;
+    const at = khz ?? s.com;
+    this.channel.say({ voice: 'me', who: 'You', line: asSaid(text), khz: at, rank: OWN }, s.time);
+    const station = (['ground', 'tower', 'area'] as const).find(
+      (q) => (q === 'area' || f.facts.towered) && this.khz(f, q) === at,
     );
-    mind.due = { at: s.time + 2 + THINK, what: wrong ? 'wrong' : 'read' };
-    void f;
-    return null;
+    if (station && !this.mind.due) {
+      this.mind.due = { at: s.time + 1 + THINK, what: `unclear:${station}` };
+    }
   }
 
   // ---- The controllers speak ----
@@ -587,8 +698,17 @@ export class Desk {
 
   private answer(what: string, s: Scene, f: FieldScene): void {
     const { mind } = this;
-    const [name] = what.split(':') as [string];
+    const [name, more] = what.split(':') as [string, string?];
     switch (name) {
+      case 'unclear':
+        return this.control(s, f, more as Station, 'again2');
+      case 'missing': {
+        const r = mind.reading;
+        if (!r) return;
+        r.since = s.time;
+        const need = word(WORDS.what[more as keyof typeof WORDS.what]);
+        return this.control(s, f, r.station, 'missing', { what: need });
+      }
       case 'taxi':
         return this.clearTaxi(s, f);
       case 'ready':

@@ -1,21 +1,56 @@
 <script lang="ts">
   import type { RadioView } from '../app/radio.ts';
+  import type { EarState } from '../audio/listening/listener.ts';
 
   interface Props {
     radio: RadioView;
+    /** Talking with a microphone. */
+    talk: EarState;
     hands: 'keys' | 'xbox' | 'playstation' | string;
-    /** Where it stands: in the middle below, at the left like messages, or as a unit at the right. */
-    look?: 'dock' | 'side' | 'unit';
+    /** The checklist is open at the left; the radio stands beside it. */
+    beside: boolean;
     ontoggle: () => void;
     onsay: (k: number) => void;
+    /** Free words; true if they were understood. */
+    ontype: (text: string) => boolean;
+    /** The button for talking is held or let go. */
+    ontalk: (on: boolean) => void;
   }
-  let { radio: r, hands, look = 'dock', ontoggle, onsay }: Props = $props();
+  let { radio: r, talk, hands, beside, ontoggle, onsay, ontype, ontalk }: Props = $props();
+
+  let text = $state('');
+  let line = $state<HTMLInputElement>();
+  function send(e: SubmitEvent) {
+    e.preventDefault();
+    // Enter without words closes the list.
+    if (!text.trim()) return ontoggle();
+    if (ontype(text)) text = '';
+    // New words replace those that nobody understood.
+    else line?.select();
+  }
 
   const pad = $derived(hands !== 'keys');
   const count = $derived(r.calls.length);
 </script>
 
-<section class={['radio', look, r.open && 'open']} aria-label="Radio">
+<section class={['radio', beside && 'beside', r.open && 'open']} aria-label="Radio">
+  <button
+    type="button"
+    class={['bar', r.asked && 'asked']}
+    aria-expanded={r.open}
+    onclick={(e) => {
+      e.currentTarget.blur();
+      ontoggle();
+    }}
+  >
+    <b>{r.mhz}</b>
+    <span>{r.name ?? 'Nobody here'}</span>
+    {#if talk === 'open'}<em>Listening</em>{:else if talk === 'thinking'}<em>One moment</em
+      >{:else if r.asked}<em>Read back</em>{:else if !r.open}<kbd
+        >{pad ? 'Left button' : 'Enter'}</kbd
+      >{/if}
+    {#if r.hint && !r.open}<em class="hint">{r.hint}</em>{/if}
+  </button>
   <ol class="heard" role="log" aria-label="Heard on the radio">
     {#each r.heard as h (h.id)}
       <li class={[h.own && 'own', h.now && 'now']}>
@@ -38,96 +73,181 @@
           >
             <kbd>{k + 1}</kbd>
             <span class="what">{c.label}</span>
-            <span class="to">{c.name} <i>{c.mhz}</i></span>
+            {#if c.mhz !== r.mhz}<span class="to">{c.mhz}</span>{/if}
           </button>
         {/each}
       {:else}
         <p>{r.hint ?? 'Nothing to say right now'}</p>
       {/if}
+      {#if !pad}
+        <form onsubmit={send}>
+          <kbd>Enter</kbd>
+          <input
+            type="text"
+            aria-label="Say it in your own words"
+            placeholder={r.asked
+              ? 'Or read back in your own words'
+              : 'Or type it in your own words'}
+            maxlength="160"
+            autocomplete="off"
+            spellcheck="false"
+            enterkeyhint="send"
+            bind:value={text}
+            bind:this={line}
+            onkeydown={(e) => {
+              if (e.key === 'Escape') ontoggle();
+            }}
+          />
+        </form>
+      {/if}
+      {#if r.note}<p class="note" role="status">{r.note}</p>{/if}
     </div>
   {/if}
-  <button
-    type="button"
-    class={['bar', r.asked && 'asked']}
-    aria-expanded={r.open}
-    onclick={(e) => {
-      e.currentTarget.blur();
-      ontoggle();
-    }}
-  >
-    <kbd>{pad ? 'Left button' : 'Enter'}</kbd>
-    <b>{r.mhz}</b>
-    <span>{r.name ?? 'Nobody here'}</span>
-    {#if r.asked}<em>Read back</em>{:else if r.hint && !r.open}<em>{r.hint}</em>{/if}
-  </button>
+  {#if talk === 'ready' || talk === 'open' || talk === 'thinking'}
+    <button
+      type="button"
+      class={['talk', talk === 'open' && 'on']}
+      aria-pressed={talk === 'open'}
+      onpointerdown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        ontalk(true);
+      }}
+      onpointerup={(e) => {
+        e.currentTarget.blur();
+        ontalk(false);
+      }}
+      onpointercancel={() => ontalk(false)}
+    >
+      <kbd>Y</kbd> Hold to talk
+    </button>
+  {/if}
 </section>
 
 <style>
+  /* At the left below the goal of the flight. All sizes follow the size of its text. */
   .radio {
     position: absolute;
     z-index: 2;
+    top: 102px;
+    left: 40px;
     display: grid;
-    gap: 7px;
+    gap: 0.42em;
+    width: 21.5em;
+    max-width: calc(100% - 28px);
+    font-size: 0.8em;
     pointer-events: none;
+  }
+  .beside {
+    top: 148px;
+    left: calc(24rem + 28px);
   }
   .radio button {
     pointer-events: auto;
   }
-  .dock {
-    bottom: 26px;
-    left: 50%;
-    justify-items: center;
-    width: min(660px, 100% - 28px);
-    translate: -50% 0;
+  .bar,
+  .calls {
+    border-radius: 0.8em;
+    background: var(--panel);
+    backdrop-filter: blur(14px) saturate(1.25);
   }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55em;
+    align-items: baseline;
+    padding: 0.45em 0.85em 0.6em;
+    text-align: left;
+  }
+  .bar b {
+    color: var(--amber);
+    font-size: 1.6em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+  .bar span {
+    flex: 1;
+    white-space: nowrap;
+    color: var(--soft);
+  }
+  .bar em {
+    color: var(--amber);
+    font-style: normal;
+    font-weight: 600;
+  }
+  .bar .hint {
+    flex-basis: 100%;
+  }
+  .bar:hover {
+    background: rgb(24 37 42 / 0.86);
+  }
+  kbd {
+    min-width: 1.6em;
+    padding: 0 0.4em 0.06em;
+    border-radius: 0.35em;
+    background: var(--field);
+    font: inherit;
+    font-size: 0.88em;
+    text-align: center;
+  }
+
+  /* Others speak from the left, the player from the right. */
   .heard {
     display: grid;
-    gap: 4px;
-  }
-  .dock .heard {
-    justify-items: center;
+    gap: 0.36em;
   }
   .heard li {
-    padding: 4px 13px 6px;
-    border-radius: var(--r-item);
-    background: rgb(11 17 20 / 0.5);
-    font-size: 17px;
+    justify-self: start;
+    max-width: 20em;
+    padding: 0.4em 0.8em 0.55em;
+    border-radius: 0.25em 0.8em 0.8em;
+    background: rgb(11 17 20 / 0.66);
     line-height: 1.35;
     text-wrap: pretty;
-    opacity: 0.72;
-    transition: opacity 0.3s;
   }
-  .heard li:last-child,
-  .heard .now {
-    opacity: 1;
+  .heard .own {
+    justify-self: end;
+    border-radius: 0.8em 0.25em 0.8em 0.8em;
+    background: rgb(20 46 38 / 0.76);
   }
   .heard b {
-    margin-right: 7px;
+    display: block;
     color: var(--amber);
+    font-size: 0.9em;
     font-weight: 600;
+    line-height: 1.2;
   }
   .heard .own b {
     color: var(--good);
   }
+  .heard li:not(:last-child, .now) span {
+    opacity: 0.7;
+  }
+
   .calls {
     display: grid;
-    gap: 2px;
-    width: min(470px, 100%);
-    padding: 7px;
+    gap: 1px;
+    padding: 0.4em;
   }
   .calls p {
-    padding: 6px 10px;
+    padding: 0.35em 0.6em;
     color: var(--soft);
   }
-  .calls button {
+  .calls .note {
+    color: var(--amber);
+  }
+  .calls button,
+  .calls form {
     display: flex;
-    gap: 11px;
+    gap: 0.65em;
     align-items: baseline;
-    padding: 6px 11px 8px;
-    border-radius: var(--r-item);
+    padding: 0.35em 0.6em 0.5em;
+    border-radius: 0.45em;
     text-align: left;
+    pointer-events: auto;
   }
   .calls button:hover,
+  .calls form:focus-within,
   .calls .at {
     background: var(--field);
   }
@@ -140,112 +260,43 @@
   }
   .to {
     color: var(--soft);
-    font-size: 14.5px;
-  }
-  .to i {
-    font-style: normal;
     font-variant-numeric: tabular-nums;
   }
-  kbd {
-    min-width: 22px;
-    padding: 0 6px 1px;
-    border-radius: 5px;
-    background: var(--field);
+  .calls input {
+    flex: 1;
+    min-width: 0;
+    background: none;
+    color: inherit;
     font: inherit;
-    font-size: 13.5px;
-    text-align: center;
+    outline: none;
   }
-  .bar {
-    display: flex;
-    gap: 9px;
-    align-items: baseline;
-    padding: 3px 12px 5px;
-    border-radius: var(--r-button);
-    font-size: 15px;
-    text-shadow: 0 1px 4px #0b1114c0;
-  }
-  .bar b {
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .bar span {
+  .calls input::placeholder {
     color: var(--soft);
-  }
-  .bar em {
-    color: var(--amber);
-    font-style: normal;
-    font-weight: 600;
-  }
-  .bar:hover,
-  .bar.asked,
-  .open .bar {
-    background: var(--panel);
+    opacity: 1;
   }
 
-  /* Like messages: everything at the left, above the small map. */
-  .side {
-    bottom: 60px;
-    left: 40px;
-    justify-items: start;
-    width: 380px;
-  }
-  .side .heard {
-    justify-items: start;
-  }
-  .side .heard b {
-    display: block;
-    font-size: 14px;
-    line-height: 1.2;
-  }
-
-  /* A radio of its own at the right, frequency first. */
-  .unit {
-    top: 116px;
-    right: 40px;
-    width: 350px;
-    padding: 12px 14px 13px;
-    border-radius: var(--r-panel);
+  .talk {
+    justify-self: start;
+    padding: 0.3em 0.8em 0.45em;
+    border-radius: 0.6em;
     background: var(--panel);
-    backdrop-filter: blur(14px) saturate(1.25);
+    color: var(--soft);
+    touch-action: none;
   }
-  .unit .bar {
-    order: -1;
-    flex-wrap: wrap;
-    padding: 0;
-    background: none;
+  .talk:hover {
+    color: var(--cream);
   }
-  .unit .bar b {
-    order: -1;
-    color: var(--amber);
-    font-size: 27px;
-    line-height: 1.1;
-  }
-  .unit .bar kbd {
-    order: 3;
-    margin-left: auto;
-  }
-  .unit .heard li {
-    padding: 0;
-    background: none;
-    font-size: 15.5px;
-  }
-  .unit .calls {
-    width: 100%;
-    padding: 5px 0 0;
-    border-top: 1px solid var(--hair);
-    border-radius: 0;
-    background: none;
-    backdrop-filter: none;
-  }
-  .unit .to {
-    display: none;
+  .talk.on {
+    background: var(--amber);
+    color: #1c1508;
   }
   @media (max-width: 720px) {
-    .side,
-    .unit {
-      right: 14px;
+    .radio {
       left: 14px;
-      width: auto;
+    }
+    .beside {
+      top: auto;
+      bottom: 40px;
     }
   }
 </style>

@@ -1,4 +1,5 @@
 import { loadSettings, loadTone, saveSettings, type SoundSettings } from '../audio/settings.ts';
+import { type EarState, Listener } from '../audio/listening/listener.ts';
 import { Sound } from '../audio/sound.ts';
 import { Head } from '../camera/head.ts';
 import { type Effects, effectsOf, type LookName } from '../camera/effects.ts';
@@ -197,6 +198,8 @@ export interface HudState {
   photo: (PhotoState & { meters: number }) | null;
   /** The radio, or null where there is none: in lessons and challenges. */
   radio: RadioView | null;
+  /** Talking with a microphone. */
+  talk: EarState;
   /** Something that just happened, shown for a moment. */
   note: string | null;
   /** The open checklist, or null. */
@@ -641,6 +644,11 @@ export class Simulator {
       this.tablet.use(this.avionics.stations);
     }
     const voices = assets('voices');
+    const ears = assets('listening');
+    this.earFile = (file) => {
+      const url = ears(file);
+      return isMissing(SHARED, url) ? Promise.reject(new Error(`No ${file}`)) : getData(url);
+    };
     void this.sounding?.then((sound) => {
       if (!sound || this.disposed) return;
       this.radio.voice.use(sound.context, async (reader) => {
@@ -1711,8 +1719,11 @@ export class Simulator {
   }
 
   setSound(s: SoundSettings): void {
+    const { talk } = this.hearing;
     Object.assign(this.hearing, s);
     this.setVolume();
+    // A refused microphone is asked for again only when the switch is used.
+    if (s.talk !== talk) this.setTalk();
   }
 
   /** How much the head moves in the seat. */
@@ -1768,6 +1779,51 @@ export class Simulator {
         void aircraft.people.seat(k, who, files).catch(() => undefined);
       }
     }
+  }
+
+  private readonly listener = new Listener(
+    (file) => this.earFile!(file),
+    (text) => {
+      if (!text) this.tell('Nothing was heard');
+      else this.radio.type(text, true);
+    },
+  );
+  /** Where the files of the recognizer are, once the shared files are known. */
+  private earFile: ((file: string) => Promise<Response>) | null = null;
+  /** The button on the screen is held, and whether any button was held a moment ago. */
+  private talkHeld = false;
+  private talked = false;
+
+  /** Takes the microphone or gives it back. */
+  private setTalk(): void {
+    const wanted = this.hearing.talk && !!this.traffic && !!this.earFile && !this.disposed;
+    const { state } = this.listener;
+    if (wanted && (state === 'off' || state === 'failed')) {
+      void this.listener.start().then(() => {
+        if (this.listener.state === 'failed') this.tell(this.listener.fault, 5000);
+      });
+    } else if (!wanted && state !== 'off') this.listener.stop();
+  }
+  /** The button for talking on the screen. */
+  holdTalk(on: boolean): void {
+    this.talkHeld = on;
+  }
+  private stepTalk(): void {
+    const { listener } = this;
+    const still = this.paused || !!this.replay;
+    const held = !still && (this.talkHeld || !!this.keys?.holds('KeyY'));
+    if (held === this.talked) return;
+    this.talked = held;
+    if (!held) {
+      const { names, more } = this.radio.likely;
+      return listener.release(names, more);
+    }
+    if (!this.traffic) return;
+    if (listener.state === 'off')
+      this.tell('To talk, switch it on in the settings under Sound', 4000);
+    else if (listener.state === 'loading') this.tell('Talking is still being loaded');
+    else if (listener.state === 'failed') this.tell(listener.fault, 4000);
+    listener.press();
   }
 
   private setVolume(): void {
@@ -2486,6 +2542,10 @@ export class Simulator {
   sayRadio(k: number): void {
     this.radio.say(k);
   }
+  /** Says something in free words. */
+  typeRadio(text: string): boolean {
+    return this.radio.type(text);
+  }
   /** Other aircraft fly in free flight; lessons and challenges have the sky for themselves. */
   private openTraffic(): void {
     const { lesson, challenge } = this.begin;
@@ -2501,6 +2561,7 @@ export class Simulator {
       const { ground } = this.view.terrain;
       const height = (g: Geo) => ground.at(g.lon, latToV(g.lat));
       this.traffic = new TrafficDesk(this.kinds, AIRLINES, day - this.trafficTime, height);
+      this.setTalk();
       this.lookAround();
     }
   }
@@ -2538,6 +2599,7 @@ export class Simulator {
       this.view.airfields.leave(ident, gone);
     }
     this.movers = traffic.at(time);
+    this.stepTalk();
     if (this.replay || this.fixed) this.radio.hush();
     else this.radio.step();
     return this.movers.map((m) => ({
@@ -3295,6 +3357,7 @@ export class Simulator {
       },
       note: this.note && performance.now() < this.note.until ? this.note.text : null,
       radio: this.traffic && !this.fixed ? this.radio.view : null,
+      talk: this.listener.state,
       check: this.check,
       pilot: this.pilotWords,
       stations: this.listing ? this.stationLines() : null,
@@ -3326,6 +3389,7 @@ export class Simulator {
     this.closeAirports?.();
     this.radio.hush();
     this.radio.voice.dispose();
+    this.listener.stop();
     this.traffic?.dispose();
   }
 }

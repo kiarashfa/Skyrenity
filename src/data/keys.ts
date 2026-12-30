@@ -23,7 +23,8 @@ export const KEYS: Rows = [
   ['9', 'Tablet with map and route'],
   ['U', 'Natural or cinematic look'],
   ['O', 'Sound on, off'],
-  ['Enter', 'Radio: what you can say now, then a number'],
+  ['Y', 'Hold to talk on the radio, if switched on in the settings'],
+  ['Enter', 'Radio: what you can say now, then a number; Enter again to type'],
   ['M, K', 'Mark a moment, save the flight'],
   ['I', 'Measurements'],
 ];

@@ -59,7 +59,14 @@ function treeWorker(): Worker {
   );
 }
 
-async function stack(url: string, size: number, count: number, levels: number, packed: boolean) {
+/** Pictures of one size, one below the other in a file, for the graphics chip. */
+export async function stack(
+  url: string,
+  size: number,
+  count: number,
+  levels: number,
+  packed: boolean,
+): Promise<THREE.Texture> {
   // The worker ends with its answer, so the page loads for it: nothing is cut off on the way.
   const pictures = await (await getData(url)).blob();
   const worker = treeWorker();

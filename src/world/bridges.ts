@@ -15,7 +15,7 @@ export const RAISED = 1.2;
 /** From the pivot of the cabin to the skin of the aircraft. */
 const REACH = 2.5;
 /** Where all nose wheels stop, m ahead of the middle of the stand, by its size. */
-const WHEEL: Readonly<Record<number, number>> = { 3: 12.8, 4: 22.3 };
+export const WHEEL: Readonly<Record<number, number>> = { 3: 12.8, 4: 22.3 };
 /** An end of a bridge on the map belongs to a door within this distance. */
 const NEAR = 20;
 
@@ -68,7 +68,7 @@ export function doorOf(
   const [middle, half] = kind.body;
   return { ahead: (WHEEL[place] ?? 12.8) - kind.wheel + at, half, sill: middle - 0.36 * half };
 }
-const USUAL_DOOR: Readonly<Record<number, readonly Door[]>> = {
+export const USUAL_DOOR: Readonly<Record<number, readonly Door[]>> = {
   3: [{ ahead: 12.6, half: 2, sill: 2.7 }],
   4: [
     { ahead: 22.5, half: 3, sill: 4.6 },
@@ -97,7 +97,7 @@ export function dockedAt(b: Pick<Bridge, 'x' | 'y'>, g: Gate, d: Door): Pose | n
 }
 
 /** Room that an aircraft takes at a stand, by its size: hull and wings, m from the middle of the stand. */
-const ROOM: Readonly<
+export const ROOM: Readonly<
   Record<
     number,
     { nose: number; tail: number; half: number; front: number; rear: number; span: number }

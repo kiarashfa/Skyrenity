@@ -69,6 +69,7 @@ Models, pictures and voices for [Skyrenity](https://kiarashfa.github.io/Skyrenit
 | `scenery/ground` | [Poly Haven](https://polyhaven.com): Withered Grass, Grass Ground, Forest Leaves 02, Dry Ground Rocks, Aerial Beach 01, Aerial Rocks 02, Aerial Asphalt 01, Gravel Concrete | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); recolored and joined into larger pieces |
 | `scenery/sky` | [Bright Star Catalogue, 5th Revised Ed.](http://tdc-www.harvard.edu/catalogs/bsc5.html) (Hoffleit and Warren, 1991) | Places, brightness and colors of the stars, packed |
 | `airports` | ["Passenger Boarding Bridge"](https://tevy.dev) by tevy.dev | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); taken apart into moving parts, pictures replaced by plain colors |
+| `gear` | ["Baggage Tractor and Carts", "Aircraft Pushback Tug", "Aircraft Fuel Truck", "Passenger Stairs Truck", "Road Worker"](https://tevy.dev) by tevy.dev | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); joined into one file, reduced, partly rebuilt; belt loaders, power units and cones built new |
 | `voices` | Voices of [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); phrases of the radio, spoken by a computer with this model, cut and evened out |
 | `listening` | [tinyasr](https://github.com/dkaraush/tinyasr) by dkaraush, with [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); unchanged. Its models were trained mainly on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)) |
 
@@ -191,8 +192,8 @@ def shared_files(pack):
     top = named("index.json", data)
     written[top] = data
     # Of the people on board only those who were chosen are loaded, voices when they speak, and
-    # the recognizer when somebody wants to talk.
-    return {}, written, top, [n for n in written if "/people/" not in n and not n.startswith(("voices/", "listening/"))]
+    # the recognizer when somebody wants to talk. Nobody waits for the vehicles at the gates.
+    return {}, written, top, [n for n in written if "/people/" not in n and not n.startswith(("voices/", "listening/", "gear/"))]
 
 
 def main():

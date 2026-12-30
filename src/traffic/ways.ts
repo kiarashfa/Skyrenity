@@ -199,6 +199,21 @@ export class Ways {
     });
   }
 
+  /** Pieces of all ways on which somebody may come by, without those to the stands. */
+  lanes(): [[number, number], [number, number]][] {
+    return this.edges
+      .filter((e) => e.kind !== LEAD && e.kind !== RUNWAY)
+      .flatMap(({ points }) =>
+        points.slice(1).map((b, k): [[number, number], [number, number]] => {
+          const a = points[k]!;
+          return [
+            [a[0], a[1]],
+            [b[0], b[1]],
+          ];
+        }),
+      );
+  }
+
   /** Where a step begins and ends, and its directions there. */
   from(s: Step): number {
     const e = this.edges[s.edge]!;

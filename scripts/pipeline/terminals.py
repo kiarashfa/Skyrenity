@@ -75,11 +75,12 @@ def main():
     p = argparse.ArgumentParser()
     for name in ("pack", "raw", "out"):
         p.add_argument(f"--{name}", required=True)
+    p.add_argument("--around", help="also writes the outlines of all buildings close to gates, for yards.ts")
     a = p.parse_args()
     pack, raw = Path(a.pack), Path(a.raw)
     airfield.begin(pack, raw)
     _, _, ground, lists, _ = airfield.state
-    fields = []
+    fields, around = [], {}
     for e in json.loads((pack / "airports/index.json").read_text("utf-8")):
         ident = e["ident"]
         if ident not in STYLES:
@@ -137,8 +138,12 @@ def main():
             z = float(f.height(q[-1:])[0])
             bridges.append([round(z * 10), *(round(float(v) * 10) for e in q for v in e)])
         print(ident, len(bridges), "bridges")
+        stops = np.array([q[-1] for tags, q in f.map if tags.get("aeroway") == "parking_position"])
+        around[ident] = [[round(float(v) * 10) for q in pts for v in q] for pts, *_ in f.houses if np.hypot(*(stops[:, None] - pts[None]).transpose(2, 0, 1)).min() < 90]
         fields.append({"ident": ident, "title": TITLES[ident], "at": [f.head["lat"], f.head["lon"], f.head["headingDeg"]], "halls": out, "bridges": bridges})
     Path(a.out).write_text("[\n" + ",\n".join(json.dumps(v, separators=(",", ":")) for v in fields) + "\n]\n", "utf-8", newline="\n")
+    if a.around:
+        Path(a.around).write_text(json.dumps(around), "utf-8")
 
 
 if __name__ == "__main__":

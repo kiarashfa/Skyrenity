@@ -433,7 +433,8 @@ class Field:
             for kind in ("heavy", "jet") if large else ("jet",):
                 back = WHEEL[kind]
                 if self.park(kind, stop[0] - back * math.cos(a), stop[1] - back * math.sin(a), a, 2.0, 0.9):
-                    self.serve(kind, self.aircraft[-1])
+                    # Vehicles are no longer part of the file; what comes after them stays as it was.
+                    self.random.random(6)
                     break
 
     # -----------------------------------------------------------------------------------------------
@@ -447,44 +448,6 @@ class Field:
         p = [(*q, z) for z in (z0, z0 + h) for q in ring]
         f = [(0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7), (4, 5, 6), (4, 6, 7)]
         self.shape.add(p, f, color, thin=thin)
-
-    def truck(self, x, y, a, z, long, color, cab=WHITE):
-        c, s = math.cos(a), math.sin(a)
-        self.box(x - 0.12 * long * c, y - 0.12 * long * s, a, (long * 0.74, 2.3, 2.1), z + 0.7, color)
-        self.box(x + 0.38 * long * c, y + 0.38 * long * s, a, (long * 0.24, 2.2, 1.7), z + 0.5, cab)
-        self.box(x + 0.41 * long * c, y + 0.41 * long * s, a, (long * 0.20, 2.24, 0.55), z + 1.45, DARK)
-        for u in (-0.36, 0.34):
-            self.box(x + u * long * c, y + u * long * s, a, (0.9, 2.25, 0.8), z, BLACK)
-
-    def serve(self, kind, craft):
-        """Vehicles around an airliner."""
-        _, x, y, a = craft
-        c, s = math.cos(a), math.sin(a)
-        long, span = SIZES[kind]
-        spots = [("tug", long * 0.47 + 5, 0, 0), ("carts", long * 0.20, -span * 0.13, 0.1), ("belt", -long * 0.20, -long * 0.09, 1.57), ("fuel", -long * 0.02, -span * 0.33, 0.2), ("carts", -long * 0.30, -span * 0.20, 1.2), ("truck", long * 0.28, -span * 0.12, 1.57)]
-        for what, u, v, turn in spots:
-            if self.random.random() > 0.72:
-                continue
-            px, py, b = x + u * c - v * s, y + u * s + v * c, a + turn
-            if self.look(self.built, px, py, True) or self.look(self.taken, px, py, True) or not self.look(self.apron, px, py):
-                continue
-            z = float(self.height([(px, py)])[0])
-            if what == "tug":
-                self.box(px, py, b, (4.6, 2.3, 1.1), z + 0.35, WHITE)
-                self.box(px + 1.2 * math.cos(b), py + 1.2 * math.sin(b), b, (1.2, 1.9, 0.8), z + 1.45, DARK)
-            elif what == "carts":
-                self.box(px, py, b, (2.6, 1.4, 1.3), z + 0.3, YELLOW)
-                for k in range(1, 4):
-                    qx, qy = px - 3.6 * k * math.cos(b), py - 3.6 * k * math.sin(b)
-                    self.box(qx, qy, b, (2.8, 1.6, 0.35), z + 0.45, STEEL)
-                    self.box(qx, qy, b, (2.5, 1.4, 0.9), z + 0.8, ((60, 78, 110), (120, 60, 50), (90, 92, 90))[k - 1])
-            elif what == "belt":
-                self.shape.beam((px - 3 * math.cos(b), py - 3 * math.sin(b), z + 0.9), (px + 3.4 * math.cos(b), py + 3.4 * math.sin(b), z + 2.9), 0.9, 0.25, DARK)
-                self.box(px, py, b, (5.0, 1.8, 0.9), z + 0.3, YELLOW)
-            elif what == "fuel":
-                self.truck(px, py, b, z, 9.0, (208, 210, 208))
-            else:
-                self.truck(px, py, b, z, 7.5, (196, 200, 204))
 
     def masts(self):
         """Tall lamps along the edges of the aprons."""

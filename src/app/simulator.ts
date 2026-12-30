@@ -21,7 +21,7 @@ import { type Grip, Pointer } from '../input/pointer.ts';
 import { AIRLINES } from '../data/airlines.ts';
 import { RadioRoom, type RadioView } from './radio.ts';
 import { loadWays } from '../data/traffic.ts';
-import { loadTerminals } from '../data/terminals/index.ts';
+import { loadTerminals, loadYards } from '../data/terminals/index.ts';
 import { apronOf } from '../traffic/apron.ts';
 import { Ways } from '../traffic/ways.ts';
 import { TrafficDesk } from './traffic.ts';
@@ -104,6 +104,7 @@ import { loadBoats } from '../render/life/boats.ts';
 import { loadCars } from '../render/life/cars.ts';
 import type { HarborIndex } from '../world/harbors.ts';
 import { loadParked } from '../render/airports/airfields.ts';
+import { loadGear } from '../render/airports/gear.ts';
 import { loadTreeShapes } from '../render/trees/trees.ts';
 import type { TreeIndex } from '../world/trees.ts';
 import { loadLandmarks } from '../render/city/landmarks.ts';
@@ -765,18 +766,26 @@ export class Simulator {
             (r) => r.arrayBuffer(),
             () => null,
           );
-      return Promise.all([loadTerminals(), bridge]).then(([fields, model]) => {
-        if (this.disposed) return;
-        this.view.airfields.furnish(
-          fields.map((field) => ({
-            field,
-            gates: (all.find((w) => w.ident === field.ident)?.stands ?? [])
-              .map((s, stand) => ({ ...s, stand, name: s.name.length < 5 ? s.name : '' }))
-              .filter((s) => s.place > 2),
-          })),
-          model,
-        );
-      });
+      const things = assets('gear');
+      const gear = isMissing(SHARED, things('gear.mesh'))
+        ? null
+        : loadGear(things, s.tiles === 'bc1').catch(() => null);
+      return Promise.all([loadTerminals(), loadYards(), bridge, gear]).then(
+        ([fields, yards, model, shapes]) => {
+          if (this.disposed) return;
+          this.view.airfields.furnish(
+            fields.map((field) => {
+              const own = all.find((w) => w.ident === field.ident);
+              const gates = (own?.stands ?? [])
+                .map((g, stand) => ({ ...g, stand, name: g.name.length < 5 ? g.name : '' }))
+                .filter((g) => g.place > 2);
+              const lanes = own?.lanes() ?? [];
+              return { field, gates, lanes, yard: yards[field.ident] };
+            }),
+            ...([model, shapes, (g: Geo) => this.world.groundHeight(g)] as const),
+          );
+        },
+      );
     });
     if (this.view.cockpit.hasScreen) {
       this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));

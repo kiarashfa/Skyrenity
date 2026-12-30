@@ -19,6 +19,8 @@ export interface Look {
   wind: Wind;
   /** Airports that are close enough to be alive. */
   near: string[];
+  /** Runway time that a controller keeps for the player. */
+  mine?: { field: string; runway: number; from: number; to: number } | null;
 }
 
 /** A flight as it travels between threads. */
@@ -45,6 +47,8 @@ export interface FlightNews {
 
 /** Aircraft have been moving for this long when an airport comes near, s. */
 const BEFORE = 900;
+/** Number of the player in the books. */
+const PLAYER = -2;
 /** Kept for replays, s. */
 const KEPT = 1300;
 
@@ -116,6 +120,12 @@ export class Planner {
       if (!this.ways.has(ident) || !this.setup.facts[ident]) continue;
       const { field, schedule } = this.live.get(ident) ?? this.open(ident, look);
       schedule.blow(look.wind);
+      // The player has a line of its own in the book.
+      field.tower.drop(PLAYER);
+      const { mine } = look;
+      if (mine?.field === ident) {
+        field.tower.take(1 << mine.runway, mine.from, mine.to, 'land', false, PLAYER);
+      }
       let told = schedule.flights.length;
       while (schedule.step(look.time)) {
         for (; told < schedule.flights.length; told++)

@@ -60,7 +60,7 @@ The files in `airports`, `city`, `harbors`, `lamps` and `roads` are databases de
 """
 ASSETS_CREDITS = """# Third-party material
 
-Models and pictures for [Skyrenity](https://kiarashfa.github.io/Skyrenity/).
+Models, pictures and voices for [Skyrenity](https://kiarashfa.github.io/Skyrenity/).
 
 | Folder | Name | Terms |
 | --- | --- | --- |
@@ -68,6 +68,7 @@ Models and pictures for [Skyrenity](https://kiarashfa.github.io/Skyrenity/).
 | `aircraft/cessna-177b/people` | [Microsoft Rocketbox avatars](https://github.com/microsoft/Microsoft-Rocketbox), Copyright (c) 2020 Microsoft | MIT, text below; modified: seated, heads and clothes taken apart, reduced, resized; headsets and glasses built new |
 | `scenery/ground` | [Poly Haven](https://polyhaven.com): Withered Grass, Grass Ground, Forest Leaves 02, Dry Ground Rocks, Aerial Beach 01, Aerial Rocks 02, Aerial Asphalt 01, Gravel Concrete | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); recolored and joined into larger pieces |
 | `scenery/sky` | [Bright Star Catalogue, 5th Revised Ed.](http://tdc-www.harvard.edu/catalogs/bsc5.html) (Hoffleit and Warren, 1991) | Places, brightness and colors of the stars, packed |
+| `voices` | Voices of [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); phrases of the radio, spoken by a computer with this model, cut and evened out |
 
 The folders `aircraft/parked`, `scenery/trees` and `vehicles` are own work of the project. The [license of Skyrenity](https://github.com/kiarashfa/Skyrenity/blob/main/LICENSE) applies to them.
 
@@ -187,8 +188,8 @@ def shared_files(pack):
     data = packed({"format": 1, "files": table})
     top = named("index.json", data)
     written[top] = data
-    # Of the people on board only those who were chosen are loaded, after everything else.
-    return {}, written, top, [n for n in written if "/people/" not in n]
+    # Of the people on board only those who were chosen are loaded, and voices when they speak.
+    return {}, written, top, [n for n in written if "/people/" not in n and not n.startswith("voices/")]
 
 
 def main():

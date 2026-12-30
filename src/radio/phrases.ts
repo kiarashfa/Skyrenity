@@ -1,0 +1,156 @@
+/**
+ * Every phrase of the radio, by who says it. US usage. {me} is the callsign of the aircraft that speaks or
+ * is spoken to, {station} the controller with the place.
+ */
+
+/** What the pilot says. */
+export const PILOT = {
+  taxi: '{station}, {me}, {where}, ready to taxi, {plan}.',
+  taxiRead: 'Runway {runway}, taxi via {way}, {me}.',
+  taxiReadShort: 'Taxi to runway {runway}, {me}.',
+  crossRead: 'Cross runway {cross}, runway {runway}, taxi via {way}, {me}.',
+  ready: '{station}, {me}, holding short of runway {runway}, ready for departure, {plan}.',
+  lined: '{station}, {me}, lined up on runway {runway}, ready for departure, {plan}.',
+  holdRead: 'Holding short of runway {runway}, {me}.',
+  waitRead: 'Line up and wait runway {runway}, {me}.',
+  goRead: 'Cleared for takeoff runway {runway}, {me}.',
+  inbound:
+    '{station}, {me}, {miles} {side} at {height}, inbound for landing with information {letter}.',
+  pass: '{station}, {me}, {miles} {side} at {height}, request to pass through your airspace.',
+  passRead: 'Cleared through at or above {height}, {me}.',
+  straightRead: 'Straight in runway {runway}, will report {miles} final, {me}.',
+  downwindRead: '{hand} downwind runway {runway}, will report midfield, {me}.',
+  downwind: '{station}, {me}, midfield {hand} downwind runway {runway}.',
+  final: '{station}, {me}, {miles} final runway {runway}.',
+  landRead: 'Cleared to land runway {runway}, {me}.',
+  landNumberRead: 'Number {number}, cleared to land runway {runway}, {me}.',
+  touchRead: 'Cleared touch and go runway {runway}, {me}.',
+  extendRead: 'Extending downwind, {me}.',
+  aroundRead: 'Going around, {me}.',
+  around: '{station}, {me}, going around.',
+  again: '{station}, {me}, request touch and go.',
+  exitRead: '{way}, contact ground {khz}, {me}.',
+  clear: '{station}, {me}, clear of runway {runway}, taxi to parking.',
+  parkRead: 'Taxi to parking via {way}, {me}.',
+  parkReadShort: 'Taxi to parking, {me}.',
+  sight: 'Traffic in sight, {me}.',
+  looking: 'Looking for the traffic, {me}.',
+  leaving: '{station}, {me}, leaving your airspace to the {side}.',
+  thanks: 'Good day, {me}.',
+  follow:
+    '{station}, {me}, {miles} {side} of {place} at {height}, request flight following to {goal}.',
+  squawkRead: 'Squawk {code}, {me}.',
+  bravo: '{station}, {me}, request clearance through the bravo at {height}.',
+  bravoRead: 'Cleared through the bravo at {height}, {me}.',
+  endFollow: '{station}, {me}, cancel flight following.',
+  repeat: 'Say again, {me}.',
+} as const;
+
+/** What controllers say. */
+export const TOWER = {
+  taxi: '{me}, {station}, runway {runway}, taxi via {way}.',
+  taxiShort: '{me}, {station}, taxi to runway {runway}.',
+  taxiCross: '{me}, {station}, runway {runway}, taxi via {way}, cross runway {cross}.',
+  hold: '{me}, hold short of runway {runway}, {why}.',
+  wait: '{me}, runway {runway}, line up and wait.',
+  go: '{me}, wind {wind}, runway {runway}, cleared for takeoff.',
+  goPattern: '{me}, make {hand} closed traffic, wind {wind}, runway {runway}, cleared for takeoff.',
+  bye: '{me}, frequency change approved, good day.',
+  straight: '{me}, {station}, make straight in runway {runway}, report {miles} final.',
+  enter: '{me}, {station}, enter {hand} downwind runway {runway}, report midfield.',
+  pass: '{me}, {station}, cleared through at or above {height}.',
+  land: '{me}, wind {wind}, runway {runway}, cleared to land.',
+  landNumber:
+    '{me}, number {number}, follow {type} on {miles} final, runway {runway}, cleared to land.',
+  touch: '{me}, wind {wind}, runway {runway}, cleared touch and go.',
+  extend: '{me}, extend your downwind, traffic is {type} on {miles} final, I will call your base.',
+  base: '{me}, turn base now, wind {wind}, runway {runway}, cleared to land.',
+  around: '{me}, go around, {why}.',
+  again: '{me}, roger, make {hand} traffic runway {runway}, report midfield downwind.',
+  exit: '{me}, turn off when able, contact ground {khz}.',
+  exitAt: '{me}, turn off at {way}, contact ground {khz}.',
+  park: '{me}, {station}, taxi to parking via {way}.',
+  parkShort: '{me}, {station}, taxi to parking.',
+  traffic: '{me}, traffic, {clock}, {miles}, {type} at {height}.',
+  roger: '{me}, roger.',
+  wrong: '{me}, negative, I say again.',
+  again2: 'Station calling, say again.',
+  closed: '{me}, unable, {why}.',
+  stop: '{me}, stop, hold your position, you are entering runway {runway}.',
+  noTaxi: '{me}, hold your position, call for your taxi clearance.',
+  noLanding: '{me}, you are not cleared to land, go around.',
+  noTakeoff: '{me}, you were not cleared for takeoff. Report on the ground.',
+  squawk: '{me}, {station}, squawk {code}.',
+  radar: '{me}, radar contact, {miles} {side} of {place}, altimeter {inches}.',
+  bravo: '{me}, cleared through the bravo airspace, maintain {height}.',
+  bravoWait: '{me}, remain outside of the bravo for now.',
+  bravoIn: '{me}, you are in the bravo airspace without a clearance, leave it to the {side}.',
+  bravoOut: '{me}, leaving the bravo airspace, resume your own navigation.',
+  endFollow: '{me}, radar service terminated, squawk one two zero zero, good day.',
+  handOver: '{me}, contact {next} {khz}.',
+} as const;
+
+/** What pilots tell each other where there is no tower. */
+export const COMMON = {
+  taxi: '{place} traffic, {me}, taxiing to runway {runway}, {place}.',
+  go: '{place} traffic, {me}, departing runway {runway}, {plan}, {place}.',
+  crosswind: '{place} traffic, {me}, {hand} crosswind runway {runway}, {place}.',
+  downwind: '{place} traffic, {me}, {hand} downwind runway {runway}, {place}.',
+  base: '{place} traffic, {me}, {hand} base runway {runway}, {place}.',
+  final: '{place} traffic, {me}, final runway {runway}, {place}.',
+  inbound: '{place} traffic, {me}, {miles} {side} at {height}, inbound for landing, {place}.',
+  clear: '{place} traffic, {me}, clear of runway {runway}, {place}.',
+  around: '{place} traffic, {me}, going around runway {runway}, {place}.',
+} as const;
+
+/** The recording with the weather. */
+export const WEATHER = {
+  head: '{place} airport, information {letter}.',
+  wind: 'Wind {wind}.',
+  sky: '{sky}.',
+  altimeter: 'Altimeter {inches}.',
+  use: 'Landing and departing runway {runway}.',
+  tail: 'Advise the controller that you have information {letter}.',
+} as const;
+
+/** Values that are words. Each is one recording. */
+export const WORDS = {
+  where: { ramp: 'at the ramp', here: 'on the taxiway' },
+  plan: {
+    pattern: 'staying in the pattern',
+    north: 'departing to the north',
+    northeast: 'departing to the northeast',
+    east: 'departing to the east',
+    southeast: 'departing to the southeast',
+    south: 'departing to the south',
+    southwest: 'departing to the southwest',
+    west: 'departing to the west',
+    northwest: 'departing to the northwest',
+  },
+  why: {
+    landing: 'landing traffic',
+    leaving: 'departing traffic',
+    crossing: 'traffic on the runway',
+    wake: 'wake turbulence',
+    aircraft: 'aircraft on the runway',
+    ahead: 'traffic ahead',
+    airspace: 'too much traffic',
+  },
+  type: {
+    small: 'a Cessna',
+    twin: 'a twin',
+    business: 'a business jet',
+    b738: 'a Boeing seven three seven',
+    a320: 'an Airbus three twenty',
+    a321: 'an Airbus three twenty one',
+    e175: 'an Embraer jet',
+    crj9: 'a regional jet',
+    b763: 'a heavy Boeing seven sixty seven',
+    b789: 'a heavy Boeing seven eight seven',
+    b77w: 'a heavy Boeing triple seven',
+    a359: 'a heavy Airbus three fifty',
+    b748: 'a heavy Boeing seven four seven',
+    md11: 'a heavy MD eleven',
+  },
+  sky: { clear: 'sky clear', few: 'few clouds', broken: 'broken clouds', overcast: 'overcast' },
+} as const;

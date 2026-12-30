@@ -222,8 +222,8 @@ describe('what the flight tells the sound', () => {
 });
 
 it('reads stored settings and ignores nonsense', () => {
-  expect(readSettings(null)).toEqual({ on: true, volume: 0.7 });
-  expect(readSettings({ on: false, volume: 0.2 })).toEqual({ on: false, volume: 0.2 });
+  expect(readSettings(null)).toEqual({ on: true, volume: 0.7, radio: true });
+  expect(readSettings({ on: false, volume: 0.2 })).toEqual({ on: false, volume: 0.2, radio: true });
   expect(readSettings({ volume: 'loud' }).volume).toBe(0.7);
   const read = readTone({ wind: 0.5, exhaust: -3, propeller: 'x', other: 7 });
   expect(read.wind).toBe(0.5);

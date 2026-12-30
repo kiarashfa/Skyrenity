@@ -17,7 +17,7 @@ const KEPT = 1250;
 
 /** The other aircraft of a flight: tells the planner what is near, and keeps what it answers. */
 export class TrafficDesk {
-  private live: LiveTraffic | null = null;
+  live: LiveTraffic | null = null;
   private files: FieldFile[] = [];
   private readonly worker: Worker;
   private near: string[] = [];
@@ -82,7 +82,7 @@ export class TrafficDesk {
       .sort((a, b) => way(a) - way(b))
       .map((f) => f.ident);
     this.live.forget(this.near, time - KEPT);
-    this.ask({ look: { time, wind, near: this.near } });
+    this.ask({ look: { time, wind, near: this.near, mine: this.live.mine } });
   }
 
   /** Lets the others see the player. Not while one looks back at a flight. */

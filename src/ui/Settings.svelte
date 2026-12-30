@@ -105,6 +105,12 @@
       disabled={!sound.on}
       onslide={(volume) => hear({ volume })}
     />
+    <Pick
+      name="Voices on the radio"
+      value={sound.radio}
+      options={yesNo}
+      onpick={(radio) => hear({ radio })}
+    />
   {:else if part === 'flying'}
     <HelpRows help={prefs.help} onchange={(help) => onprefs({ help })} />
   {:else if part === 'controls'}

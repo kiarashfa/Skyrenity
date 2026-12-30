@@ -18,9 +18,10 @@ import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { type Grip, Pointer } from '../input/pointer.ts';
 import { AIRLINES } from '../data/airlines.ts';
+import { RadioRoom, type RadioView } from './radio.ts';
 import { TrafficDesk } from './traffic.ts';
 import letters from '../styles/fonts/hanken-grotesk.woff2?url';
-import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
+import { CARDINAL_LINES, CARDINAL_PAINT, MARK } from '../data/aircraft/cessna-177b-paint.ts';
 import { CARDINAL_CHECKLISTS, type CheckState } from '../data/aircraft/cessna-177b-checklists.ts';
 import { CARDINAL_SYSTEMS } from '../data/aircraft/cessna-177b-systems.ts';
 import { CREW, type Person, personOf } from '../data/aircraft/crew.ts';
@@ -29,7 +30,7 @@ import type { Fittings } from '../render/aircraft/fittings.ts';
 import { CARDINAL_TRIM, CARDINAL_WEAR } from '../data/aircraft/cessna-177b-trim.ts';
 import { CARDINAL_PANEL } from '../data/aircraft/cessna-177b-panel.ts';
 import { CARDINAL_TONE, CARDINAL_VOICE } from '../data/aircraft/cessna-177b-sound.ts';
-import { type Files, getData, openAssets, traffic } from '../platform/data.ts';
+import { type Files, getData, isMissing, openAssets, traffic } from '../platform/data.ts';
 import { makeRoom } from '../platform/data-store.ts';
 import { packPlace, PACKS } from '../platform/packs.ts';
 import { load } from '../platform/store.ts';
@@ -194,6 +195,8 @@ export interface HudState {
   hands: 'keys' | PadMaker;
   /** The camera of the photo mode, and how far the aircraft is, or null. */
   photo: (PhotoState & { meters: number }) | null;
+  /** The radio, or null where there is none: in lessons and challenges. */
+  radio: RadioView | null;
   /** Something that just happened, shown for a moment. */
   note: string | null;
   /** The open checklist, or null. */
@@ -637,6 +640,16 @@ export class Simulator {
       this.gps.use(this.avionics.stations);
       this.tablet.use(this.avionics.stations);
     }
+    const voices = assets('voices');
+    void this.sounding?.then((sound) => {
+      if (!sound || this.disposed) return;
+      this.radio.voice.use(sound.context, async (reader) => {
+        const url = voices(`${reader}.bin`);
+        // An older edition of the shared files has no voices.
+        if (isMissing(SHARED, url)) throw new Error(`No voice of ${reader}`);
+        return (await getData(url)).arrayBuffer();
+      });
+    });
     const s = this.switches;
     const models = assets(`aircraft/${AIRCRAFT.id}`);
     const [
@@ -786,6 +799,7 @@ export class Simulator {
     this.history = new History([
       ...[model, assist, wish, yoke, aim, systems, avionics, instruments],
       ...[this.trouble, this.checklists, this.startUp, this.watch, this.school],
+      ...this.radio.memory,
     ]);
     await this.load();
     this.sound = await this.sounding;
@@ -937,6 +951,9 @@ export class Simulator {
   };
 
   private key(code: string): void {
+    // While the radio is open the numbers are calls.
+    const number = /^(?:Digit|Numpad)([1-6])$/.exec(code)?.[1];
+    if (number && this.radio.isOpen && !this.replay) return this.radio.say(Number(number) - 1);
     const action = Simulator.KEYS[code];
     if (action) this.act(action);
     else if (this.bench) return;
@@ -948,6 +965,7 @@ export class Simulator {
     // A replay has buttons of its own.
     if (this.bench || this.replay || this.photo) return;
     const { wish, pointer } = this;
+    if (action === 'radio') return this.openRadio();
     if (action === 'view') {
       this.showTabletOutside(false);
       this.inside = !this.inside;
@@ -1043,6 +1061,7 @@ export class Simulator {
   pause(on: boolean): void {
     if (this.over || this.replay || this.falling !== null || this.asleep) return;
     this.paused = on;
+    if (on) this.radio.hush();
     this.publish();
   }
 
@@ -1753,7 +1772,9 @@ export class Simulator {
 
   private setVolume(): void {
     const quiet = this.asleep || this.falling !== null;
-    this.sound?.setVolume(this.hearing.on && !quiet ? this.hearing.volume : 0);
+    const volume = this.hearing.on && !quiet ? this.hearing.volume : 0;
+    this.sound?.setVolume(volume);
+    this.radio.voice.setVolume(this.hearing.radio ? volume : 0);
   }
 
   /** Shows a line for a moment. */
@@ -1912,6 +1933,7 @@ export class Simulator {
     this.watch.reset();
     this.openTraffic();
     this.traffic?.sweep(this.trafficTime, this.player);
+    this.radio.reset();
     const { lesson } = this.begin;
     this.school.run = lesson && new LessonRun(lesson.lesson, lesson.places);
     const c = this.begin.challenge;
@@ -2410,6 +2432,60 @@ export class Simulator {
   }
 
   private kinds: ParkedKind[] = [];
+  private readonly radio = new RadioRoom({
+    time: () => this.trafficTime,
+    player: () => this.player,
+    live: () => this.traffic?.live ?? null,
+    movers: () => this.movers,
+    mark: MARK,
+    wind: () => {
+      const { windE, windS } = this.view.weather;
+      return windFrom(windE, windS);
+    },
+    north: () => this.systems.gyros.field.declination / DEG,
+    inches: () => this.view.weather.pressureHpa * 0.02953,
+    cover: () => this.view.weather.cover,
+    hour: () => this.timeUtc / 3_600_000,
+    ground: (g) => this.view.terrain.ground.at(g.lon, latToV(g.lat)),
+    goal: () => this.begin.plan.to,
+    com: () => this.avionics.com[0],
+    tune: (khz) => (this.avionics.com[0] = khz),
+    powered: () => this.systems.electrical.at('radio1') > 0.4,
+    squawk: (code) => {
+      const t = this.avionics.transponder;
+      [...code].forEach((d, k) => (t.code[k] = Number(d)));
+      t.mode = 'altitude';
+    },
+    auto: () => this.assist.help.engine,
+    duck: (on) => this.sound?.duck(on),
+  });
+  private movers: readonly Mover[] = [];
+
+  private padBefore = { up: false, down: false, press: false };
+  /** With the list open the pad chooses and the bottom button speaks; brake and trim have to wait. */
+  private padOnRadio(): void {
+    const s = this.pads.state;
+    if (!s) return;
+    const now = { up: s.trim < -0.5, down: s.trim > 0.5, press: s.press };
+    const before = this.padBefore;
+    this.padBefore = now;
+    if (!this.radio.isOpen || this.paused || this.replay) return;
+    if (now.up && !before.up) this.radio.move(-1);
+    if (now.down && !before.down) this.radio.move(1);
+    if (now.press && !before.press) this.radio.say();
+    s.trim = s.brake = 0;
+    s.press = false;
+  }
+
+  /** Shows or hides what can be said now. */
+  openRadio(open?: boolean): void {
+    if (!this.traffic) return this.tell('No radio in lessons and challenges');
+    this.radio.toggle(open);
+  }
+  /** Says the call with this number. */
+  sayRadio(k: number): void {
+    this.radio.say(k);
+  }
   /** Other aircraft fly in free flight; lessons and challenges have the sky for themselves. */
   private openTraffic(): void {
     const { lesson, challenge } = this.begin;
@@ -2461,7 +2537,10 @@ export class Simulator {
       this.emptied.add(ident);
       this.view.airfields.leave(ident, gone);
     }
-    return traffic.at(time).map((m) => ({
+    this.movers = traffic.at(time);
+    if (this.replay || this.fixed) this.radio.hush();
+    else this.radio.step();
+    return this.movers.map((m) => ({
       ...{ kind: m.kind, paint: this.paintOf(m), at: m.at, heading: m.heading, pitch: m.pitch },
       ...{ bank: m.bank, gear: m.gear, up: m.up, luck: (m.id * 0.618) % 1, running: m.running },
       beam: ['approach', 'landing', 'takeoff', 'climb', 'pattern'].includes(m.doing) ? 2 : 1,
@@ -2509,6 +2588,7 @@ export class Simulator {
       this.keys.update(dt);
       if (!this.photo) this.moveZoom(dt);
       this.pads.update(dt);
+      this.padOnRadio();
       this.watchHands();
       if (this.padHand) this.movePadHand(dt);
       this.devices.update(dt);
@@ -3214,6 +3294,7 @@ export class Simulator {
         meters: this.photo.camera.way(at),
       },
       note: this.note && performance.now() < this.note.until ? this.note.text : null,
+      radio: this.traffic && !this.fixed ? this.radio.view : null,
       check: this.check,
       pilot: this.pilotWords,
       stations: this.listing ? this.stationLines() : null,
@@ -3243,6 +3324,8 @@ export class Simulator {
     this.tabletScreen?.dispose();
     this.view?.dispose();
     this.closeAirports?.();
+    this.radio.hush();
+    this.radio.voice.dispose();
     this.traffic?.dispose();
   }
 }

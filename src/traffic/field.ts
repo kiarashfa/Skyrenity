@@ -11,7 +11,7 @@ import {
   type Traffic,
 } from './drive.ts';
 import { away, type Doing, half, Plan, room, ROW, type Shape } from './plan.ts';
-import { type Span, Tower } from './tower.ts';
+import { type Span, Tower, type Use } from './tower.ts';
 import { Track } from './track.ts';
 import { type End, LANE, LEAD, type Point, RUNWAY, type Stand, type Step, Ways } from './ways.ts';
 
@@ -39,9 +39,12 @@ export interface Flight {
   touch: number | null;
 }
 export interface Gate {
+  kind: Use;
   at: number;
   until: number;
   mask: number;
+  /** When it is where other runways cross. */
+  over: Span;
 }
 
 /** An aircraft at a stand. */
@@ -54,6 +57,11 @@ export interface Guest extends Standing {
 }
 
 const angle = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+/** What a landing takes of its runway. */
+const landGate = (mask: number, touch: number, left: number): Gate => ({
+  ...{ kind: 'land', at: touch - 45, until: touch + left, mask, over: [touch - 18, touch + 30] },
+});
 
 /** Where the wheels touch, along the pavement. */
 const touchOf = (e: End, c: Craft) => e.displaced + (c.place > 1 ? 330 : 110);
@@ -453,9 +461,14 @@ export class Field implements Traffic {
       to = stand;
     }
     const plan = new Plan(c, time, rows, doing);
-    const gates = [
+    const lapEnd = landing ? slot + lined + lap!.length / ROW : 0;
+    const gates: Gate[] = [
       ...this.gatesOf(out, time),
-      { at: slot - time, until: slot - time + busy, mask: way.mask },
+      {
+        ...{ kind: 'leave' as const, at: slot - time, until: slot - time + busy, mask: way.mask },
+        over: rolling(slot - time),
+      },
+      ...(landing ? [landGate(landing.mask, lapEnd - time, landing.drive.left)] : []),
       ...(landing ? this.gatesOf(landing.drive, time) : []),
     ];
     const touch = landing ? slot + lined + lap!.length / ROW - time : null;
@@ -481,7 +494,10 @@ export class Field implements Traffic {
   }
 
   private gatesOf(d: Drive, start: number): Gate[] {
-    return d.crossed.map((z) => ({ at: z.from - start, until: z.to - start, mask: z.mask }));
+    return d.crossed.map((z) => {
+      const [at, until] = [z.from - start, z.to - start];
+      return { kind: 'cross', at, until, mask: z.mask, over: [at, until] };
+    });
   }
 
   /** Seconds until the wheels leave the ground. */
@@ -669,7 +685,7 @@ export class Field implements Traffic {
       end,
       from: -1,
       to: stand,
-      gates: this.gatesOf(l.drive, start),
+      gates: [landGate(l.mask, time - start, l.drive.left), ...this.gatesOf(l.drive, start)],
       touch: time - start,
     };
     this.note(id, l.steps);

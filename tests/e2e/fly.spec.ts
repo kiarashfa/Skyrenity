@@ -437,13 +437,13 @@ test('the handbook leads from chapter to chapter and can be read by everybody', 
   await page.goto('./');
   await page.getByRole('link', { name: 'Handbook' }).click();
   const chapters = page.getByRole('navigation', { name: 'Handbook' }).getByRole('link');
-  await expect(chapters).toHaveCount(6);
-  for (let k = 0; k < 6; k++) {
+  await expect(chapters).toHaveCount(7);
+  for (let k = 0; k < 7; k++) {
     await expect(chapters.nth(k)).toHaveAttribute('aria-current', 'page');
     for (const s of await page.locator('summary').all()) await s.click();
     const { violations } = await new AxeBuilder({ page }).analyze();
     expect(violations.map((v) => `${k}, ${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
-    if (k < 5) await page.locator('.next a').click();
+    if (k < 6) await page.locator('.next a').click();
   }
 });
 

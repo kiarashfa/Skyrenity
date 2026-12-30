@@ -20,6 +20,7 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | ESA WorldCover 10 m 2021 v200 | Telling water, towns, trees and bare ground apart | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); © ESA WorldCover project, contains modified Copernicus Sentinel data (2021) processed by the ESA WorldCover consortium; reduced to maps of water and of ground kinds |
 | USDA National Agriculture Imagery Program | Aerial pictures of the region, near infrared to find living plants, color of runways, places of parked aircraft | U.S. public domain; credit to the USDA |
 | FAA airport data | Position, size and markings of runways, approach and glide path lights | U.S. public domain |
+| FAA 28 Day NASR Subscription, 24 December 2026 | Frequencies and names of towers and approach controllers (`src/data/radio/`) | U.S. public domain; not for real navigation |
 | FAA Aeronautical Data Delivery Service, airspace as of November 2026 | Airspace on the map and the tablet (`src/data/map/bay-airspace.json`) | U.S. public domain; outlines simplified by [adsb-3d](https://github.com/hook-365/adsb-3d) (MIT), not for real navigation |
 | OpenStreetMap | Taxiways, aprons, stands, jet bridges and airport fences | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); © OpenStreetMap contributors; turned into distance maps and into networks for traffic (`src/data/ways/`), which are offered under the same license |
 | [CTrees](https://ctrees.org), tree heights of California 2020 | Places, heights and widths of the trees | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); single trees worked out from the height map, those on roads, in buildings and in water left out |
@@ -50,6 +51,7 @@ Skyrenity includes or relies on the third-party material listed here. Each item 
 | Name | Used for | Terms |
 | --- | --- | --- |
 | ["Cessna 177 Cardinal"](https://sketchfab.com/3d-models/rainy-night-cessna-177-cardinal-0e04e712643041c3be6cdae51d1e3bba) by Escou | The aircraft from outside and its cabin | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); modified: scene removed, simplified, resized, split into moving parts, repainted; panel, instruments and radios built new |
+| [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad | The voices on the radio | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); phrases spoken by a computer with this model, cut and evened out |
 | [Microsoft Rocketbox avatars](https://github.com/microsoft/Microsoft-Rocketbox), Copyright (c) 2020 Microsoft | The people on board | MIT, text below; modified: seated, heads and clothes taken apart, reduced, resized; headsets and glasses built new |
 
 ## License texts

@@ -180,6 +180,7 @@ const ALL: readonly Airline[] = [
     id: 'ual',
     name: 'United Airlines',
     callsign: 'United',
+    european: false,
     on: true,
     livery: united('UNITED'),
     fleet: { b738: 60, a320: 26, a321: 14, b789: 30, b77w: 14, b763: 8 },
@@ -189,6 +190,7 @@ const ALL: readonly Airline[] = [
     id: 'uax',
     name: 'United Express',
     callsign: 'SkyWest',
+    european: false,
     on: true,
     livery: united('UNITED EXPRESS', 0.86),
     fleet: { e175: 80, crj9: 20 },
@@ -198,6 +200,7 @@ const ALL: readonly Airline[] = [
     id: 'aal',
     name: 'American Airlines',
     callsign: 'American',
+    european: false,
     on: true,
     livery: american('American'),
     fleet: { b738: 46, a321: 40, a320: 14, b789: 16, b77w: 6 },
@@ -207,6 +210,7 @@ const ALL: readonly Airline[] = [
     id: 'aae',
     name: 'American Eagle',
     callsign: 'SkyWest',
+    european: false,
     on: true,
     livery: american('American Eagle'),
     fleet: { e175: 70, crj9: 30 },
@@ -216,6 +220,7 @@ const ALL: readonly Airline[] = [
     id: 'dal',
     name: 'Delta Air Lines',
     callsign: 'Delta',
+    european: false,
     on: true,
     livery: delta('DELTA'),
     fleet: { b738: 40, a320: 18, a321: 42, b763: 14, a359: 12 },
@@ -225,6 +230,7 @@ const ALL: readonly Airline[] = [
     id: 'dlc',
     name: 'Delta Connection',
     callsign: 'SkyWest',
+    european: false,
     on: true,
     livery: delta('DELTA CONNECTION', 0.82),
     fleet: { e175: 60, crj9: 40 },
@@ -234,6 +240,7 @@ const ALL: readonly Airline[] = [
     id: 'swa',
     name: 'Southwest Airlines',
     callsign: 'Southwest',
+    european: false,
     on: true,
     livery: paint(
       ['#2b47b0', '#2b47b0', '#2b47b0'],
@@ -267,6 +274,7 @@ const ALL: readonly Airline[] = [
     id: 'asa',
     name: 'Alaska Airlines',
     callsign: 'Alaska',
+    european: false,
     on: true,
     livery: alaska('Alaska', 0.82),
     fleet: { b738: 100, b789: 6 },
@@ -276,6 +284,7 @@ const ALL: readonly Airline[] = [
     id: 'asx',
     name: 'Alaska SkyWest',
     callsign: 'SkyWest',
+    european: false,
     on: true,
     livery: alaska('Alaska', 0.74),
     fleet: { e175: 100 },
@@ -285,6 +294,7 @@ const ALL: readonly Airline[] = [
     id: 'hal',
     name: 'Hawaiian Airlines',
     callsign: 'Hawaiian',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#5a2d82'],
@@ -331,6 +341,7 @@ const ALL: readonly Airline[] = [
     id: 'jbu',
     name: 'JetBlue',
     callsign: 'JetBlue',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, '#0033a0', '#0033a0'],
@@ -360,6 +371,7 @@ const ALL: readonly Airline[] = [
     id: 'fft',
     name: 'Frontier Airlines',
     callsign: 'Frontier Flight',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#00663a'],
@@ -388,6 +400,7 @@ const ALL: readonly Airline[] = [
     id: 'fdx',
     name: 'FedEx Express',
     callsign: 'FedEx',
+    european: false,
     on: true,
     cargo: true,
     livery: paint(
@@ -426,6 +439,7 @@ const ALL: readonly Airline[] = [
     id: 'ups',
     name: 'UPS Airlines',
     callsign: 'UPS',
+    european: false,
     on: true,
     cargo: true,
     livery: paint(
@@ -453,6 +467,7 @@ const ALL: readonly Airline[] = [
     id: 'aca',
     name: 'Air Canada',
     callsign: 'Air Canada',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#14161a'],
@@ -476,6 +491,7 @@ const ALL: readonly Airline[] = [
     id: 'amx',
     name: 'Aeromexico',
     callsign: 'Aeromexico',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, '#0b2343', '#0b2343'],
@@ -501,6 +517,7 @@ const ALL: readonly Airline[] = [
     id: 'baw',
     name: 'British Airways',
     callsign: 'Speedbird',
+    european: true,
     on: true,
     livery: paint(
       [WHITE, '#0a2350', '#0a2350'],
@@ -539,6 +556,7 @@ const ALL: readonly Airline[] = [
     id: 'vir',
     name: 'Virgin Atlantic',
     callsign: 'Virgin',
+    european: true,
     on: true,
     livery: paint(
       ['#eceaec', '#c8102e', '#c8102e'],
@@ -564,6 +582,7 @@ const ALL: readonly Airline[] = [
     id: 'afr',
     name: 'Air France',
     callsign: 'Air France',
+    european: true,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#002157'],
@@ -586,6 +605,7 @@ const ALL: readonly Airline[] = [
     id: 'klm',
     name: 'KLM',
     callsign: 'KLM',
+    european: true,
     on: true,
     livery: paint(
       ['#e9ecee', '#00a1de', '#00a1de'],
@@ -607,6 +627,7 @@ const ALL: readonly Airline[] = [
     id: 'dlh',
     name: 'Lufthansa',
     callsign: 'Lufthansa',
+    european: true,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#05164d'],
@@ -627,6 +648,7 @@ const ALL: readonly Airline[] = [
     id: 'swr',
     name: 'Swiss International Air Lines',
     callsign: 'Swiss',
+    european: true,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#d8232a'],
@@ -644,6 +666,7 @@ const ALL: readonly Airline[] = [
     id: 'ezy',
     name: 'easyJet',
     callsign: 'Easy',
+    european: true,
     on: true,
     livery: paint(
       [WHITE, '#ff6600', '#ff6600'],
@@ -657,6 +680,7 @@ const ALL: readonly Airline[] = [
     id: 'uae',
     name: 'Emirates',
     callsign: 'Emirates',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#d71921'],
@@ -678,6 +702,7 @@ const ALL: readonly Airline[] = [
     id: 'sia',
     name: 'Singapore Airlines',
     callsign: 'Singapore',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#0c1f4a'],
@@ -698,6 +723,7 @@ const ALL: readonly Airline[] = [
     id: 'cpa',
     name: 'Cathay Pacific',
     callsign: 'Cathay',
+    european: false,
     on: true,
     livery: paint(
       ['#eef1ef', '#eef1ef', '#006564'],
@@ -715,6 +741,7 @@ const ALL: readonly Airline[] = [
     id: 'eva',
     name: 'EVA Air',
     callsign: 'EVA',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#00623b'],
@@ -741,6 +768,7 @@ const ALL: readonly Airline[] = [
     id: 'jal',
     name: 'Japan Airlines',
     callsign: 'Japan Air',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, WHITE],
@@ -773,6 +801,7 @@ const ALL: readonly Airline[] = [
     id: 'ana',
     name: 'All Nippon Airways',
     callsign: 'All Nippon',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#13448f'],
@@ -800,6 +829,7 @@ const ALL: readonly Airline[] = [
     id: 'kal',
     name: 'Korean Air',
     callsign: 'Korean Air',
+    european: false,
     on: true,
     livery: paint(
       ['#e8ecef', '#8cc3e0', '#8cc3e0'],
@@ -824,6 +854,7 @@ const ALL: readonly Airline[] = [
     id: 'qfa',
     name: 'Qantas',
     callsign: 'Qantas',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#d9141e'],
@@ -844,6 +875,7 @@ const ALL: readonly Airline[] = [
     id: 'anz',
     name: 'Air New Zealand',
     callsign: 'New Zealand',
+    european: false,
     on: true,
     livery: paint(
       [WHITE, WHITE, '#121417'],

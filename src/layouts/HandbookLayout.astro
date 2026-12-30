@@ -13,6 +13,7 @@ const CHAPTERS = [
   ['controls/', 'Controls'],
   ['aircraft/', 'The Cardinal'],
   ['cockpit/', 'Cockpit and radios'],
+  ['radio/', 'Radio'],
   ['how-it-works/', 'How things work'],
 ].map(([path, name]) => ({ href: `${base}handbook/${path}`, name: name! }));
 const here = CHAPTERS.findIndex((c) => c.href === Astro.url.pathname);

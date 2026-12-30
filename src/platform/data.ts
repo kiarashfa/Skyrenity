@@ -108,3 +108,7 @@ export async function openAssets(name: string): Promise<(folder: string) => File
   void sweep(name, valid).catch(() => {});
   return (folder) => (file) => address + (files[`${folder}/${file}`] ?? `${folder}/${file}`);
 }
+
+/** Published files carry a mark in their names; one without it is not in the table of its pack. */
+export const isMissing = (pack: string, url: string): boolean =>
+  packPlace(pack).index !== 'index.json' && !/\.[0-9a-f]{10}\.\w+$/.test(url);

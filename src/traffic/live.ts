@@ -34,6 +34,36 @@ export interface Player {
   up: number;
   speed: number;
 }
+/** The moments of a flight that are heard on the radio. Times of the flight's clock, s. */
+export interface FlightTimes {
+  id: number;
+  carrier: number;
+  craft: string;
+  heavy: boolean;
+  what: FlightNews['what'];
+  end: string;
+  taxi: number | null;
+  takeoff: number | null;
+  touch: number | null;
+  /** When it has left the runway after its landing. */
+  left: number | null;
+  doing: Doing;
+  /** Where it is now, in the space of the airport. */
+  pose: Pose | null;
+}
+
+/** A runway taken by somebody, with the time when it is where other runways cross. */
+export interface RunwayUse {
+  id: number;
+  runway: number;
+  end: string;
+  kind: 'land' | 'leave' | 'cross';
+  from: number;
+  to: number;
+  over: readonly [number, number];
+  touch: number | null;
+  craft: string;
+}
 /** About as large as the player's aircraft. */
 const OWN: Craft = CRAFT['high']!;
 
@@ -67,13 +97,15 @@ class Ground {
   private readonly cos: number;
   readonly heading: number;
   readonly ends: End[];
+  readonly ways: Ways;
   constructor(readonly file: FieldFile) {
     const [lat, lon, heading] = file.at as [number, number, number];
     this.frame = new LocalFrame({ lat: lat * DEG, lon: lon * DEG, height: 0 });
     this.heading = heading * DEG;
     this.sin = Math.sin(this.heading);
     this.cos = Math.cos(this.heading);
-    this.ends = new Ways(file).ends;
+    this.ways = new Ways(file);
+    this.ends = this.ways.ends;
   }
   locate(g: Geo): { x: number; y: number } {
     const v = this.frame.toLocal({ lat: g.lat, lon: g.lon, height: 0 });
@@ -123,6 +155,12 @@ export class LiveTraffic {
     }
   }
 
+  /** An airport's network, and the player in its flat space. */
+  field(ident: string): { ways: Ways; locate: (g: Geo) => { x: number; y: number }; axis: number } {
+    const g = this.grounds.get(ident)!;
+    return { ways: g.ways, locate: (p) => g.locate(p), axis: g.heading };
+  }
+
   /** Aircraft of the airport's file that have left their stand. */
   gone(ident: string, time: number): Set<number> {
     const out = new Set<number>();
@@ -145,6 +183,68 @@ export class LiveTraffic {
   private seen = -Infinity;
   /** Flights that went around since the last look; the planner has to know. */
   readonly broken: { ident: string; id: number }[] = [];
+
+  /** Time that a controller keeps free on a runway for the player. */
+  mine: { field: string; runway: number; from: number; to: number } | null = null;
+
+  /** Who needs the runways of an airport from now on, late ones at their true time. */
+  uses(ident: string, time: number): RunwayUse[] {
+    return (this.known.get(ident) ?? []).flatMap((k) => {
+      if (k.around && time >= k.around.time) return [];
+      const start = k.plan.start + this.markAt(k, time).lag;
+      const { news, plan, end } = k;
+      return news.gates.flatMap((g) => {
+        if (start + g.until < time) return [];
+        // Somebody who is held up does not come soon, however short its way is.
+        if (g.kind !== 'land' && k.pace < 0.5 && start + g.at > time + 3) return [];
+        const runway = g.kind === 'cross' ? Math.log2(g.mask & -g.mask) : end.runway;
+        const over = [start + g.over[0], start + g.over[1]] as const;
+        const times = { from: start + g.at, to: start + g.until, over };
+        const touch = g.kind === 'land' ? start + news.touch! : null;
+        const { id } = news;
+        return [
+          { id, runway, end: end.name, kind: g.kind, ...times, touch, craft: plan.craft.name },
+        ];
+      });
+    });
+  }
+
+  /** Everybody at an airport who has begun or will soon begin to move. */
+  flights(ident: string, time: number): FlightTimes[] {
+    return (this.known.get(ident) ?? []).flatMap((k) => {
+      const { news, plan, end } = k;
+      const { lag } = this.markAt(k, time);
+      const start = plan.start + lag;
+      if (time > plan.end + lag + 5 || time < start - 5) return [];
+      const gate = (kind: string) => news.gates.find((g) => g.kind === kind);
+      const [go, land] = [gate('leave'), gate('land')];
+      const out = news.doing.find((d) => d.what === 'taxi out');
+      const gone = !!k.around && time >= k.around.time;
+      const p = this.onPlan(k, time);
+      return [
+        {
+          ...{ id: news.id, carrier: news.carrier, craft: plan.craft.name, what: news.what },
+          ...{ heavy: plan.craft.place === 4, end: end.name, doing: p.plan.whatAt(p.t) },
+          taxi: out ? start + out.from : null,
+          takeoff: go ? start + go.at : null,
+          touch: news.touch === null || gone ? null : start + news.touch,
+          left: land && !gone ? start + land.until : null,
+          pose: time >= k.plan.start ? p.plan.at(p.t) : null,
+        },
+      ];
+    });
+  }
+
+  /** Stands of an airport that are not free. */
+  taken(ident: string, time: number): Set<number> {
+    const { ways } = this.grounds.get(ident)!;
+    const out = new Set(ways.stands.flatMap((s, k) => (s.craft >= 0 ? [k] : [])));
+    for (const { news, plan } of this.known.get(ident) ?? []) {
+      if (news.from >= 0 && plan.start <= time) out.delete(news.from);
+    }
+    for (const { news } of this.known.get(ident) ?? []) if (news.rest) out.add(news.to);
+    return out;
+  }
 
   /** Lets everybody give way to the player and to those who are late. Call it as time goes on. */
   step(time: number, player: Player): void {
@@ -211,7 +311,8 @@ export class LiveTraffic {
       let stop = false;
       let rise = 0;
       if (pose.up < 1) {
-        stop = this.blocked(a, active, own, player) || this.shut(a, active, ground, own, player);
+        stop =
+          this.blocked(a, active, own, player) || this.shut(a, active, ground, own, player, time);
       } else if (near) {
         if (this.mustGoAround(a, active, ground, own, player)) {
           k.around = { time, plan: goAround(k.plan, a.t, time, k.end) };
@@ -278,11 +379,18 @@ export class LiveTraffic {
     ground: Ground,
     own: Shape,
     player: Player,
+    time: number,
   ): boolean {
     const second = a.t - a.k.plan.start;
-    const gate = a.k.news.gates.find((g) => second >= g.at - 4 && second < g.at + 1.5);
+    const gate = a.k.news.gates.find(
+      (g) => g.kind !== 'land' && second >= g.at - 4 && second < g.at + 1.5,
+    );
     if (!gate) return false;
     const last = gate.until - gate.at;
+    const { mine } = this;
+    if (mine?.field === a.k.news.ident && (gate.mask >> mine.runway) & 1) {
+      if (time < mine.to && time + last > mine.from) return true;
+    }
     return ground.ends.some((e) => {
       if (!((gate.mask >> e.runway) & 1)) return false;
       if (uses(e, own, player.up, player.speed, player.heading, ground.heading, last)) return true;

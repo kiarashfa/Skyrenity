@@ -48,6 +48,8 @@ export interface Airline {
   name: string;
   /** Name on the radio. */
   callsign: string;
+  /** Its pilots speak British English on the radio. */
+  european: boolean;
   on: boolean;
   /** Its aircraft carry freight: no windows along the cabin. */
   cargo?: boolean;

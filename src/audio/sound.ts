@@ -8,10 +8,11 @@ import workletAddress from './worklet.ts?worker&url';
 export class Sound {
   /** For looking at the sound, on the test page. */
   readonly analyser: AnalyserNode;
-  private readonly context: AudioContext;
+  readonly context: AudioContext;
   private node: AudioWorkletNode | null = null;
   private ended = false;
   private volume = 0;
+  private quiet = 1;
 
   private constructor() {
     this.context = new AudioContext({ latencyHint: 'balanced' });
@@ -86,7 +87,15 @@ export class Sound {
   /** 0 to 1, as the ear counts it: half sounds about half as loud. */
   setVolume(volume: number): void {
     this.volume = volume;
-    this.send({ volume: volume ** 2 });
+    this.send({ volume: (volume * this.quiet) ** 2 });
+  }
+
+  /** Everything but voices becomes softer while somebody speaks. */
+  duck(on: boolean): void {
+    const quiet = on ? 0.72 : 1;
+    if (quiet === this.quiet) return;
+    this.quiet = quiet;
+    this.setVolume(this.volume);
   }
 
   get state(): { running: boolean; rate: number; delayMs: number } {

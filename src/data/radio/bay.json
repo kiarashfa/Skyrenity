@@ -1,0 +1,215 @@
+{
+ "date": "24_Dec_2026",
+ "fields": [
+  {
+   "ident": "KSFO",
+   "name": "San Francisco",
+   "call": "San Francisco",
+   "towered": true,
+   "weather": 118850,
+   "ground": {
+    "": 121800
+   },
+   "tower": {
+    "": 120500
+   },
+   "common": null,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 135100
+   }
+  },
+  {
+   "ident": "KSQL",
+   "name": "San Carlos",
+   "call": "San Carlos",
+   "towered": true,
+   "weather": 125900,
+   "ground": {
+    "": 118025
+   },
+   "tower": {
+    "": 119000
+   },
+   "common": 119000,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 133950
+   }
+  },
+  {
+   "ident": "KHAF",
+   "name": "Half Moon Bay",
+   "call": "Half Moon Bay",
+   "towered": false,
+   "weather": 127275,
+   "ground": {},
+   "tower": {},
+   "common": 122800,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 135100
+   }
+  },
+  {
+   "ident": "KOAK",
+   "name": "Oakland",
+   "call": "Oakland",
+   "towered": true,
+   "weather": 133775,
+   "ground": {
+    "12/30": 121750,
+    "10L/28R, 10R/28L, 15/33": 121900
+   },
+   "tower": {
+    "10L/28R, 10R/28L, 15/33": 118300,
+    "12/30": 127200
+   },
+   "common": null,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 135100
+   }
+  },
+  {
+   "ident": "KSJC",
+   "name": "San Jose",
+   "call": "San Jose",
+   "towered": true,
+   "weather": 126950,
+   "ground": {
+    "": 121700
+   },
+   "tower": {
+    "": 124000
+   },
+   "common": 124000,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 120100
+   }
+  },
+  {
+   "ident": "KPAO",
+   "name": "Palo Alto",
+   "call": "Palo Alto",
+   "towered": true,
+   "weather": 135275,
+   "ground": {
+    "": 125000
+   },
+   "tower": {
+    "": 118600
+   },
+   "common": 118600,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 121300
+   }
+  },
+  {
+   "ident": "KHWD",
+   "name": "Hayward",
+   "call": "Hayward",
+   "towered": true,
+   "weather": 126700,
+   "ground": {
+    "": 121400
+   },
+   "tower": {
+    "": 120200
+   },
+   "common": 120200,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 124400
+   }
+  },
+  {
+   "ident": "KNUQ",
+   "name": "Moffett Field",
+   "call": "Moffett",
+   "towered": true,
+   "weather": 124175,
+   "ground": {
+    "": 121850
+   },
+   "tower": {
+    "": 119550
+   },
+   "common": 119550,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 120100
+   }
+  },
+  {
+   "ident": "KLVK",
+   "name": "Livermore",
+   "call": "Livermore",
+   "towered": true,
+   "weather": 119650,
+   "ground": {
+    "": 121600
+   },
+   "tower": {
+    "": 118100
+   },
+   "common": 118100,
+   "area": {
+    "call": "NorCal Approach",
+    "khz": 123850
+   }
+  },
+  {
+   "ident": "KCCR",
+   "name": "Concord",
+   "call": "Concord",
+   "towered": true,
+   "weather": 124700,
+   "ground": {
+    "": 121900
+   },
+   "tower": {
+    "": 119700
+   },
+   "common": 119700,
+   "area": {
+    "call": "Travis Approach",
+    "khz": 119900
+   }
+  },
+  {
+   "ident": "KDVO",
+   "name": "Novato",
+   "call": "Novato",
+   "towered": false,
+   "weather": 120675,
+   "ground": {},
+   "tower": {},
+   "common": 123075,
+   "area": {
+    "call": "Oakland Center",
+    "khz": 127800
+   }
+  },
+  {
+   "ident": "KAPC",
+   "name": "Napa",
+   "call": "Napa",
+   "towered": true,
+   "weather": 124050,
+   "ground": {
+    "": 121700
+   },
+   "tower": {
+    "": 118700
+   },
+   "common": 118700,
+   "area": {
+    "call": "Oakland Center",
+    "khz": 127800
+   }
+  }
+ ]
+}

@@ -23,6 +23,7 @@ export const KEYS: Rows = [
   ['9', 'Tablet with map and route'],
   ['U', 'Natural or cinematic look'],
   ['O', 'Sound on, off'],
+  ['Enter', 'Radio: what you can say now, then a number'],
   ['M, K', 'Mark a moment, save the flight'],
   ['I', 'Measurements'],
 ];
@@ -62,6 +63,6 @@ export const PAD: Rows = [
   ['Pad up, down', 'Trim the nose'],
   ['Pad left, right', 'Flaps up, flaps down'],
   ['Bottom button', 'Brakes'],
-  ['Top, left button', 'Change the view, mark a moment'],
+  ['Top, left button', 'Change the view, open the radio'],
   ['Press left stick', 'Hand for the controls in the cockpit'],
 ];

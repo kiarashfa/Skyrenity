@@ -1,7 +1,7 @@
 import type { PaintScheme, SeamLine, SheetLines } from '../../render/aircraft/paint.ts';
 
 /** Three letters after the digits: a mark like this is never given out, so it belongs to nobody. */
-const MARK = 'N77SKY';
+export const MARK = 'N77SKY';
 
 /** White with a wide blue belly that rises into the tail. */
 const pacific: PaintScheme = {

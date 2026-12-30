@@ -71,6 +71,18 @@ After a change only the parts from there on have to run: `--from roads`, for exa
 - **More processes are not always faster.** The buildings of the Bay took 4 minutes with four and 7 minutes with eight that filled the memory.
 - Measure a new or changed part once and write its need into `NEEDS` in `region.py`.
 
+## Voices on the radio
+
+All that can be said is listed by the site itself, spoken once by each reader, checked by a speech recognizer and packed into one file per reader. After a change of the phrases, airlines or airports only what is new is spoken.
+
+```sh
+node scripts/pipeline/radio-words.ts <words.json>
+python scripts/pipeline/voices/record.py --words <words.json> --model <Kokoro> --sounds <phonemizer> --listen <tinyasr> --out <takes>
+python scripts/pipeline/voices/pack.py --takes <takes> --words <words.json> --out <built>/assets-core/voices
+```
+
+Needed as well: `onnxruntime`, `ffmpeg` with `libopus`, [Kokoro-82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (`model.onnx` and `voices`), the npm package `phonemizer`, and tinyasr with its English model. Nine readers take about two hours; it can be stopped at any time.
+
 ## 4. Look at it
 
 Numbers do not show a road that ends in the air. Before publishing, look at every airport, every large bridge, some freeway junctions, harbors and shores, and at a hundred places by chance from 60 to 500 m above the ground.

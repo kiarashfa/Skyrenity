@@ -105,6 +105,7 @@
   import Over from './Over.svelte';
   import Pause from './Pause.svelte';
   import Photo from './Photo.svelte';
+  import Radio from './Radio.svelte';
   import Replay from './Replay.svelte';
   import PicturePicker from './Picture.svelte';
   import Pins from './Pins.svelte';
@@ -165,7 +166,7 @@
   let paint = $state<string>(CARDINAL_PAINT[0]!.id);
   let weather = $state<WeatherChoice>(readChoice(null));
   let view = $state<ViewSettings>(readView(null, false));
-  let sound = $state<SoundSettings>({ on: true, volume: 0.7 });
+  let sound = $state<SoundSettings>({ on: true, volume: 0.7, radio: true });
   let part = $state<SetupPart>('from');
   let over = $state<string | null>(null);
   /** A flight that came with a link or a file, until something else is planned. */
@@ -243,6 +244,9 @@
   let fresh = $state(false);
   /** The sky of this flight came from the weather service. */
   let credited = $state(false);
+  /** Layout of the radio. */
+  const radioLook = (new URLSearchParams(globalThis.location?.search).get('radio') ?? 'dock') as
+    'dock' | 'side' | 'unit';
   let effects = $state.raw<Effects | null>(null);
   let map = $state<boolean | null>(null);
   let levers = $state<boolean | null>(null);
@@ -1702,6 +1706,7 @@
     }
     if (screen !== 'flight' || ended) return;
     if (e.code === 'Escape' && changing) openWeather(false);
+    else if (e.code === 'Escape' && hud?.radio?.open && !paused) simulator?.openRadio(false);
     else if (e.code === 'Escape' && tabletOn && !paused) simulator?.showTabletOutside(false);
     else if (e.code === 'Escape' && !paused && !simulator?.leaning) {
       document.exitPointerLock?.();
@@ -1717,6 +1722,12 @@
     if (e.code === 'Enter' && newLanding && !asked && !changing) {
       e.preventDefault();
       return void openDebrief();
+    }
+    // On a button Enter presses that one.
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !changing && hud?.radio) {
+      if (e.target instanceof HTMLButtonElement) e.target.blur();
+      e.preventDefault();
+      return simulator?.openRadio();
     }
     if (e.code === 'KeyJ') openWeather(!changing);
     if (e.code === 'KeyU') {
@@ -2246,6 +2257,15 @@
           onswitch={(emergency) => simulator?.switchChecklist(emergency)}
           onshow={(part) => simulator?.show(part)}
           onclose={() => simulator?.showChecklist(false)}
+        />
+      {/if}
+      {#if hud.radio && !paused && !ended && !changing && !newLanding}
+        <Radio
+          radio={hud.radio}
+          hands={hud.hands}
+          look={radioLook}
+          ontoggle={() => simulator?.openRadio()}
+          onsay={(k) => simulator?.sayRadio(k)}
         />
       {/if}
       {#if hud.stations}

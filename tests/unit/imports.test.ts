@@ -10,12 +10,13 @@ const allowed: Record<string, string[]> = {
   sim: [],
   world: ['sim/math'],
   traffic: ['sim', 'world'],
+  radio: ['sim', 'world', 'traffic'],
   game: ['sim', 'world', 'traffic'],
   render: ['world', 'sim/math'],
-  audio: ['sim/math'],
+  audio: ['sim/math', 'radio'],
   camera: ['sim/math', 'world'],
   input: [],
-  data: ['sim', 'game', 'traffic', 'render/aircraft', 'render/cockpit', 'audio'],
+  data: ['sim', 'game', 'traffic', 'radio', 'render/aircraft', 'render/cockpit', 'audio'],
 };
 
 function files(dir: string): string[] {

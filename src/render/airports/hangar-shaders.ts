@@ -171,5 +171,6 @@ void main() {
     color = vec4(c + base * lamps, 1.0);
     return;
   }
-  color = vec4(onApron(base, n, dir, gloss, up, vLand) + glow, 1.0);
+  // Light in the rooms does not shine on the roofs above them.
+  color = vec4(onApron(base, n, dir, gloss, kind == ${ROOF} ? 1000.0 : up, vLand) + glow, 1.0);
 }`;

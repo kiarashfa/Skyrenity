@@ -6,11 +6,11 @@ import {
   type LampIndex,
   type LampSquare,
   lampsOn,
-  MAST,
   readFieldLamps,
   readLamps,
   RED,
 } from '../../world/lamps.ts';
+import { lightAt, type Lights, mastPools, POOL, SHADE, SPOT } from '../../world/apron-light.ts';
 import type { Listed } from '../../world/lists.ts';
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT } from '../glsl.ts';
 import { LAMP_KEYS, LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
@@ -21,6 +21,10 @@ import {
   FIELD_LAMP_VERTEX,
   FIELD_STREAK_VERTEX,
   LAMP_POINT_VERTEX,
+  FIELD_SHADE_FRAGMENT,
+  FIELD_SHADE_VERTEX,
+  FLOOD_POINT_VERTEX,
+  MAST_POOL_FRAGMENT,
   MAST_POOL_VERTEX,
   POOL_FRAGMENT,
   POOL_VERTEX,
@@ -49,6 +53,14 @@ const MOST_POSTS = 1400;
 const POST_MOVE = 40;
 /** Lamps of airports are loaded this close and let go beyond the second distance, m. */
 const FIELD = 30_000;
+/** Places around the camera at which the light of an apron is asked for, m. */
+const AROUND = [
+  [0, 0],
+  [28, 0],
+  [-28, 0],
+  [0, 28],
+  [0, -28],
+] as const;
 const FIELD_LEAVE = 36_000;
 const AGAIN = 10_000;
 /** Brightest light of an avenue for an eye that is used to the night. */
@@ -79,6 +91,11 @@ interface FieldPart extends Square {
   /** The same lamps in wet pavement. */
   wet: THREE.Mesh | null;
   pool: THREE.Mesh | null;
+  ident: string;
+  /** Floodlights, doors and shades: what is drawn into the maps, and the lamps themselves. */
+  more: { flat: THREE.Mesh[]; points: THREE.Points | null; pools: readonly number[] } | null;
+  /** Pools of its masts, as in `Lights`. */
+  masts: number[];
 }
 
 /** A map of light that is being drawn. */
@@ -117,6 +134,8 @@ export class Lamps {
   private readonly amount = { value: 0.7 };
   private readonly poolMaterial: THREE.ShaderMaterial;
   private readonly mastMaterial: THREE.ShaderMaterial;
+  private readonly shadeMaterial: THREE.ShaderMaterial;
+  private readonly floodMaterial: THREE.ShaderMaterial;
   private readonly pointMaterial: THREE.ShaderMaterial;
   private readonly fieldMaterial: THREE.ShaderMaterial;
   private readonly streakMaterial: THREE.ShaderMaterial;
@@ -180,7 +199,9 @@ export class Lamps {
       });
     const map = { uMapView: this.view, uLit: this.lit };
     this.poolMaterial = material(POOL_VERTEX, POOL_FRAGMENT, map, true);
-    this.mastMaterial = material(MAST_POOL_VERTEX, POOL_FRAGMENT, map, true);
+    this.mastMaterial = material(MAST_POOL_VERTEX, MAST_POOL_FRAGMENT, map, true);
+    this.shadeMaterial = material(FIELD_SHADE_VERTEX, FIELD_SHADE_FRAGMENT, map, true);
+    this.floodMaterial = material(FLOOD_POINT_VERTEX, SPARK_FRAGMENT, own);
     this.pointMaterial = material(LAMP_POINT_VERTEX, SPARK_FRAGMENT, {
       ...own,
       uSpark: this.some,
@@ -250,6 +271,9 @@ export class Lamps {
         side: 0,
         place: new THREE.Vector3(),
         turn: new THREE.Quaternion(),
+        ident: e.ident,
+        more: null,
+        masts: [],
         url: folder + e.lamps,
         bytes: e.lampsBytes ?? 0,
         state: 'idle',
@@ -262,7 +286,8 @@ export class Lamps {
 
   get later(): THREE.Material[] {
     const own = [this.pointMaterial, this.fieldMaterial, this.streakMaterial, ...this.traffic];
-    return [...own, this.wetMaterial, this.poolMaterial, this.mastMaterial, this.postMaterial];
+    const flat = [this.poolMaterial, this.mastMaterial, this.shadeMaterial];
+    return [...own, ...flat, this.wetMaterial, this.floodMaterial, this.postMaterial];
   }
 
   get settled(): boolean {
@@ -296,6 +321,12 @@ export class Lamps {
     }
     if (everything || this.count % 10 === 0) this.choose(at, on, everything ? 8 : 2);
     this.count++;
+    for (const { more, place, turn } of this.fields) {
+      if (!more?.points) continue;
+      more.points.position.set(place.x - at.x, place.y - at.y, place.z - at.z);
+      more.points.quaternion.copy(turn);
+      more.points.visible = on;
+    }
     for (const p of [...this.parts, ...this.fields]) {
       if (p.state !== 'here') continue;
       const o = isTown(p) ? p.group : p.points!;
@@ -315,6 +346,7 @@ export class Lamps {
         this.over.value < 250 &&
         o.position.length() < 6000;
     }
+    if (this.count % 6 === 0) this.apron = on ? this.lookDown(at) : 0;
     this.setPosts(at);
     if (on) this.drawMaps(renderer, at, everything);
     else this.stale.fill(false);
@@ -328,6 +360,26 @@ export class Lamps {
    * drawn for the first time, and would stand still for that when night falls.
    */
   rehearsal = false;
+
+  /** Light of an airport's lamps on the ground around the camera, as long as it is low; 1 in the middle of an apron. */
+  apron = 0;
+  private lookDown(at: Vec3): number {
+    const low = 1 - THREE.MathUtils.smoothstep(this.over.value, 25, 160);
+    if (low <= 0) return 0;
+    let sum = 0;
+    const [v, turn] = [new THREE.Vector3(), new THREE.Quaternion()];
+    for (const p of this.fields) {
+      if (!p.masts.length && !p.more) continue;
+      v.set(at.x - p.place.x, at.y - p.place.y, at.z - p.place.z);
+      if (v.length() > 6000) continue;
+      v.applyQuaternion(turn.copy(p.turn).invert());
+      // Not only right below: what is seen counts, too.
+      for (const [e, s] of AROUND)
+        for (const list of [p.masts, p.more?.pools ?? []])
+          sum += lightAt(list, v.x + e, v.z + s) / AROUND.length;
+    }
+    return Math.min(1, sum / 0.9) * low * this.lit.value;
+  }
 
   /** How bright lamps are for an eye that is used to the hour. */
   private light(at: Vec3, above: number, pixels: number, hour: number): void {
@@ -606,22 +658,69 @@ export class Lamps {
     p.wet = new THREE.Mesh(wet, this.wetMaterial);
     p.wet.frustumCulled = false;
     this.add(this.group, p.wet, 22);
-    const [at, pool]: [number[], number[]] = [[], []];
-    for (let k = 0; k < n; k++) {
-      if (looks[8 * k] !== MAST) continue;
-      const high = looks[8 * k + 4]!;
-      at.push(places[3 * k]!, places[3 * k + 1]! - high, places[3 * k + 2]!);
-      pool.push(high > 15 ? 100 : 46, high > 15 ? 0.95 : 0.7);
-    }
-    if (!at.length) return;
-    const f = this.instanced([
-      ['aLamp', new THREE.InstancedBufferAttribute(Float32Array.from(at), 3)],
-      ['aPool', new THREE.InstancedBufferAttribute(Float32Array.from(pool), 2)],
+    p.masts = mastPools({ places, looks });
+    if (p.masts.length) p.pool = this.pools(p.masts);
+  }
+
+  /** Pools of light, as in `Lights`. */
+  private pools(list: number[]): THREE.Mesh {
+    const all = new THREE.InstancedInterleavedBuffer(Float32Array.from(list), POOL);
+    const part = (size: number, from: number) =>
+      new THREE.InterleavedBufferAttribute(all, size, from) as unknown as THREE.BufferAttribute;
+    const g = this.instanced([
+      ['aLamp', part(3, 0)],
+      ['aPool', part(4, 3)],
+      ['aKind', part(2, 7)],
     ]);
-    f.instanceCount = pool.length / 2;
-    p.pool = new THREE.Mesh(f, this.mastMaterial);
-    p.pool.frustumCulled = false;
-    this.mapScene.add(p.pool);
+    g.instanceCount = list.length / POOL;
+    const m = new THREE.Mesh(g, this.mastMaterial);
+    m.frustumCulled = false;
+    this.mapScene.add(m);
+    return m;
+  }
+
+  /** Lights of an airport besides its masts, or none when it is let go. They may come at any time. */
+  furnish(ident: string, lights: Lights | null): void {
+    const p = this.fields.find((q) => q.ident === ident);
+    if (!p) return;
+    this.strip(p);
+    if (lights) {
+      const flat: THREE.Mesh[] = [];
+      if (lights.pools.length) flat.push(this.pools(lights.pools));
+      /** Lists of numbers that belong together, taken apart. */
+      const shape = (list: number[], each: number, name: string) => {
+        const all = new THREE.InterleavedBuffer(Float32Array.from(list), each);
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.InterleavedBufferAttribute(all, 3, 0));
+        g.setAttribute(name, new THREE.InterleavedBufferAttribute(all, each - 3, 3));
+        return g;
+      };
+      if (lights.shades.length) {
+        const m = new THREE.Mesh(shape(lights.shades, SHADE, 'aDark'), this.shadeMaterial);
+        m.frustumCulled = false;
+        this.mapScene.add(m);
+        flat.push(m);
+      }
+      let points: THREE.Points | null = null;
+      if (lights.spots.length) {
+        points = new THREE.Points(shape(lights.spots, SPOT, 'aGlow'), this.floodMaterial);
+        points.geometry.computeBoundingSphere();
+        this.add(this.group, points, 33);
+      }
+      p.more = { flat, points, pools: lights.pools };
+    }
+    this.stale[0] = this.stale[1] = true;
+  }
+  private strip(p: FieldPart): void {
+    for (const m of p.more?.flat ?? []) {
+      this.mapScene.remove(m);
+      m.geometry.dispose();
+    }
+    if (p.more?.points) {
+      this.group.remove(p.more.points);
+      p.more.points.geometry.dispose();
+    }
+    p.more = null;
   }
 
   /**
@@ -660,7 +759,7 @@ export class Lamps {
         Math.round(at.z / texel) * texel,
       );
       const pools = [...this.parts, ...this.fields].filter((p) => {
-        if (!p.pool) return false;
+        if (!p.pool && (isTown(p) || !p.more?.flat.length)) return false;
         const reach = SIZES[k] / 2 + (isTown(p) ? p.side * 0.5 : 2500) + 60;
         const [dx, dz] = [Math.abs(p.place.x - middle.x), Math.abs(p.place.z - middle.y)];
         return dx < reach && dz < reach;
@@ -676,7 +775,7 @@ export class Lamps {
       const steps: MapJob['steps'] = [];
       let room = 0;
       for (const p of pools) {
-        const n = (p.pool!.geometry as THREE.InstancedBufferGeometry).instanceCount;
+        const n = (p.pool?.geometry as THREE.InstancedBufferGeometry)?.instanceCount ?? 0;
         if (room < n || !steps.length) {
           steps.push({ pools: [], stripe: -1 });
           room = 24_000;
@@ -699,10 +798,12 @@ export class Lamps {
       for (const o of this.mapScene.children) o.visible = false;
       for (const p of step.pools) {
         // It may have been let go since the job began.
-        if (!p.pool) continue;
-        p.pool.position.copy(p.place);
-        p.pool.quaternion.copy(p.turn);
-        p.pool.visible = true;
+        for (const m of [p.pool, ...(isTown(p) ? [] : (p.more?.flat ?? []))]) {
+          if (!m) continue;
+          m.position.copy(p.place);
+          m.quaternion.copy(p.turn);
+          m.visible = true;
+        }
       }
       target.scissorTest = false;
       if (step.stripe >= 0 && job.next) {
@@ -804,6 +905,7 @@ export class Lamps {
 
   dispose(): void {
     for (const p of [...this.parts, ...this.fields]) if (p.state === 'here') this.drop(p);
+    for (const p of this.fields) this.strip(p);
     this.posts.geometry.dispose();
     for (const m of this.later) m.dispose();
     this.glow.dispose();

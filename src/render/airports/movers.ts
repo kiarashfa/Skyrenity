@@ -116,7 +116,7 @@ void main() {
     if (s > 0.0 && s < 1.0) hidden = max(hidden, step(uFin4.x, x) * step(x, mix(uFin4.y, mix(uFin4.x, uFin4.y, 0.3), s)));
   }
   vec3 sun = uSunColor * max(uSunDir.y, 0.0) * landLight(vLand).x * cloudShadow(vPos);
-  vec3 sky = uAmbientUp + vec3(1.0e-4);
+  vec3 sky = uAmbientUp + lampLight(vPos, 0.0) + vec3(1.0e-4);
   vec3 left = (sky + sun * (1.0 - hidden)) / (sky + sun);
   // Below it hardly any sky is seen either.
   float under = max(smoothstep(uHull.z * 1.9, 0.0, abs(vGround.y)) * smoothstep(uHull.y, uHull.y * 0.7, vGround.x) * smoothstep(uHull.x, uHull.x * 0.8, vGround.x), 0.0);

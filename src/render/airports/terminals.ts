@@ -525,6 +525,10 @@ export class Terminals {
     this.fields.set(field.ident, { field, gates });
   }
 
+  known(ident: string): { field: TerminalField; gates: readonly Gate[] } | undefined {
+    return this.fields.get(ident);
+  }
+
   /** All terminals of an airport in one mesh, in the space of what stands there. */
   of(ident: string): THREE.Mesh | null {
     const found = this.fields.get(ident);

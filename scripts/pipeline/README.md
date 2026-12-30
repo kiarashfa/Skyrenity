@@ -85,7 +85,7 @@ The bridge itself comes from a free model of [tevy.dev](https://tevy.dev) (CC0):
 node scripts/pipeline/bridge.mjs <folder of the model> <built>/assets-core/airports
 ```
 
-Vehicles, small gear and people around the gates come from free models of the same place, cones, belt loaders and power units from shapes of our own:
+Vehicles, small gear and people around the gates come from free models of the same place, cones, belt loaders, power units and light towers from shapes of our own:
 
 ```sh
 node scripts/pipeline/gear.mjs <folder of the models> <built>/assets-core/gear
@@ -95,7 +95,7 @@ Where the vehicles wait is chosen once for each gate, so that they get to every 
 
 ```sh
 npx rolldown scripts/pipeline/yards.ts --platform node --file <yards.mjs>
-node <yards.mjs> <around.json> <built>/assets-core/aircraft/parked/index.json <part.json> <airport> [part/parts]
+node <yards.mjs> <around.json> <built>/assets-core/aircraft/parked/index.json <part.json> <airport> <part/parts> <built>/<region>/airports/<airport>.<hash>.lamps
 node <yards.mjs> <around.json> <built>/assets-core/aircraft/parked/index.json src/data/terminals/yards.json join <part.json>...
 ```
 

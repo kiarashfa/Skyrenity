@@ -27,6 +27,8 @@ import { castMaterial } from '../scene-shadow.ts';
 import { stack } from '../trees/trees.ts';
 import type { Visit } from './bridges.ts';
 import {
+  GEAR_BEAM_FRAGMENT,
+  GEAR_BEAM_VERTEX,
   GEAR_FRAGMENT,
   GEAR_SHADE_FRAGMENT,
   GEAR_SHADE_VERTEX,
@@ -183,6 +185,7 @@ export interface Crew {
   piles: Map<Gear, Pile[]>;
   people: Pile[];
   shade: Pile;
+  beams: Pile;
   posts: Post[];
   /** Height of the ground at a place of the airport, m above the sea. */
   ground: (x: number, y: number) => number;
@@ -209,13 +212,14 @@ export class Service {
   readonly cast: THREE.ShaderMaterial;
   readonly crowd: THREE.ShaderMaterial;
   readonly shade: THREE.ShaderMaterial;
+  readonly beam: THREE.ShaderMaterial;
   readonly stats = { gear: 0, people: 0, moving: 0, unplanned: 0 };
   private shapes: GearShapes | null = null;
   private readonly fields = new Map<string, Known>();
   private readonly pictures: THREE.IUniform<THREE.Texture | null> = { value: null };
   private readonly moves: THREE.IUniform<THREE.Texture | null> = { value: null };
 
-  constructor(uniforms: Record<string, THREE.IUniform>) {
+  constructor(private readonly uniforms: Record<string, THREE.IUniform>) {
     const own = { ...uniforms, uPictures: this.pictures, uMoves: this.moves };
     const make = (vertexShader: string, fragmentShader: string) =>
       new THREE.ShaderMaterial({
@@ -226,10 +230,12 @@ export class Service {
     this.crowd = make(PERSON_VERTEX, PERSON_FRAGMENT);
     this.cast = castMaterial(GEAR_VERTEX, own);
     this.shade = shadeMaterial(GEAR_SHADE_VERTEX, GEAR_SHADE_FRAGMENT, own);
+    this.beam = shadeMaterial(GEAR_BEAM_VERTEX, GEAR_BEAM_FRAGMENT, own);
+    this.beam.blendSrc = this.beam.blendDst = THREE.OneFactor;
   }
 
   get later(): THREE.Material[] {
-    return [this.material, this.crowd, this.shade];
+    return [this.material, this.crowd, this.shade, this.beam];
   }
 
   use(
@@ -285,6 +291,18 @@ export class Service {
     return made;
   }
 
+  /** Where the mobile light towers of an airport stand, with the ground there, m above the sea. */
+  towers(ident: string): { x: number; y: number; turn: number; ground: number }[] {
+    const found = this.fields.get(ident);
+    if (!found?.yard) return [];
+    const { yard, file, ground } = found;
+    return yard.gates.flatMap((g) =>
+      slotsOf(file!, g.stand)
+        .filter((s) => s.unit === 'tower')
+        .map(({ x, y, turn }) => ({ x, y, turn, ground: ground(x, y) })),
+    );
+  }
+
   of(ident: string): Crew | null {
     const found = this.fields.get(ident);
     const { shapes } = this;
@@ -320,6 +338,8 @@ export class Service {
     const size = new THREE.InstancedBufferAttribute(new Float32Array(4 * MOST), 4);
     shade.mesh.geometry.setAttribute('aSize', size.setUsage(THREE.DynamicDrawUsage));
     shade.mesh.renderOrder = 21;
+    const beams = pile(shadeShape([]), MOST, this.beam);
+    beams.mesh.renderOrder = 22;
     const { heading, up, yard, file, ground, nooks } = found;
     const [sin, cos] = [Math.sin(heading), Math.cos(heading)];
     const never = { time: NaN, kind: -1, came: 0, goes: 0, work: null, moves: false };
@@ -340,11 +360,12 @@ export class Service {
       posts.push(post(gate, { slots: [], around: null, fixed: { things, work } }));
     });
     return {
-      meshes: [...[...piles.values()].flat(), ...people, shade].map((p) => p.mesh),
+      meshes: [...[...piles.values()].flat(), ...people, shade, beams].map((p) => p.mesh),
       ...{
         piles,
         people,
         shade,
+        beams,
         posts,
         ground,
         heading,
@@ -370,9 +391,10 @@ export class Service {
   ): void {
     const { stats } = this;
     const { ground } = c;
+    this.night = this.uniforms['uLampPower']!.value > 0;
     Object.assign(stats, { gear: 0, people: 0, moving: 0, unplanned: 0 });
     const near: Post[] = [];
-    const all = [...[...c.piles.values()].flat(), ...c.people, c.shade];
+    const all = [...[...c.piles.values()].flat(), ...c.people, c.shade, c.beams];
     const [sin, cos] = [Math.sin(c.heading), Math.cos(c.heading)];
     // Now and then the ground is looked at anew.
     if (c.posts.length) {
@@ -506,6 +528,7 @@ export class Service {
     if (way < SHADED) c.stirred = true;
   }
 
+  private night = false;
   private lay(c: Crew, t: Thing, eye: THREE.Vector3): void {
     const { east, up, south } = t;
     const way = Math.hypot(east - eye.x, eye.y - up, south - eye.z);
@@ -522,10 +545,14 @@ export class Service {
     const own = t.gear === 'tractor' || t.gear === 'cart' || t.gear === 'stairs';
     const paint = (own ? Math.floor(t.luck * 8) : 0) + (t.moves ? 8 : 0);
     p.state.setXYZW(k, t.lift, t.rolled, t.bend, paint);
-    if (t.moves && way < SHADED) {
-      const box = this.shapes!.shapes.get(t.gear)!.box;
-      this.darken(c, east, up, south, heading, box, DENSE[t.gear] ?? 0.95);
-    }
+    // By day the shadow maps know what stands still; lamps throw no shadows in them.
+    if (way > SHADED || small || !(t.moves || this.night)) return;
+    const box = this.shapes!.shapes.get(t.gear)!.box;
+    this.darken(c, east, up, south, heading, box, DENSE[t.gear] ?? 0.95);
+    if (!this.night || !t.moves || t.gear === 'cart' || c.beams.count >= MOST) return;
+    const n = c.beams.count++;
+    c.beams.spot.setXYZW(n, east, up, south, heading);
+    c.beams.state.setXYZW(n, box[5]!, 0, 0, 0);
   }
 
   private darken(
@@ -585,7 +612,7 @@ export class Service {
   }
 
   dispose(): void {
-    for (const m of [this.material, this.cast, this.crowd, this.shade]) m.dispose();
+    for (const m of [this.material, this.cast, this.crowd, this.shade, this.beam]) m.dispose();
     this.shapes?.pictures.dispose();
     this.shapes?.moves.dispose();
   }

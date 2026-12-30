@@ -27,19 +27,29 @@ uniform vec3 uWindows;
 /** Landing light of the own aircraft: place from the camera and strength, direction. */
 uniform vec4 uBeamAt;
 uniform vec3 uBeamWay;
-vec3 lampLight(vec3 p, float up) {
-  if (uLampPower <= 0.0 || up > 13.0) return vec3(0.0);
+/** Light in the maps, and in the last channel what things on an apron hold back from the ground below them. */
+vec4 lampMap(vec3 p) {
   vec2 q = (p.xz - uLampAt.xy) / uLampSize.x;
   vec2 r = (p.xz - uLampAt.zw) / uLampSize.y;
   float edge = max(abs(q.x), abs(q.y));
   float rim = max(abs(r.x), abs(r.y));
-  vec3 c = vec3(0.0);
-  if (edge < 0.49) c = textureLod(uLampMap, vec3(q + 0.5, uLampLayer.x), 0.0).rgb;
+  vec4 c = vec4(0.0);
+  if (edge < 0.49) c = textureLod(uLampMap, vec3(q + 0.5, uLampLayer.x), 0.0);
   if (edge > 0.42 && rim < 0.49) {
-    vec3 far = textureLod(uLampMap, vec3(r + 0.5, uLampLayer.y), 0.0).rgb * (1.0 - smoothstep(0.40, 0.49, rim));
+    vec4 far = textureLod(uLampMap, vec3(r + 0.5, uLampLayer.y), 0.0) * (1.0 - smoothstep(0.40, 0.49, rim));
     c = mix(c, far, smoothstep(0.42, 0.49, edge));
   }
-  return c * 2.0 * uLampPower * (1.0 - smoothstep(4.0, 13.0, up));
+  return c;
+}
+vec3 lampLight(vec3 p, float up) {
+  if (uLampPower <= 0.0 || up > 13.0) return vec3(0.0);
+  return lampMap(p).rgb * 2.0 * uLampPower * (1.0 - smoothstep(4.0, 13.0, up));
+}
+/** The same for the ground, which lies in the shade of what stands on it. */
+vec3 lampGround(vec3 p) {
+  if (uLampPower <= 0.0) return vec3(0.0);
+  vec4 c = lampMap(p);
+  return c.rgb * 2.0 * uLampPower * (1.0 - 0.8 * min(c.a, 1.0));
 }
 vec3 beamLight(vec3 p, vec3 n) {
   if (uBeamAt.w <= 0.0) return vec3(0.0);

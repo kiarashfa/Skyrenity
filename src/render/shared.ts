@@ -53,6 +53,8 @@ export function createShared() {
     uEye: u(1),
     /** How bright a view should look on average after the exposure. */
     uKey: u(0.2),
+    /** How brightly the lamps of an airport light the ground around the camera, 0 to 1. */
+    uApron: u(0),
     /** From 0 by day to 1 when only moon and stars are left. */
     uNight: u(0),
     /** Light of lamps from above, and where its two maps lie; see lamps/shaders.ts. */

@@ -632,6 +632,37 @@ vehicle(
   vehicle('power', 110, [s, s]);
 }
 
+// A mobile tower with four lamps for dark places.
+{
+  const s = new Shape();
+  s.box([0, 0.5, -0.1], [1.1, 0.95, 1.7], YELLOW);
+  s.box([0, 1.45, -0.1], [1.16, 0.06, 1.76], DARK);
+  s.box([0, 0.4, 0], [1.2, 0.1, 2.3], DARK);
+  for (const x of [-1, 1]) {
+    for (let k = 0; k < 5; k++) s.box([x * 0.555, 0.72 + k * 0.1, -0.35], [0.02, 0.05, 0.8], DARK);
+    s.box([x * 0.555, 0.7, 0.45], [0.02, 0.6, 0.5], [206, 150, 24, PAINT]);
+    s.wheel(x * 0.72, -0.1, 0.32, 0.2);
+    // Feet to both sides.
+    for (const z of [-0.95, 0.95]) {
+      s.bar([x * 0.4, 0.46, z], [x * 1.05, 0.46, z], 0.035, STEEL, 0, [0, 0], 0.035, 6);
+      s.bar([x * 1.02, 0.02, z], [x * 1.02, 0.62, z], 0.03, STEEL, 0, [0, 0], 0.03, 6);
+      s.box([x * 1.02, 0, z], [0.2, 0.03, 0.2], STEEL);
+    }
+  }
+  s.bar([0, 0.42, 1.1], [0, 0.36, 2.05], 0.04, STEEL, 0, [0, 0], 0.04, 8);
+  // The mast in three parts, and its lamps, which look ahead and down.
+  s.bar([0, 0.5, 0.86], [0, 3, 0.86], 0.075, STEEL, 0, [0, 0], 0.075, 8);
+  s.bar([0, 3, 0.86], [0, 5.2, 0.86], 0.058, STEEL, 0, [0, 0], 0.058, 8);
+  s.bar([0, 5.2, 0.86], [0, 7.1, 0.86], 0.042, STEEL, 0, [0, 0], 0.042, 8);
+  s.bar([-0.8, 7.1, 0.86], [0.8, 7.1, 0.86], 0.035, STEEL, 0, [0, 0], 0.035, 8);
+  for (const x of [-0.62, 0.62])
+    for (const y of [6.86, 7.24]) {
+      s.box([x, y, 0.96], [0.42, 0.28, 0.12], DARK);
+      s.box([x, y + 0.03, 1.025], [0.36, 0.22, 0.02], LOOK.lamp);
+    }
+  vehicle('tower', 90, [s, s]);
+}
+
 {
   const s = new Shape();
   const orange = [236, 84, 22, PAINT];

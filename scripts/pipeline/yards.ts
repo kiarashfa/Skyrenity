@@ -1,7 +1,7 @@
 /**
  * Chooses where vehicles wait at the gates of large airports:
  *   npx rolldown scripts/pipeline/yards.ts --platform node --file <yards.mjs>
- *   node <yards.mjs> <around.json> <parked/index.json> <out.json> <airport> [part/parts]
+ *   node <yards.mjs> <around.json> <parked/index.json> <out.json> <airport> <part/parts> <airport.lamps>
  *   node <yards.mjs> <around.json> <parked/index.json> src/data/terminals/yards.json join <out.json>...
  * `around.json` has the outlines of all buildings close to gates, see terminals.py. A place is good when the
  * vehicle gets from there to every usual type of aircraft and back without touching anything.
@@ -9,6 +9,13 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { Ways } from '../../src/traffic/ways.ts';
 import type { ParkedKind } from '../../src/world/airfields.ts';
+import {
+  lightAt,
+  type Lights,
+  mastPools,
+  noLights,
+  terminalLights,
+} from '../../src/world/apron-light.ts';
 import { planBridges, ROOM } from '../../src/world/bridges.ts';
 import {
   fromStand,
@@ -18,19 +25,22 @@ import {
   mayWait,
   planJobs,
   type Slot,
+  STANDS,
   Surroundings,
   type Unit,
   UNITS,
   type Yard,
   type YardFile,
 } from '../../src/world/service.ts';
+import { readFieldLamps } from '../../src/world/lamps.ts';
 import { corners, type Gate, type TerminalField } from '../../src/world/terminals.ts';
 
-const [around, parked, out, ident, share] = process.argv.slice(2) as [
+const [around, parked, out, ident, share, lamps] = process.argv.slice(2) as [
   string,
   string,
   string,
   string,
+  string?,
   string?,
 ];
 const [part, parts] = (share ?? '1/1').split('/').map(Number) as [number, number];
@@ -80,6 +90,25 @@ const WISHES: [Unit, number][] = [
   ['belt', 0.45],
 ];
 
+/** Light of masts and terminals; towers stand where there is less than some. */
+const DARK = 0.32;
+const own: Lights = noLights();
+terminalLights(field, gates, own);
+const file = readFileSync(lamps!);
+own.pools.push(
+  ...mastPools(
+    await readFieldLamps(
+      file.buffer.slice(file.byteOffset, file.byteOffset + file.length) as ArrayBuffer,
+    ),
+  ),
+);
+const heading = (field.at[2] * Math.PI) / 180;
+const lightOn = (x: number, y: number) =>
+  lightAt(
+    own.pools,
+    x * Math.sin(heading) - y * Math.cos(heading),
+    -(x * Math.cos(heading) + y * Math.sin(heading)),
+  );
 const result: YardFile['gates'] = {};
 const count: Record<string, [number, number, number]> = {};
 for (const [place, gate] of gates.entries()) {
@@ -93,6 +122,8 @@ for (const [place, gate] of gates.entries()) {
   const wishes = [...WISHES];
   // Stairs come where no bridge does.
   if (!near.own.length) wishes.unshift(['stairs', 1]);
+  const nose = fromStand(gate, 6, 0);
+  if (lightOn(nose.x, nose.y) < DARK) wishes.unshift(['tower', 1]);
   wishes.forEach(([unit, likely], w) => {
     if (luck(gate.stand, w + 300) > likely) return;
     const carts = unit === 'train' ? 2 + Math.floor(luck(gate.stand, w + 320) * 2.6) : 0;
@@ -106,14 +137,18 @@ for (const [place, gate] of gates.entries()) {
           n++;
           const lean = (luck(gate.stand * 97 + w, n) - 0.5) * 0.12;
           const s: Slot = { unit, carts, ...fromStand(gate, u, v, turn * Math.PI + lean) };
+          // Its lamps look at the aircraft.
+          if (unit === 'tower') s.turn = Math.atan2(gate.y - s.y, gate.x - s.x);
           const cost =
-            unit === 'power'
-              ? Math.abs(u - room.nose + 5) + Math.abs(v + room.half + 3.5)
-              : unit === 'stairs'
-                ? (v < 0 ? 30 : 0) + Math.abs(u - room.nose)
-                : unit === 'tug'
-                  ? Math.abs(u - room.nose - 4) + Math.abs(v) * 0.6
-                  : Math.abs(u - room.nose + 4) * 0.6 + Math.abs(v + 11) * 0.5;
+            unit === 'tower'
+              ? Math.abs(u - room.nose - 2) + Math.abs(Math.abs(v) - room.span * 0.75) * 0.5
+              : unit === 'power'
+                ? Math.abs(u - room.nose + 5) + Math.abs(v + room.half + 3.5)
+                : unit === 'stairs'
+                  ? (v < 0 ? 30 : 0) + Math.abs(u - room.nose)
+                  : unit === 'tug'
+                    ? Math.abs(u - room.nose - 4) + Math.abs(v) * 0.6
+                    : Math.abs(u - room.nose + 4) * 0.6 + Math.abs(v + 11) * 0.5;
           options.push({ s, cost: cost + luck(gate.stand * 131 + w, n + 9e4) * 9 });
         }
       }
@@ -123,7 +158,7 @@ for (const [place, gate] of gates.entries()) {
     let tried = 0;
     for (const { s } of options) {
       if (!near.open(s.x, s.y) || !mayWait(near, s, slots)) continue;
-      if (unit === 'power') {
+      if (STANDS.has(unit)) {
         best = { s, many: 3, plans: plans.map((p) => [...p, null]) };
         break;
       }
@@ -139,7 +174,7 @@ for (const [place, gate] of gates.entries()) {
     if (!best) return;
     c[1]++;
     c[2] += best.many / types.length;
-    if (unit !== 'power' && !best.many) {
+    if (!STANDS.has(unit) && !best.many) {
       // Somebody who can never work here only stands around, at some gates, when all others have a place.
       if (luck(gate.stand, w + 340) < 0.45) idle.push(best.s);
       return;

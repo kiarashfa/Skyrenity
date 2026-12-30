@@ -4,6 +4,7 @@ import { DEG, type Geo, type LocalFrame, type Vec3 } from '../../sim/math/geo.ts
 import {
   type Airfield,
   fillPlaces,
+  type Parked,
   type ParkedKind,
   PLACES,
   readAirfield,
@@ -29,6 +30,15 @@ import type { Gate, TerminalField } from '../../world/terminals.ts';
 import { type Bridge, planBridges } from '../../world/bridges.ts';
 import type { Yard, YardFile } from '../../world/service.ts';
 import { Bridges, type Fleet, type Visit } from './bridges.ts';
+import {
+  hangarLights,
+  layShade,
+  type Lights,
+  noLights,
+  shadeOf,
+  terminalLights,
+  towerLights,
+} from '../../world/apron-light.ts';
 import { airfieldLife, type HangarField } from '../../world/hangars.ts';
 import { Hangars } from './hangars.ts';
 import { type Crew, type GearShapes, Service } from './gear.ts';
@@ -108,6 +118,8 @@ interface Place extends Square {
   hangars: THREE.Mesh | null;
   bridges: Fleet | null;
   crew: Crew | null;
+  /** Aircraft of its file and in its hangars. */
+  aircraft: readonly Parked[];
   /** Type of each aircraft of its file. */
   types: Map<number, number>;
   socks: THREE.Mesh | null;
@@ -129,6 +141,8 @@ export class Airfields {
   readonly group = new THREE.Group();
   readonly stats = { aircraft: 0, waiting: 0 };
   onDraw: () => void = () => {};
+  /** Tells which lights an airport has besides its masts; none when it is let go. */
+  onLights: (ident: string, lights: Lights | null) => void = () => {};
   private readonly places: Place[] = [];
   private readonly solid: THREE.ShaderMaterial;
   private readonly parked: THREE.ShaderMaterial[];
@@ -257,6 +271,7 @@ export class Airfields {
         hangars: null,
         bridges: null,
         crew: null,
+        aircraft: [],
         types: new Map(),
         socks: null,
         header: null,
@@ -339,7 +354,9 @@ export class Airfields {
       attribute.setY(index, away ? DEEP : up);
       attribute.needsUpdate = true;
     }
-    if (changed && p.group.position.length() < SHADOWS) this.version++;
+    if (!changed) return;
+    if (p.group.position.length() < SHADOWS) this.version++;
+    this.shine(p);
   }
 
   private async bring(p: Place): Promise<void> {
@@ -381,6 +398,8 @@ export class Airfields {
     const aircraft = [...header.aircraft, ...this.hangars.aircraft(p.ident)];
     const all = fillPlaces({ ...header, aircraft }, this.kinds, this.airlines, p.ident);
     p.types = new Map(all.map((a) => [a.place, a.kind]));
+    p.aircraft = all;
+    this.shine(p);
     this.kinds.forEach((kind, k) => {
       const those = all.filter((a) => a.kind === k);
       if (!those.length) return;
@@ -443,12 +462,30 @@ export class Airfields {
     for (const p of this.places) if (p.state === 'here') this.raise(p);
   }
 
+  /** Lights on terminals, hangars and fuel points, and what the aircraft keep from the ground. */
+  private shine(p: Place): void {
+    const to = noLights();
+    const terminals = this.terminals.known(p.ident);
+    const hangars = this.hangars.known(p.ident);
+    if (terminals) terminalLights(terminals.field, terminals.gates, to);
+    if (terminals) towerLights(terminals.field.at[2], this.service.towers(p.ident), to);
+    if (hangars) hangarLights(hangars.field, hangars.hangars, to);
+    for (const a of p.aircraft) {
+      if (p.gone.has(a.place)) continue;
+      const shape = (this.shades[a.kind] ??= shadeOf(this.kinds[a.kind]!));
+      layShade(shape, a.spot, to);
+    }
+    this.onLights(p.ident, to);
+  }
+  private readonly shades: ReturnType<typeof shadeOf>[] = [];
+
   private raise(p: Place): void {
     if (p.terminals || p.crew) return;
     p.terminals = this.terminals.of(p.ident);
     if (p.terminals) p.terminals.userData['cast'] = this.solidCast;
     p.bridges = this.bridges.of(p.ident);
     p.crew = this.service.of(p.ident);
+    if (p.terminals) this.shine(p);
     const all = [p.terminals, ...(p.bridges?.meshes ?? []), ...(p.crew?.meshes ?? [])];
     for (const m of all) {
       if (!m) continue;
@@ -487,6 +524,7 @@ export class Airfields {
   }
 
   private drop(p: Place): void {
+    this.onLights(p.ident, null);
     this.group.remove(p.group);
     for (const o of p.group.children) (o as THREE.Mesh).geometry.dispose();
     const signs = p.terminals?.material as THREE.ShaderMaterial | undefined;
@@ -502,6 +540,7 @@ export class Airfields {
       hangars: null,
       bridges: null,
       crew: null,
+      aircraft: [],
       socks: null,
       header: null,
     });

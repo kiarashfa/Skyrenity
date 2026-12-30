@@ -13,19 +13,21 @@ export const GEAR = [
   'food',
   'belt',
   'power',
+  'tower',
   'cone',
   'chock',
 ] as const;
 export type Gear = (typeof GEAR)[number];
 
 /** Something with a place in the yard. A train is a tractor with its carts. */
-export const UNITS = ['power', 'tug', 'belt', 'train', 'fuel', 'food', 'stairs'] as const;
+export const UNITS = ['power', 'tug', 'belt', 'train', 'fuel', 'food', 'stairs', 'tower'] as const;
 export type Unit = (typeof UNITS)[number];
 
 /** Room from the middle ahead, behind and to each side, m; whether it is too high for a wing; its sharpest turn. */
 const SIZE: Readonly<
   Record<Unit, { ahead: number; behind: number; half: number; tall: boolean; radius: number }>
 > = {
+  tower: { ahead: 2.1, behind: 1.4, half: 1.1, tall: true, radius: 5 },
   power: { ahead: 2.4, behind: 1.5, half: 0.8, tall: false, radius: 5 },
   tug: { ahead: 7.9, behind: 3.4, half: 1.5, tall: true, radius: 5 },
   belt: { ahead: 4.1, behind: 3.6, half: 1.3, tall: false, radius: 4.4 },
@@ -38,6 +40,9 @@ const SIZE: Readonly<
 export const HITCH = 3.25;
 export const CART = 3.4;
 const trainLong = (carts: number) => HITCH + CART * (carts - 1) + 1.6;
+
+/** Those that never go to an aircraft. */
+export const STANDS: ReadonlySet<Unit> = new Set(['power', 'tower']);
 
 /** A place in the yard where a unit waits. */
 export interface Slot extends Spot {
@@ -388,6 +393,7 @@ function workplaces(unit: Unit, carts: number, g: Gate, c: CraftShape, chance: n
       return [fromStand(g, first, c.half + 4.15, -right)];
     case 'tug':
       return [fromStand(g, WHEEL[g.place]! + 7.9, 0, Math.PI)];
+    case 'tower':
     case 'power':
       return [];
   }
@@ -430,6 +436,7 @@ export const ROUND = 1500;
 /** When units of each kind set off and leave, s after the arrival. */
 const TIMES: Readonly<Record<Unit, readonly [number, number]>> = {
   power: [0, 0],
+  tower: [0, 0],
   stairs: [24, 1e9],
   belt: [48, 760],
   train: [88, 690],
@@ -527,7 +534,7 @@ export function mayWait(near: Surroundings, slot: Slot, others: readonly Slot[])
   const own = rectOf(slot);
   if (others.some((o) => meet(own, rectOf(o), 0.7))) return false;
   return rim(own).every(
-    ([x, y]) => !inWay(near.gate, x, y, slot.unit === 'power' ? 0.9 : 1.6) && near.free(x, y, 0.3),
+    ([x, y]) => !inWay(near.gate, x, y, STANDS.has(slot.unit) ? 0.9 : 1.6) && near.free(x, y, 0.3),
   );
 }
 
@@ -569,7 +576,7 @@ function* jobSteps(
       out[k] = j;
       continue;
     }
-    if (slot.unit === 'power') continue;
+    if (STANDS.has(slot.unit)) continue;
     const chance = luck(g.stand, k);
     const { radius, tall, ...size } = SIZE[slot.unit];
     const others = waiting.filter((_, i) => i !== k);
@@ -745,6 +752,7 @@ function* walkerSteps(
     const { half } = SIZE[unit];
     const spots: Record<Unit, [number, number, number][]> = {
       power: [[0.4, half + 0.8, 0.4]],
+      tower: [],
       tug: [[-1.5, half + 0.9, 0]],
       belt: [
         [-2.9, half + 0.6, -2.2],
@@ -945,6 +953,7 @@ export function momentOf(j: Job, time: number, came: number, goes: number, chanc
 /** How long a load takes to its height, s. */
 const RISES = 11;
 const PARTS: Readonly<Record<Exclude<Unit, 'train'>, Gear>> = {
+  tower: 'tower',
   ...{ power: 'power', tug: 'tug', belt: 'belt', fuel: 'fuel', food: 'food', stairs: 'stairs' },
 };
 /** How a load is carried while nobody needs it, m. */

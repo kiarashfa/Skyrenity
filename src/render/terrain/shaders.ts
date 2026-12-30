@@ -181,7 +181,7 @@ void main() {
   }
   float wet = uWeather.x * (1.0 - white);
   photo *= 1.0 - wet * mix(0.26, 0.42, paved);
-  vec3 lamps = lampLight(vPos, 0.0);
+  vec3 lamps = lampGround(vPos);
   vec3 c = photo * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * open + lamps + beamLight(vPos, n));
   if (wet > 0.0) {
     // Wet pavement mirrors the sky, puddles more than the rest; soil and plants hardly do.

@@ -233,11 +233,33 @@ void main() {
   bool person = vSize.y < 0.5;
   float hidden = blockShade(vAt, vSun, vec3(-vSize.z, person ? 0.0 : 0.25, vSize.x), vec3(vSize.z, vSize.w, vSize.y), person ? 0.22 : 0.8);
   vec3 sun = uSunColor * max(uSunDir.y, 0.0) * landLight(vLand).x * cloudShadow(vPos) * sceneShadow(vPos, vec3(0.0, 1.0, 0.0)) * smoothstep(0.02, 0.1, uSunDir.y);
-  vec3 sky = uAmbientUp + vec3(1.0e-4);
+  // Lamps around light the ground from all sides: below them the moon throws no shadow.
+  vec3 sky = uAmbientUp + lampLight(vPos, 0.0) + vec3(1.0e-4);
   vec3 left = (sky + sun * (1.0 - hidden)) / (sky + sun);
   // Below it hardly any sky is seen either.
   vec2 off = max(vec2(abs(vAt.x) - vSize.z, max(vAt.z - vSize.y, vSize.x - vAt.z)), 0.0);
   float under = smoothstep(person ? 0.3 : 0.45, 0.0, length(off));
   left *= 1.0 - (person ? 0.3 : 0.45) * under * (1.0 - 0.6 * hidden);
   color = vec4(left, 1.0);
+}`;
+
+/** Light of the headlamps on the ground before a vehicle, at night. */
+export const GEAR_BEAM_VERTEX = /* glsl */ `
+${GLSL_PLACE}
+out vec2 vAt;
+void main() {
+  vAt = vec2(position.x * 2.0 - 1.0, position.y);
+  vec3 p = vec3(vAt.x * (1.6 + 4.2 * position.y), 0.06, 1.2 + aState.x + position.y * 17.0);
+  gl_Position = projectionMatrix * viewMatrix * vec4((modelMatrix * vec4(aSpot.xyz + stand() * p, 1.0)).xyz, 1.0);
+}`;
+
+export const GEAR_BEAM_FRAGMENT = /* glsl */ `
+in vec2 vAt;
+out vec4 color;
+uniform float uLampPower;
+void main() {
+  // Two lobes that run into each other.
+  float side = min(abs(vAt.x - 0.28), abs(vAt.x + 0.28));
+  float f = smoothstep(0.72, 0.0, side) * smoothstep(0.0, 0.12, vAt.y) * (1.0 - vAt.y) * (1.0 - vAt.y);
+  color = vec4(vec3(1.0, 0.92, 0.78) * uLampPower * 0.30 * f, 0.0);
 }`;

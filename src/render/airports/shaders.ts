@@ -70,7 +70,10 @@ export const GLSL_ON_APRON = /* glsl */ `
 vec3 onApron(vec3 base, vec3 n, vec3 dir, float gloss, float up, vec2 at) {
   vec2 land = landLight(at);
   float sun = land.x * cloudShadow(vPos) * sceneShadow(vPos, n);
-  vec3 lamps = lampLight(vPos + vec3(n.x, 0.0, n.z) * 3.0, min(up, 9.0));
+  // Lamps of airports stand high; sides that look away from the light are darker.
+  vec3 lamps = lampLight(vPos + vec3(n.x, 0.0, n.z) * 6.0, up > 900.0 ? 20.0 : min(up * 0.35, 7.0));
+  // Roofs lie above most of the lamps.
+  lamps *= 1.0 - 0.7 * smoothstep(7.0, 10.0, up) * smoothstep(0.5, 0.8, n.y);
   vec3 c = base * (uSunColor * max(dot(n, uSunDir), 0.0) * sun + ambient(n) * land.y + lamps * (0.55 + 0.25 * n.y) + beamLight(vPos, n));
   // Light from the pavement below.
   vec3 floor_ = vec3(0.22) * (uSunColor * max(uSunDir.y, 0.0) * sun + uAmbientUp * 0.5 + lamps);

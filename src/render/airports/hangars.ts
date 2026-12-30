@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lampAt } from '../../world/apron-light.ts';
 import { triangulate } from '../../world/city.ts';
 import {
   type Door,
@@ -314,7 +315,7 @@ class Raiser {
     if (d.room && shared[0] === d) this.room(d, d.room, shared);
     this.sign(d, trim);
     // A lamp above the door.
-    if (d.luck < 0.45 || d.large)
+    if (lampAt(d))
       b.box(w, (from + to) / 2, 0.32, 0.34, 0.26, top + 0.34, top + 0.5, h.hall.floor, WHITE, LAMP);
   }
 

@@ -336,6 +336,7 @@ const ADAPT = /* glsl */ `
 out vec4 color;
 uniform sampler2D uBeforeEye;
 uniform float uKey;
+uniform float uApron;
 uniform float uExposure;
 /** Time since the last picture, s; below zero nothing earlier counts. */
 uniform float uPassed;
@@ -355,7 +356,9 @@ void main() {
     count += w;
   }
   float mean = count > 0.0 ? sum / count : 0.0;
-  float want = count > 4.0 ? clamp(pow(uKey / max(mean * mean, 1e-4), 0.8), 0.07, 1.5) : 1.0;
+  // Under the floodlights of an airport the eye is used to more light than out in the night.
+  float key = uKey * (1.0 + 1.9 * uApron);
+  float want = count > 4.0 ? clamp(pow(key / max(mean * mean, 1e-4), 0.8), 0.07, 1.5) : 1.0;
   float was = texelFetch(uBeforeEye, ivec2(0), 0).r;
   float follow = 1.0 - exp(-uPassed * (want < was ? 2.5 : 0.9));
   color = vec4(uPassed < 0.0 ? want : exp(mix(log(max(was, 1e-3)), log(want), follow)), mean * mean, 0.0, 1.0);
@@ -569,6 +572,7 @@ export class FinalPicture {
         'uNight',
         'uTrueSun',
         'uKey',
+        'uApron',
         'uTime',
         ...DEPTH_KEYS,
         ...HAZE_KEYS,

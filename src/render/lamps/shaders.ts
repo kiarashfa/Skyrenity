@@ -48,20 +48,75 @@ void main() {
   if (wide <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }`;
 
-/** The same for masts of airports: places are from the origin of the airport. */
+/** Lamps of airports: from warm to white. */
+const FIELD_TINT = /* glsl */ `
+vec3 fieldTint(float white) { return mix(vec3(1.0, 0.68, 0.38), vec3(1.0, 0.95, 0.88), white); }
+`;
+
+/** The same for masts, floodlights and doors of airports: places are from the origin of the airport. */
 export const MAST_POOL_VERTEX = /* glsl */ `
 in vec3 aLamp;
-/** Radius, m, and strength. */
-in vec2 aPool;
+/** Half length and half width, m; compass direction of the length, rad; strength. */
+in vec4 aPool;
+/** From warm to white; 1 for a room with walls. */
+in vec2 aKind;
 uniform vec3 uMapView;
 uniform float uLit;
 out vec2 vAt;
 flat out vec3 vLight;
+flat out float vRoom;
+${FIELD_TINT}
 void main() {
   vAt = position.xy;
-  vLight = vec3(1.0, 0.83, 0.60) * aPool.y * uLit * 0.5;
-  vec4 p = modelMatrix * vec4(aLamp + vec3(position.x, 0.0, position.y) * aPool.x, 1.0);
+  vRoom = aKind.y;
+  vLight = fieldTint(aKind.x) * aPool.w * uLit * 0.5;
+  vec2 d = vec2(sin(aPool.z), -cos(aPool.z));
+  vec2 o = d * position.x * aPool.x + vec2(-d.y, d.x) * position.y * aPool.y;
+  vec4 p = modelMatrix * vec4(aLamp + vec3(o.x, 0.0, o.y), 1.0);
   gl_Position = vec4((p.xz - uMapView.xy) / uMapView.z, 0.0, 1.0);
+}`;
+
+export const MAST_POOL_FRAGMENT = /* glsl */ `
+in vec2 vAt;
+flat in vec3 vLight;
+flat in float vRoom;
+out vec4 color;
+void main() {
+  float r = dot(vAt, vAt);
+  if (r > 1.0 && vRoom < 0.5) discard;
+  float f = 1.0 - r;
+  color = vec4(vLight * (vRoom > 0.5 ? 1.0 : f * f * (0.35 + 0.65 * f)), 0.0);
+}`;
+
+/** What stands on an apron keeps the light of lamps from the ground below it: the last channel of the map. */
+export const FIELD_SHADE_VERTEX = /* glsl */ `
+in float aDark;
+uniform vec3 uMapView;
+out float vDark;
+void main() {
+  vDark = aDark;
+  vec4 p = modelMatrix * vec4(position, 1.0);
+  gl_Position = vec4((p.xz - uMapView.xy) / uMapView.z, 0.0, 1.0);
+}`;
+export const FIELD_SHADE_FRAGMENT = /* glsl */ `
+in float vDark;
+out vec4 color;
+void main() { color = vec4(0.0, 0.0, 0.0, vDark); }`;
+
+/** Floodlights and lamps above doors, as they are seen themselves. */
+export const FLOOD_POINT_VERTEX = /* glsl */ `
+/** Strength, and from warm to white. */
+in vec2 aGlow;
+uniform float uLit;
+out vec3 vColor;
+${FIELD_TINT}
+${GLSL_SPARK}
+void main() {
+  vec3 p = (modelMatrix * vec4(position, 1.0)).xyz;
+  vec2 s = spark(length(p), 0.3, aGlow.x);
+  vColor = fieldTint(aGlow.y) * s.y * uLit;
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  gl_PointSize = s.x;
 }`;
 
 export const POOL_FRAGMENT = /* glsl */ `

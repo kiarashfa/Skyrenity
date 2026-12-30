@@ -440,6 +440,7 @@ export class WorldView {
     this.roads.onDraw = this.marks.onDraw = this.city.onDraw;
     this.scene.add(this.city.group, this.roads.group, this.marks.group);
     add('trees', 13, [...this.trees.models, this.trees.mesh], world);
+    this.airfields.onLights = (ident, lights) => this.lamps.furnish(ident, lights);
     this.airfields.onDraw = () => {
       if (this.shadow.drawing) return;
       this.timers.part('airport');
@@ -844,6 +845,7 @@ export class WorldView {
     lamps.over.value = Math.max(1, shot.eye.height - this.terrain.ground.at(lon, latToV(lat)));
     lamps.update(renderer, this.frame, eye, shot.eye.height, pixels, hour, everything);
     lamps.updateGlow(shot.eye);
+    s.uApron.value = lamps.apron;
     // The glow in the air grows and fades over a kilometer or two of flight.
     const near = lamps.town * Math.exp(-Math.max(0, shot.eye.height) / 6000);
     const step = everything || shot.cut ? 1 : 1 - Math.exp(-shot.dt / 4);

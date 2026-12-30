@@ -1,12 +1,11 @@
 import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_AIRLINER_PAINT } from '../aircraft/livery.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
-import { GLSL_ON_APRON } from './shaders.ts';
+import { GLSL_ON_APRON, GLSL_STAND } from './shaders.ts';
 
 export const AIRLINER_VERTEX = /* glsl */ `
 in vec4 aColor;
-/** Place from the origin of the airport and heading. */
-in vec4 aSpot;
+${GLSL_STAND}
 /** Layer of the livery, and 100 more for an aircraft that carries freight. */
 in float aPaint;
 uniform vec2 uLandEye;
@@ -24,22 +23,30 @@ flat out int vFreight;
 /** A number by chance for this aircraft. */
 flat out float vLuck;
 void main() {
-  float a = radians(aSpot.w);
-  // The model looks along x; heading 0 is north, which is the negative z axis.
-  vec3 ahead = vec3(sin(a), 0.0, -cos(a));
-  vec3 right = vec3(cos(a), 0.0, sin(a));
-  vec3 p = aSpot.xyz + ahead * position.x + vec3(0.0, position.y, 0.0) + right * position.z;
-  vPos = (modelMatrix * vec4(p, 1.0)).xyz;
-  vNormal = mat3(modelMatrix) * (ahead * normal.x + vec3(0.0, normal.y, 0.0) + right * normal.z);
+  mat3 own = stand();
+  vec3 at = position;
+#ifdef MOVING
+  // Wheels go up into the hull and are then not drawn.
+  if (int(aColor.a + 0.5) == 6) at.y += (1.0 - aState.z) * 2.4;
+#endif
+  vPos = (modelMatrix * vec4(aSpot.xyz + own * at, 1.0)).xyz;
+  vNormal = mat3(modelMatrix) * (own * normal);
   vColor = vec4(pow(aColor.rgb / 255.0, vec3(2.2)) * 0.9, aColor.a);
   vAt = position;
   int paint = int(aPaint + 0.5);
   vPaint = paint % 100;
   vFreight = paint / 100;
+#ifdef MOVING
+  vLuck = aState.w;
+#else
   vLuck = fract(sin(dot(aSpot.xz, vec2(12.9898, 78.233))) * 43758.5453);
+#endif
   vLand = uLandEye + vPos.xz * uLandMeter;
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
   if (length(vPos) > uFar) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+#ifdef MOVING
+  if (int(aColor.a + 0.5) == 6 && aState.z < 0.05) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+#endif
 }`;
 
 /** Most rows of windows, doors and exits over the wing that one type has. */
@@ -72,8 +79,6 @@ uniform float uExits[${MOST_EXITS}];
 /** Glass of the cockpit: foot and top in half heights of the hull, rear end in widths of it, kind. */
 uniform vec4 uEyes;
 uniform sampler2D uNoise;
-/** Paint: how much it mirrors, and how much of its age is seen. */
-uniform vec2 uFinish;
 /** Way to the edge of a box with round corners; negative inside. */
 float boxEdge(vec2 p, vec2 half_, float r) {
   vec2 q = abs(p) - half_ + r;
@@ -87,7 +92,7 @@ void main() {
   int part = int(vColor.a + 0.5);
   vec3 dx = dFdx(vAt), dy = dFdy(vAt);
   vec3 base = vColor.rgb;
-  float gloss = uFinish.x;
+  float gloss = 0.05;
   vec3 glow = vec3(0.0);
   if (part == 1) {
     base = hullPaint(vPaint, vAt, dx.xy, dy.xy);
@@ -132,18 +137,16 @@ void main() {
       joint = max(joint, clamp(0.5 + (0.03 - abs(boxEdge(p, vec2(1.75, uShape.y * 0.52), 0.12))) / fine, 0.0, 1.0) * min(1.0, 0.06 / fine));
     }
     base *= 1.0 - 0.62 * joint;
-    if (uFinish.y > 0.0) {
-      // Joints of the sheets around the hull and along it, fading before they get too fine.
-      float ring = abs(fract(vAt.x / 2.4) - 0.5) * 2.4;
-      float seam = min(abs(high_(up) - 0.42), min(abs(high_(up) + 0.12), abs(high_(up) + 0.58))) * uShape.y;
-      float sheets = max(clamp(0.5 + (0.008 - ring) / fine, 0.0, 1.0), clamp(0.5 + (0.008 - seam) / fine, 0.0, 1.0));
-      base *= 1.0 - 0.45 * uFinish.y * sheets * min(1.0, 0.03 / fine);
-      // Dirt that the wind draws back along the belly.
-      float streak = texture(uNoise, vec2(vAt.x * 0.012, vAt.y * 0.21 + vLuck * 7.0)).r;
-      float patches = texture(uNoise, vec2(vAt.x * 0.05 + vLuck, vAt.y * 0.06)).g;
-      float low = smoothstep(0.05, -0.95, high_(up));
-      base = mix(base, base * vec3(0.60, 0.56, 0.50), uFinish.y * clamp(low * (0.30 + 2.0 * streak * patches) + 0.16 * streak * patches, 0.0, 0.8));
-    }
+    // Joints of the sheets around the hull and along it, fading before they get too fine.
+    float ring = abs(fract(vAt.x / 2.4) - 0.5) * 2.4;
+    float seam = min(abs(high_(up) - 0.42), min(abs(high_(up) + 0.12), abs(high_(up) + 0.58))) * uShape.y;
+    float sheets = max(clamp(0.5 + (0.008 - ring) / fine, 0.0, 1.0), clamp(0.5 + (0.008 - seam) / fine, 0.0, 1.0));
+    base *= 1.0 - 0.45 * sheets * min(1.0, 0.03 / fine);
+    // Dirt that the wind draws back along the belly.
+    float streak = texture(uNoise, vec2(vAt.x * 0.012, vAt.y * 0.21 + vLuck * 7.0)).r;
+    float patches = texture(uNoise, vec2(vAt.x * 0.05 + vLuck, vAt.y * 0.06)).g;
+    float low = smoothstep(0.05, -0.95, high_(up));
+    base = mix(base, base * vec3(0.60, 0.56, 0.50), clamp(low * (0.30 + 2.0 * streak * patches) + 0.16 * streak * patches, 0.0, 0.8));
     // Glass of the cockpit runs around the nose, with posts between the panes.
     float back = (uNose - vAt.x) / uShape.y;
     float high = up / uShape.y;
@@ -183,12 +186,12 @@ void main() {
       glow = base * vec3(1.0, 0.92, 0.78) * uLampPower * 1.5 * (1.0 - 0.65 * at) * smoothstep(0.0, 0.12, at) * (1.0 - abs(n.y));
     }
   } else if (part == 2 || part == 3) base = plainPaint(vPaint, part == 3 ? 0.0 : 1.0);
-  else if (part == 4 && uFinish.y > 0.0) {
+  else if (part == 4) {
     // Wings: sheets across them, oil and rain drawn back.
     float fine = max(abs(dx.z) + abs(dy.z), 1.0e-4);
     float rib = abs(fract(vAt.z / 1.9) - 0.5) * 1.9;
-    base *= 1.0 - 0.22 * uFinish.y * clamp(0.5 + (0.010 - rib) / fine, 0.0, 1.0) * min(1.0, 0.03 / fine);
-    base *= 1.0 - 0.35 * uFinish.y * texture(uNoise, vec2(vAt.z * 0.14, vAt.x * 0.015 + vLuck)).b;
+    base *= 1.0 - 0.22 * clamp(0.5 + (0.010 - rib) / fine, 0.0, 1.0) * min(1.0, 0.03 / fine);
+    base *= 1.0 - 0.35 * texture(uNoise, vec2(vAt.z * 0.14, vAt.x * 0.015 + vLuck)).b;
   }
   color = vec4(onApron(base, n, dir, gloss, vAt.y, vLand) + glow, 1.0);
 }`;

@@ -23,6 +23,7 @@ import {
   MOST_ROWS,
 } from './airliner-shaders.ts';
 import { liveriesOf, liveryUniforms } from './liveries.ts';
+import { Movers } from './movers.ts';
 import { LAMP_FRAGMENT, LAMP_VERTEX, PARKED_FRAGMENT, PARKED_VERTEX } from './shaders.ts';
 import { Windsocks } from './windsocks.ts';
 
@@ -56,6 +57,9 @@ export async function loadParked(files: Files): Promise<ParkedShapes> {
 
 /** Added to the number of a livery when the aircraft has no windows. */
 const FREIGHT = 100;
+/** Height of an aircraft that is not drawn, m, and how near its missing shadow matters. */
+const DEEP = -20_000;
+const SHADOWS = 2500;
 /** Far away from any place on an aircraft. */
 const NOWHERE = -1e4;
 
@@ -82,6 +86,9 @@ function skinUniforms({ skin, body }: ParkedKind) {
 
 interface Place extends Square {
   ident: string;
+  /** Aircraft of its file: where each is drawn, and which have left. */
+  spots: Map<number, { attribute: THREE.InstancedBufferAttribute; index: number; up: number }>;
+  gone: Set<number>;
   bytes: number;
   url: string;
   state: 'idle' | 'asked' | 'here';
@@ -113,8 +120,7 @@ export class Airfields {
   private readonly faces: THREE.BufferAttribute;
   private readonly kinds: ParkedKind[];
   private readonly pictures: LiveryPictures;
-  /** Paint of airliners: how much it mirrors, and how much of its age is seen. */
-  readonly finish = { value: new THREE.Vector2(0.05, 1) };
+  readonly movers: Movers;
   private frame: LocalFrame | null = null;
   private count = 0;
 
@@ -155,7 +161,6 @@ export class Airfields {
             ...uniforms,
             ...skinUniforms(k),
             uLiveries: { value: this.pictures.texture },
-            uFinish: this.finish,
             uFar,
             uFin,
           },
@@ -195,10 +200,14 @@ export class Airfields {
       normal: whole.getAttribute('normal') as THREE.BufferAttribute,
       aColor: new THREE.BufferAttribute(new Uint8Array(shapes.mesh, 12 * n, 4 * n), 4),
     };
+    this.movers = new Movers(shared, ground, this.kinds, this.corners, this.faces, this.parked);
+    this.movers.onDraw = () => this.onDraw();
     for (const e of entries) {
       if (!e.things) continue;
       this.places.push({
         ident: e.ident,
+        spots: new Map(),
+        gone: new Set(),
         middle: { lat: e.lat * DEG, lon: e.lon * DEG, height: 0 },
         side: 0,
         place: new THREE.Vector3(),
@@ -220,7 +229,8 @@ export class Airfields {
     const kinds = [0, ...(airliner > 0 ? [airliner] : [])];
     const parked = kinds.flatMap((k) => [this.parked[k]!, this.parkedCast[k]!]);
     for (const m of parked) m.userData['normals'] = true;
-    return [this.solid, this.solidCast, ...parked, this.lamps, this.windsocks.material];
+    const standing = [this.solid, this.solidCast, ...parked, this.lamps, this.windsocks.material];
+    return [...standing, ...this.movers.later];
   }
 
   /** Everything the first picture needs has arrived. */
@@ -262,6 +272,23 @@ export class Airfields {
     }
   }
 
+  /** Leaves out the standing aircraft of an airport that have left, and shows them again after a look back. */
+  leave(ident: string, gone: ReadonlySet<number>): void {
+    const p = this.places.find((q) => q.ident === ident);
+    if (p?.state !== 'here') return;
+    let changed = false;
+    for (const [number, { attribute, index, up }] of p.spots) {
+      const away = gone.has(number);
+      if (away === p.gone.has(number)) continue;
+      changed = true;
+      if (away) p.gone.add(number);
+      else p.gone.delete(number);
+      attribute.setY(index, away ? DEEP : up);
+      attribute.needsUpdate = true;
+    }
+    if (changed && p.group.position.length() < SHADOWS) this.version++;
+  }
+
   private async bring(p: Place): Promise<void> {
     p.state = 'asked';
     try {
@@ -300,7 +327,9 @@ export class Airfields {
       i.setIndex(this.faces);
       i.setDrawRange(3 * kind.from, 3 * kind.triangles);
       const spots = Float32Array.from(those.flatMap((a) => a.spot));
-      i.setAttribute('aSpot', new THREE.InstancedBufferAttribute(spots, 4));
+      const attribute = new THREE.InstancedBufferAttribute(spots, 4);
+      i.setAttribute('aSpot', attribute);
+      those.forEach((a, index) => p.spots.set(a.place, { attribute, index, up: a.spot[1] }));
       const schemes = liveriesOf(kind.class).length;
       const paint = Float32Array.from(those, (a) =>
         a.carrier === undefined
@@ -332,6 +361,8 @@ export class Airfields {
     this.group.remove(p.group);
     for (const o of p.group.children) (o as THREE.Mesh).geometry.dispose();
     p.group.clear();
+    p.spots.clear();
+    p.gone.clear();
     Object.assign(p, { state: 'idle', things: null, socks: null, header: null });
   }
 
@@ -341,5 +372,6 @@ export class Airfields {
     for (const m of all) m.dispose();
     this.windsocks.dispose();
     this.pictures.dispose();
+    this.movers.dispose();
   }
 }

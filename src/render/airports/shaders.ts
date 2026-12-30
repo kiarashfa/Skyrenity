@@ -2,10 +2,41 @@ import { GLSL_CLOUD_SHADOW, GLSL_LIGHT, GLSL_SKY } from '../glsl.ts';
 import { GLSL_LAND } from '../terrain/land-shadow.ts';
 import { GLSL_LIVERY } from './liveries.ts';
 
-export const PARKED_VERTEX = /* glsl */ `
-in vec4 aColor;
+/** Where a corner of an aircraft is. Standing ones belong to an airport, moving ones are placed one by one. */
+export const GLSL_STAND = /* glsl */ `
+#ifdef MOVING
+/** Place from the camera and heading, rad. */
+in vec4 aSpot;
+/** Nose up and right wing down, rad; how far the wheels are out, 2 with turning propellers; a number by chance. */
+in vec4 aState;
+#else
 /** Place from the origin of the airport and heading. */
 in vec4 aSpot;
+#endif
+/** The model looks along x; heading 0 is north, which is the negative z axis. */
+mat3 stand() {
+#ifdef MOVING
+  float a = aSpot.w;
+#else
+  float a = radians(aSpot.w);
+#endif
+  vec3 ahead = vec3(sin(a), 0.0, -cos(a));
+  vec3 up = vec3(0.0, 1.0, 0.0);
+  vec3 right = vec3(cos(a), 0.0, sin(a));
+#ifdef MOVING
+  vec2 p = vec2(cos(aState.x), sin(aState.x));
+  vec2 b = vec2(cos(aState.y), sin(aState.y));
+  vec3 nose = ahead * p.x + up * p.y;
+  up = up * p.x - ahead * p.y;
+  return mat3(nose, up * b.x + right * b.y, right * b.x - up * b.y);
+#else
+  return mat3(ahead, up, right);
+#endif
+}`;
+
+export const PARKED_VERTEX = /* glsl */ `
+in vec4 aColor;
+${GLSL_STAND}
 /** Number of the paint scheme. */
 in float aPaint;
 uniform vec2 uLandEye;
@@ -19,20 +50,19 @@ out vec2 vAt;
 out vec2 vLand;
 flat out int vPaint;
 void main() {
-  float a = radians(aSpot.w);
-  // The model looks along x; heading 0 is north, which is the negative z axis.
-  vec3 ahead = vec3(sin(a), 0.0, -cos(a));
-  vec3 right = vec3(cos(a), 0.0, sin(a));
-  vec3 p = aSpot.xyz + ahead * position.x + vec3(0.0, position.y, 0.0) + right * position.z;
-  vPos = (modelMatrix * vec4(p, 1.0)).xyz;
-  vec3 n = ahead * normal.x + vec3(0.0, normal.y, 0.0) + right * normal.z;
-  vNormal = mat3(modelMatrix) * n;
+  mat3 own = stand();
+  vPos = (modelMatrix * vec4(aSpot.xyz + own * position, 1.0)).xyz;
+  vNormal = mat3(modelMatrix) * (own * normal);
   vColor = vec4(pow(aColor.rgb / 255.0, vec3(2.2)) * 0.9, aColor.a);
   vAt = position.xy;
   vPaint = int(aPaint + 0.5);
   vLand = uLandEye + vPos.xz * uLandMeter;
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
   if (length(vPos) > uFar) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+#ifdef MOVING
+  // Turning blades are drawn as a disk.
+  if (int(aColor.a + 0.5) == 8 && aState.z > 1.5) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+#endif
 }`;
 
 /** Light of sun, sky, lamps and pavement on painted metal. */
@@ -70,8 +100,9 @@ void main() {
   vec3 n = normalize(vNormal);
   if (dot(n, dir) > 0.0) n = -n;
   int part = int(vColor.a + 0.5);
-  vec3 base = part == 0 ? vColor.rgb : livery(vPaint, part, vAt);
-  float gloss = part == 0 && dot(vColor.rgb, vec3(1.0)) < 0.1 ? 0.09 : 0.045;
+  bool bare = part == 0 || part == 8;
+  vec3 base = bare ? vColor.rgb : livery(vPaint, part, vAt);
+  float gloss = bare && dot(vColor.rgb, vec3(1.0)) < 0.1 ? 0.09 : 0.045;
   color = vec4(onApron(base, n, dir, gloss, vAt.y, vLand), 1.0);
 }`;
 

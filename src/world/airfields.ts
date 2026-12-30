@@ -15,6 +15,13 @@ export interface ParkedKind {
   fin: [number, number, number, number];
   from: number;
   triangles: number;
+  /**
+   * From above, for the shadow of moving ones, m. Hull: nose, tail, half width, height. Wing and tailplane:
+   * front and depth at the root, the same at the tip, half span, height.
+   */
+  outline?: { hull: number[]; wing: number[]; tail: number[] };
+  /** Propellers: ahead, right, up and radius, m; how far they lean back, rad. */
+  props?: number[][];
   /** Only airliners: the code of the type, and what is drawn on its skin. */
   icao?: string;
   skin?: AirlinerSkin;
@@ -87,6 +94,8 @@ export async function readAirfield(buffer: ArrayBuffer): Promise<Airfield> {
 }
 
 export interface Parked {
+  /** Number in the file of the airport. */
+  place: number;
   kind: number;
   /** East, up, south and heading. */
   spot: [number, number, number, number];
@@ -123,7 +132,7 @@ export function fillPlaces(
       return often > 0 ? [{ carrier, fleet, often }] : [];
     });
   });
-  for (const [place, e, up, s, heading, chance] of header.aircraft) {
+  for (const [number, [place, e, up, s, heading, chance]] of header.aircraft.entries()) {
     const fitting = kinds.map((k, i) => ({ k, i })).filter(({ k }) => k.class === PLACES[place]);
     const share = (chance & 255) / 256;
     const visit = draw(visits[place]!, (v) => v.often, share);
@@ -135,7 +144,13 @@ export function fillPlaces(
     const on = WHEEL[place]! - one.k.wheel;
     const a = (heading * Math.PI) / 180;
     const spot: Parked['spot'] = [e + Math.sin(a) * on, up, s - Math.cos(a) * on, heading];
-    out.push({ kind: one.i, spot, chance: chance >> 8, ...(visit && { carrier: visit.carrier }) });
+    out.push({
+      place: number,
+      kind: one.i,
+      spot,
+      chance: chance >> 8,
+      ...(visit && { carrier: visit.carrier }),
+    });
   }
   return out;
 }

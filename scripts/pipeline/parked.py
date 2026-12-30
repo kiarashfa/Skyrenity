@@ -8,10 +8,10 @@ parked.mesh: for all kinds together first the corners, one kind of value after t
              meters from the ground below the middle of the wing (3 numbers of 4 bytes: ahead, up,
              right), color (4 bytes; the last one says what the paint of each aircraft changes: 0
              nothing, 1 the body, 2 fin and tips, 3 the engines, 4 wings; on airliners also 5 the fin, 6
-             wheels with their legs, 7 the fan), then the triangles (4 bytes for each corner).
+             wheels with their legs, 7 the fan; 8 the blades of a propeller), then the triangles (4 bytes for each corner).
 index.json:  for each kind its name, the class of place it stands on (airfield.py), how often it does,
              its size, place of the nose wheel, middle height and radius of the body, the box around
-             the fin (back, front, foot, top), and its part of the triangles. Airliners also have the code
+             the fin (back, front, foot, top), and its part of the triangles, its outline from above for the shadow, and its propellers. Airliners also have the code
              of their type and `skin`: what the shader needs to draw windows and doors, see airliners.py.
 """
 
@@ -50,7 +50,7 @@ def light(high):
     m.wing([(-3.0, 0, up + 0.35, 1.5, 0.05), (-3.75, 0, up + 0.72, 0.98, 0.09), (-4.25, 0, up + 1.62, 0.62, 0.05)], both=False, upright=True)
     m.wing([(-4.02, 0, up + 1.12, 0.83, 0.10), (-4.25, 0, up + 1.63, 0.62, 0.07)], paint=TRIM, both=False, upright=True)
     m.loft([(2.72, up, 0.03, 0.03), (2.42, up, 0.14, 0.14)], 8, METAL, 0)
-    m.box((2.52, 0, up), (0.05, 0.14, 1.88), DARK)
+    m.box((2.52, 0, up), (0.05, 0.14, 1.88), DARK, PROP)
     for x, y, r in ((1.75, 0, 0.18), (-0.35, 1.25, 0.21), (-0.35, -1.25, 0.21)):
         m.wheel(x, y, r, 0.15)
         m.box((x, y * 0.72, (up - 0.3) / 2 + r * 0.6), (0.10, 0.10 + abs(y) * 0.55, 0.10), WHITE, BODY)
@@ -71,7 +71,7 @@ def twin():
         before = len(m.points)
         m.loft(n, 8)
         m.points[before:] = [(a, b + y, c) for a, b, c in m.points[before:]]
-        m.box((2.72, y, 1.38), (0.05, 0.16, 2.1), DARK)
+        m.box((2.72, y, 1.38), (0.05, 0.16, 2.1), DARK, PROP)
         m.wheel(-0.1, y, 0.28, 0.2)
         m.box((-0.1, y, 0.85), (0.1, 0.1, 0.7), METAL)
     m.wheel(3.7, 0, 0.22, 0.16)
@@ -160,7 +160,7 @@ def utility():
     m.wing([(-4.2, 0, z + 0.8, 2.6, 0.07), (-5.4, 0, z + 1.35, 1.8, 0.14), (-6.6, 0, z + 3.1, 1.0, 0.08)], paint=TRIM, both=False, upright=True)
     m.loft([(4.95, z - 0.05, 0.03, 0.03), (4.5, z - 0.05, 0.20, 0.20)], 8, METAL, 0)
     for size in ((0.05, 0.17, 2.65), (0.05, 2.65, 0.17)):
-        m.box((4.62, 0, z - 0.05), size, DARK)
+        m.box((4.62, 0, z - 0.05), size, DARK, PROP)
     # Exhaust on the right, freight pod below.
     m.beamlike((3.4, -0.62, z - 0.25), (2.7, -0.78, z - 0.42), 0.17, DARK)
     m.loft([(2.4, z - 0.86, 0.1, 0.06), (1.7, z - 0.92, 0.50, 0.24), (-1.8, z - 0.92, 0.50, 0.24), (-2.6, z - 0.80, 0.1, 0.06)], 8)
@@ -190,7 +190,7 @@ def taildragger():
         m.wheel(0.95, s * 0.90, 0.31, 0.17)
     m.wing([(-3.45, 0, z + 0.03, 1.15, 0.05), (-3.75, 1.35, z + 0.03, 0.75, 0.04)])
     m.wing([(-3.3, 0, z + 0.05, 1.25, 0.05), (-3.6, 0, z + 0.62, 1.05, 0.05), (-3.95, 0, z + 0.98, 0.55, 0.04)], paint=TRIM, both=False, upright=True)
-    m.box((2.14, 0, z), (0.05, 0.13, 1.8), (96, 70, 44))
+    m.box((2.14, 0, z), (0.05, 0.13, 1.8), (96, 70, 44), PROP)
     # Its tail rests on the ground.
     a = math.atan2(z - 0.30, 5.2)
     pivot = (0.95, 0.31)
@@ -198,6 +198,27 @@ def taildragger():
     m.wheel(-4.05, 0, 0.09, 0.05)
     m.beamlike((-4.05, 0, 0.12), (-4.2, 0, 0.36), 0.05, METAL)
     return m
+
+
+# Blades of a propeller; they are not drawn while it turns.
+PROP = 8
+# Middle and radius of each propeller: ahead, right, up, m; how far it leans back, rad.
+PROPS = {
+    "high": [[2.55, 0, 1.25, 0.94, 0]],
+    "low": [[2.55, 0, 1.0, 0.94, 0]],
+    "taildragger": [[1.96, 0, 1.51, 0.90, 0.19]],
+    "twin": [[2.75, 2.35, 1.38, 1.05, 0], [2.75, -2.35, 1.38, 1.05, 0]],
+    "utility": [[4.65, 0, 1.70, 1.33, 0]],
+}
+# The small ones from above, see Plane.outline.
+OUTLINES = {
+    "high": {"hull": [2.6, -4.7, 0.5, 1.4], "wing": [0.72, 1.6, 0.5, 1.1, 5.5, 2.25], "tail": [-3.75, 0.95, -3.95, 0.62, 1.65, 1.5]},
+    "low": {"hull": [2.6, -4.7, 0.5, 1.2], "wing": [0.72, 1.6, 0.5, 1.1, 5.5, 0.95], "tail": [-3.75, 0.95, -3.95, 0.62, 1.65, 1.25]},
+    "taildragger": {"hull": [2.1, -4.3, 0.36, 1.2], "wing": [0.85, 1.6, 0.62, 1.2, 5.3, 2.05], "tail": [-3.4, 1.1, -3.7, 0.75, 1.35, 0.8]},
+    "twin": {"hull": [4.7, -5.9, 0.62, 1.6], "wing": [1.35, 2.3, 0.45, 1.15, 7.4, 1.4], "tail": [-4.6, 1.35, -5.1, 0.8, 2.5, 1.9]},
+    "utility": {"hull": [4.6, -7.1, 0.78, 1.9], "wing": [0.85, 2.0, 0.3, 1.0, 7.9, 3.1], "tail": [-5.9, 1.35, -6.15, 0.9, 3.1, 2.65]},
+    "business": {"hull": [7.5, -8.5, 0.92, 1.8], "wing": [0.3, 4.2, -3.6, 1.0, 8.0, 1.3], "tail": [-7.2, 1.7, -8.4, 0.75, 2.8, 5.4]},
+}
 
 
 def all_kinds():
@@ -232,10 +253,12 @@ def main():
 
     for name, where, often, wheel, middle, radius, m in all_kinds():
         add(name, where, often, wheel, (middle, radius), m)
+        kinds[-1] |= {"outline": OUTLINES[name], "props": PROPS.get(name, [])}
     for p in AIRLINERS:
         m = p.build()
         add(p.name, p.place, p.often, round(p.nose_at, 2), (p.floor, p.body[1]), m, p.fin_box)
-        kinds[-1] |= {"icao": p.icao, "skin": p.shader_numbers()}
+        outline = {k: [round(float(v), 2) for v in row] for k, row in p.outline().items()}
+        kinds[-1] |= {"icao": p.icao, "skin": p.shader_numbers(), "outline": outline}
     data = np.concatenate(places).astype("<f4").tobytes() + np.concatenate(colors).tobytes() + np.concatenate(faces).astype("<u4").tobytes()
     (out / "parked.mesh").write_bytes(data)
     (out / "index.json").write_text(json.dumps({"corners": corners, "kinds": kinds}), "utf-8")

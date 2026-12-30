@@ -19,6 +19,7 @@ import type { GroundScans } from './terrain/ground.ts';
 import type { Airport, AirportEntry } from '../world/airports.ts';
 import type { Airline } from './aircraft/livery.ts';
 import { Airfields, type ParkedShapes } from './airports/airfields.ts';
+import type { MovingCraft } from './airports/movers.ts';
 import { type LandmarkIndex, type PackIndex, TileTree } from '../world/tiles.ts';
 import { Exterior } from './aircraft/exterior.ts';
 import { GhostCraft } from './aircraft/ghost.ts';
@@ -79,6 +80,8 @@ export interface Shot {
   aircraft: { at: Geo; attitude: Quat; over: number };
   /** Another aircraft that is only light: how clearly it is seen, 0 to 1, and its flaps, rad. */
   ghost?: { at: Geo; attitude: Quat; flaps: number; show: number } | null;
+  /** Other aircraft. */
+  traffic?: readonly (Omit<MovingCraft, 'x' | 'y' | 'z'> & { at: Geo })[];
   inside: boolean;
   /** Height of the picture as an angle, rad. */
   angle: number;
@@ -450,7 +453,13 @@ export class WorldView {
       this.timers.part('lamps');
       world();
     };
-    this.scene.add(this.airfields.group, this.cars.group, this.boats.group, this.lamps.group);
+    this.scene.add(
+      this.airfields.group,
+      this.airfields.movers.group,
+      this.cars.group,
+      this.boats.group,
+      this.lamps.group,
+    );
     this.grass.onDraw = () => {
       if (this.shadow.drawing) return;
       this.timers.part('grass');
@@ -887,6 +896,14 @@ export class WorldView {
     };
   }
 
+  private showTraffic(shot: Shot, eye: THREE.Vector3): void {
+    const all = (shot.traffic ?? []).map((t) => {
+      const at = this.frame.toLocal(t.at);
+      return { ...t, x: at.x - eye.x, y: at.y - eye.y, z: at.z - eye.z };
+    });
+    this.airfields.movers.update(all, this.shared.uTime.value, this.shared.uNight.value);
+  }
+
   draw(shot: Shot): void {
     const { renderer, shared, camera } = this;
     const eye = this.place(shot);
@@ -919,6 +936,7 @@ export class WorldView {
     aircraft.update(shot.inside);
     aircraft.over.value = shot.aircraft.over;
     this.showGhost(shot, eye);
+    this.showTraffic(shot, eye);
     this.rings.update((g) => {
       const at = this.frame.toLocal(g);
       return new THREE.Vector3(at.x - eye.x, at.y - eye.y, at.z - eye.z);

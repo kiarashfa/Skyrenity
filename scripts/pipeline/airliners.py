@@ -182,12 +182,14 @@ class Plane:
         reach = self.span * (0.185 if not self.t_tail else 0.17)
         if self.t_tail:
             a, z = front - lean + 0.10 * c1, top - 0.02
+            self.tail_box = [a + 0.3, c1 * 1.15, a - reach * 0.55, c1 * 0.55, reach, z]
             self.surface(m, [(a + 0.3, 0, z, c1 * 1.15, 0.12 * c1), (a - reach * 0.55, reach, z + 0.02 * reach, c1 * 0.55, 0.05 * c1)], WHITE, WING)
             m.loft([(a + 0.75, z, 0.04, 0.04), (a + 0.2, z, 0.17, 0.17), (a - c1 * 1.1, z, 0.15, 0.13), (a - c1 * 1.5, z, 0.03, 0.03)], 8, WHITE, FIN)
         else:
             a = self.tail + 0.125 * self.length
             z, wide, half = self.section(a - 0.03 * self.length)
             deep = 0.098 * self.length
+            self.tail_box = [a, deep, a - reach * 0.66, deep * 0.38, reach, z + half * 0.25]
             self.surface(m, [(a, wide * 0.4, z + half * 0.25, deep, 0.10 * deep), (a - reach * 0.66, reach, z + half * 0.25 + reach * 0.105, deep * 0.38, 0.035 * deep)], (192, 196, 200), WING)
 
     # ---- Engines and wheels ----
@@ -328,6 +330,12 @@ class Plane:
         self.wheels(m)
         self.small_parts(m)
         return m
+
+    def outline(self):
+        """The aircraft from above for its shadow: hull (nose, tail, half width, height), wing and tailplane
+        (front and depth at the root, front and depth at the tip, half span, height)."""
+        (x0, _, z0, c0, _), (x1, _, z1, c1, _) = self.wing_rib(0.0), self.wing_rib(0.97)
+        return {"hull": [self.nose, self.tail, self.body[0], self.floor], "wing": [x0, c0, x1, c1, self.span / 2, (z0 + z1) / 2], "tail": self.tail_box}
 
     def shader_numbers(self):
         """What the shader needs to draw windows, doors and the glass of the cockpit, m from the middle of the wing."""

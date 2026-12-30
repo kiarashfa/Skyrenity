@@ -18,6 +18,7 @@ import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { type Grip, Pointer } from '../input/pointer.ts';
 import { AIRLINES } from '../data/airlines.ts';
+import { TrafficDesk } from './traffic.ts';
 import letters from '../styles/fonts/hanken-grotesk.woff2?url';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
 import { CARDINAL_CHECKLISTS, type CheckState } from '../data/aircraft/cessna-177b-checklists.ts';
@@ -52,7 +53,9 @@ import {
 } from '../render/cockpit/controls.ts';
 import { loadCockpit } from '../render/cockpit/load.ts';
 import { frameDivider, Governor, LEVELS } from '../render/quality.ts';
-import { WorldView } from '../render/view.ts';
+import { type Shot, WorldView } from '../render/view.ts';
+import type { Mover, Player } from '../traffic/live.ts';
+import { latToV } from '../sim/math/mercator.ts';
 import { Assist, noWishes, settleInAir } from '../sim/flight/assist.ts';
 import {
   type Help,
@@ -89,6 +92,7 @@ import { Instruments } from '../sim/systems/instruments.ts';
 import { Systems } from '../sim/systems/systems.ts';
 import { attitudeToQuat, mixQuat, type Quat, quatToAttitude, rotate } from '../sim/math/frames.ts';
 import { DEG, EARTH_A, type Geo, geoDeg } from '../sim/math/geo.ts';
+import type { ParkedKind } from '../world/airfields.ts';
 import type { CityIndex } from '../world/city.ts';
 import { loadBoats } from '../render/life/boats.ts';
 import { loadCars } from '../render/life/cars.ts';
@@ -776,6 +780,8 @@ export class Simulator {
     this.setPressure(this.view.weather.pressureHpa * 100);
     this.live = this.begin.live && !this.switches.sky && !this.bench;
     this.model = new FlightModel(AIRCRAFT, this.world, LOAD);
+    this.kinds = parked.index.kinds;
+    this.openTraffic();
     const { model, assist, wish, yoke, aim, systems, avionics, instruments } = this;
     this.history = new History([
       ...[model, assist, wish, yoke, aim, systems, avionics, instruments],
@@ -1904,6 +1910,8 @@ export class Simulator {
     this.aimAhead();
     this.cabin.reset(model);
     this.watch.reset();
+    this.openTraffic();
+    this.traffic?.sweep(this.trafficTime, this.player);
     const { lesson } = this.begin;
     this.school.run = lesson && new LessonRun(lesson.lesson, lesson.places);
     const c = this.begin.challenge;
@@ -2392,12 +2400,76 @@ export class Simulator {
       dt,
       cut,
       ghost: this.ghostNow(blend),
+      traffic: this.others(),
     };
     if (other) return { ...shot, ...other, cut: shot.cut || this.cut };
     if (falling === null) return shot;
     const { heading } = quatToAttitude(attitude);
     const behind = pictureAngle(false, 1.6, this.zoom.outside);
     return { ...shot, ...fallPose(falling, at, heading, pose, behind) };
+  }
+
+  private kinds: ParkedKind[] = [];
+  /** Other aircraft fly in free flight; lessons and challenges have the sky for themselves. */
+  private openTraffic(): void {
+    const { lesson, challenge } = this.begin;
+    const wanted = !lesson && !challenge && !this.switches.off.has('traffic');
+    if (!wanted) {
+      this.traffic?.dispose();
+      this.traffic = null;
+      for (const ident of this.emptied) this.view.airfields.leave(ident, new Set());
+      this.emptied.clear();
+    } else if (!this.traffic) {
+      const zone = Math.round(this.now.at.lon / DEG / 15);
+      const day = (((this.timeUtc / 1000 + zone * 3600) % 86400) + 86400) % 86400;
+      const { ground } = this.view.terrain;
+      const height = (g: Geo) => ground.at(g.lon, latToV(g.lat));
+      this.traffic = new TrafficDesk(this.kinds, AIRLINES, day - this.trafficTime, height);
+      this.lookAround();
+    }
+  }
+  /** Airports that aircraft have left. */
+  private readonly emptied = new Set<string>();
+  private lookAround(): void {
+    const { windE, windS } = this.view.weather;
+    this.traffic?.look(this.trafficTime, this.now.at, windFrom(windE, windS));
+  }
+  /** The own aircraft as the others see it. */
+  private get player(): Player {
+    const { at, attitude } = this.now;
+    const { velocity } = this.model.snapshot();
+    const down = this.model.wheels.some((w) => w.onGround);
+    const up = down ? 0 : Math.max(0, at.height - this.world.groundHeight(at) - 1);
+    const speed = Math.hypot(velocity.x, velocity.z);
+    return { at, heading: quatToAttitude(attitude).heading, up, speed };
+  }
+
+  /** Clock of the other aircraft: that of the flight, also when one looks back. */
+  private get trafficTime(): number {
+    if (this.bench) return Math.max(0, (this.last - this.bench.start) / 1000);
+    return this.replay ? this.replay.at : this.model.snapshot().time;
+  }
+
+  /** The other aircraft as the picture needs them. */
+  private others(): NonNullable<Shot['traffic']> {
+    const { traffic } = this;
+    if (!traffic) return [];
+    const time = this.trafficTime;
+    this.lookAround();
+    if (!this.replay && !this.fixed) traffic.step(time, this.player);
+    for (const [ident, gone] of traffic.gone(time)) {
+      this.emptied.add(ident);
+      this.view.airfields.leave(ident, gone);
+    }
+    return traffic.at(time).map((m) => ({
+      ...{ kind: m.kind, paint: this.paintOf(m), at: m.at, heading: m.heading, pitch: m.pitch },
+      ...{ bank: m.bank, gear: m.gear, up: m.up, luck: (m.id * 0.618) % 1, running: m.running },
+      beam: ['approach', 'landing', 'takeoff', 'climb', 'pattern'].includes(m.doing) ? 2 : 1,
+    }));
+  }
+  private paintOf(m: Mover): number {
+    if (m.carrier < 0) return (m.id * 7) % 14;
+    return m.carrier + (AIRLINES[m.carrier]!.cargo ? 100 : 0);
   }
 
   private shaken(dt: number): Quat {
@@ -2409,6 +2481,7 @@ export class Simulator {
 
   private airports!: AirportStore;
   private closeAirports: (() => void) | null = null;
+  private traffic: TrafficDesk | null = null;
 
   private readonly tick = (now: number): void => {
     this.raf = requestAnimationFrame(this.tick);
@@ -3170,6 +3243,7 @@ export class Simulator {
     this.tabletScreen?.dispose();
     this.view?.dispose();
     this.closeAirports?.();
+    this.traffic?.dispose();
   }
 }
 

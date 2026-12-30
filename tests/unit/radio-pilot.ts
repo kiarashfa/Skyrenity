@@ -9,7 +9,7 @@ import { ROW } from '../../src/traffic/plan.ts';
 import { Planner } from '../../src/traffic/planner.ts';
 import { flowFor } from '../../src/traffic/schedule.ts';
 import type { End } from '../../src/traffic/ways.ts';
-import { PLACES } from '../../src/world/airfields.ts';
+import { type Carrier, PLACES } from '../../src/world/airfields.ts';
 
 const files = await loadWays();
 const kinds = Object.values(CRAFT).map((c) => ({
@@ -56,12 +56,20 @@ export class Pilot {
     readonly goal: string | null,
     readonly wind = { from: 300, speed: 4 },
     busy = true,
+    /** Airlines that come here; without them no airliner lands. */
+    carriers: readonly Carrier[] = [],
   ) {
     this.live = new LiveTraffic(files, () => 0);
     const facts = Object.fromEntries(
       Object.entries(TRAFFIC).map(([k, v]) => [k, busy ? v : { ...v, large: 0, small: 0 }]),
     );
-    this.planner = new Planner({ files, facts, kinds, carriers: [], day: 36000 });
+    this.planner = new Planner({
+      files,
+      facts,
+      kinds,
+      carriers: carriers.map(({ fleet, at }) => ({ fleet, at })),
+      day: 36000,
+    });
     this.look();
   }
 

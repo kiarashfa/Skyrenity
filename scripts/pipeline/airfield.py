@@ -1,5 +1,5 @@
 """
-Puts things on the airports of a finished pack: parked aircraft, jet bridges, vehicles, masts, signs, hold
+Puts things on the airports of a finished pack: parked aircraft, vehicles, masts, signs, hold
 lines, approach lights, glide path lights, windsocks and fences.
 
     python airfield.py --pack <folder of a finished pack> --raw <folder> [--only KSFO,KSQL]
@@ -485,51 +485,6 @@ class Field:
                 self.truck(px, py, b, z, 9.0, (208, 210, 208))
             else:
                 self.truck(px, py, b, z, 7.5, (196, 200, 204))
-
-    def jet_bridges(self):
-        s = self.shape
-        for tags, p in self.map:
-            if tags.get("aeroway") != "jet_bridge" or len(p) < 2:
-                continue
-            away = [np.hypot(*(np.concatenate([b[0] for b in self.houses]) - q).T).min() for q in (p[0], p[-1])]
-            if away[0] > away[1]:
-                p = p[::-1]
-            z = float(self.height([p[-1]])[0])
-            way = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
-            if way[-1] < 6:
-                continue
-            floor = lambda v: z + 4.7 - 0.9 * v / way[-1]
-            for k, (a, b) in enumerate(zip(p, p[1:])):
-                if np.hypot(*(b - a)) < 0.5:
-                    continue
-                last = k == len(p) - 2
-                q = [(*a, floor(way[k]) + 1.4), (*b, floor(way[k + 1]) + 1.4)]
-                if last and way[k + 1] - way[k] > 14:
-                    # Two tubes, one inside the other.
-                    m = [(u + v) / 2 for u, v in zip(*q)]
-                    s.beam(q[0], m, 3.5, 3.1, (196, 198, 198))
-                    s.beam(m, q[1], 3.0, 2.7, (178, 181, 183))
-                else:
-                    s.beam(*q, 3.4, 3.0, (196, 198, 198))
-                u = (np.array(q[1]) - q[0]) / np.linalg.norm(np.array(q[1]) - q[0])
-                for side in (-1, 1):
-                    n = np.array([-u[1], u[0], 0]) * 1.77 * side
-                    if way[k + 1] - way[k] > 8:
-                        e = np.array(q[0]) + n + u * 1.5 + (0, 0, 0.35), np.array(q[0]) + (np.array(q[1]) - q[0]) * (0.48 if last else 0.92) + n + (0, 0, 0.35)
-                        s.add([e[0] - (0, 0, 0.55), e[1] - (0, 0, 0.55), e[1] + (0, 0, 0.55), e[0] + (0, 0, 0.55)], [(0, 1, 2), (0, 2, 3)], DARK, thin=True)
-                s.tube(*a, [(z, 0.45), (floor(way[k]) - 0.1, 0.45)], 6, GRAY)
-                s.tube(*a, [(floor(way[k]) - 0.2, 2.4), (floor(way[k]) + 3.1, 2.4)], 10, (206, 207, 205))
-            a, b = p[-2], p[-1]
-            d = (b - a) / np.hypot(*(b - a))
-            angle = math.atan2(d[1], d[0])
-            self.box(*b, angle, (3.6, 4.2, 3.3), floor(way[-1]) - 0.2, (186, 189, 190), thin=False)
-            self.box(*(b + d * 1.9), angle, (0.5, 3.4, 2.5), floor(way[-1]) + 0.1, DARK)
-            # The drive below its outer end.
-            m = b - d * min(5.5, np.hypot(*(b - a)) * 0.4)
-            for side in (-1.5, 1.5):
-                q = m + np.array([-d[1], d[0]]) * side
-                s.beam((*q, z + 0.6), (*q, floor(way[-1])), 0.4, 0.4, STEEL)
-                self.box(*q, angle, (1.2, 0.5, 1.1), z, BLACK)
 
     def masts(self):
         """Tall lamps along the edges of the aprons."""
@@ -1018,7 +973,6 @@ def furnish(entry):
     liners = len(f.aircraft)
     f.fill_rows()
     f.find_small()
-    f.jet_bridges()
     f.hold_lines()
     own = facts.get(entry["ident"], {})
     f.runway_lights(own)

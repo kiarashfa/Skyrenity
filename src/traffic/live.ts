@@ -52,6 +52,14 @@ export interface FlightTimes {
   pose: Pose | null;
 }
 
+/** An aircraft at a stand. */
+export interface Guest {
+  craft: number;
+  kind: number;
+  came: number;
+  goes: number;
+}
+
 /** A runway taken by somebody, with the time when it is where other runways cross. */
 export interface RunwayUse {
   id: number;
@@ -166,6 +174,42 @@ export class LiveTraffic {
     const out = new Set<number>();
     for (const { news, plan } of this.known.get(ident) ?? []) {
       if (news.craft >= 0 && plan.start <= time) out.add(news.craft);
+    }
+    return out;
+  }
+
+  /**
+   * Who is at the stands of an airport, or was there last: when it came and when it goes. The first
+   * aircraft is told by its number in the airport's file, others by their kind.
+   */
+  guests(ident: string, time: number): Map<number, Guest> {
+    const out = new Map<number, Guest>();
+    const ground = this.grounds.get(ident);
+    if (!ground) return out;
+    ground.ways.stands.forEach((s, k) => {
+      if (s.place > 2 && s.craft >= 0)
+        out.set(k, { craft: s.craft, kind: -1, came: -Infinity, goes: Infinity });
+    });
+    const known = this.known.get(ident) ?? [];
+    const moves = known.flatMap((k) => {
+      const { news, plan } = k;
+      const lag = this.markAt(k, time).lag;
+      return [
+        ...(news.from >= 0
+          ? [{ at: plan.start, stand: news.from, comes: null as Known | null }]
+          : []),
+        ...(news.rest ? [{ at: plan.end + lag, stand: news.to, comes: k }] : []),
+      ];
+    });
+    for (const { at, stand, comes } of moves.sort((a, b) => a.at - b.at)) {
+      const now = out.get(stand);
+      if (comes) {
+        // The next guest counts only once the last one is well away.
+        if (at <= time || !now) {
+          const { news } = comes;
+          out.set(stand, { craft: -1, kind: news.kind, came: at, goes: Infinity });
+        }
+      } else if (now && now.came <= at && now.goes === Infinity) now.goes = at;
     }
     return out;
   }

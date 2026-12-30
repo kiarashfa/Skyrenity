@@ -48,19 +48,8 @@ const SIGNS: Readonly<Record<string, string>> = {
   ...{ X: '0046 0640', Y: '0623 4623 2320', Z: '0646 4600 0040' },
 };
 
-/** Where the nose wheel of a type stops, m ahead of the middle of the stand, by size of the stand. */
-const STOPS: Readonly<Record<number, readonly (readonly [string, number])[]>> = {
-  3: [
-    ['737', 14.6],
-    ['320', 12.6],
-    ['E75', 11.3],
-  ],
-  4: [
-    ['777', 28.8],
-    ['350', 26],
-    ['787', 23.5],
-  ],
-};
+/** Where all nose wheels stop, m ahead of the middle of the stand, by its size. */
+const STOP: Readonly<Record<number, number>> = { 3: 12.8, 4: 22.3 };
 /** Half the span and the way from the middle to the tail, m; engines and main wheels beside the middle. */
 const LARGE: Readonly<
   Record<number, { half: number; tail: number; engine: number; track: number }>
@@ -198,8 +187,7 @@ function large(pen: Pen, stand: Stand, spare: number): void {
     y + ahead * s + left * c,
   ];
   const size = LARGE[place]!;
-  const stops = STOPS[place]!;
-  const [first, last] = [stops[0]![1], stops.at(-1)![1]];
+  const first = STOP[place]!;
   const half = Math.min(size.half + SPARE, spare);
   const back = -size.tail;
 
@@ -223,11 +211,9 @@ function large(pen: Pen, stand: Stand, spare: number): void {
   const line: Point[] = [at(first + 1.2, 0), at(back - 4, 0)];
   pen.line(line, 0.62, BLACK);
   pen.line(line, 0.3, YELLOW);
-  for (const [type, ahead] of stops) {
-    pen.stroke(at(ahead, 1.7), at(ahead, -1.7), 0.5, BLACK);
-    pen.stroke(at(ahead, 1.6), at(ahead, -1.6), 0.26, YELLOW);
-    write(pen, type, at(ahead, -2.9), turn, 0.75, YELLOW);
-  }
+  pen.stroke(at(first, 1.7), at(first, -1.7), 0.5, BLACK);
+  pen.stroke(at(first, 1.6), at(first, -1.6), 0.26, YELLOW);
+  write(pen, 'ALL', at(first, -2.9), turn, 0.75, YELLOW);
   if (name && name.length < 5) {
     const middle = back - 9;
     pen.stroke(at(middle, 2.2 * name.length), at(middle, -2.2 * name.length), 5, BLACK);
@@ -243,7 +229,7 @@ function large(pen: Pen, stand: Stand, spare: number): void {
   }
 
   // Oil drips below engines, nose and main wheels; wheels leave rubber on the way in.
-  pen.spot(at((first + last) / 2, 0.3), 2.2, OIL);
+  pen.spot(at(first, 0.3), 2.2, OIL);
   for (const side of [1, -1]) {
     pen.spot(at(3.5, side * size.engine), 3.6, OIL);
     pen.spot(at(-1.2, side * size.track), 2.6, OIL);

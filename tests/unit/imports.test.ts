@@ -16,7 +16,7 @@ const allowed: Record<string, string[]> = {
   audio: ['sim/math', 'radio'],
   camera: ['sim/math', 'world'],
   input: [],
-  data: ['sim', 'game', 'traffic', 'radio', 'render/aircraft', 'render/cockpit', 'audio'],
+  data: ['sim', 'world', 'game', 'traffic', 'radio', 'render/aircraft', 'render/cockpit', 'audio'],
 };
 
 function files(dir: string): string[] {

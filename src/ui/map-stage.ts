@@ -14,6 +14,9 @@ const share = (v: number) => Math.min(1, Math.max(0, v));
 const ease = (t: number) => t * t * t * (t * (6 * t - 15) + 10);
 const turnTo = (a: number, b: number) => ((((b - a) % 360) + 540) % 360) - 180;
 
+/** How long a film may take to begin, and stand still on its way, ms. */
+const PATIENCE = { begin: 2500, stuck: 1500 } as const;
+
 /** The light in the films of the first picture. */
 const DAWN: MapLight = { azimuth: 61, height: 5.5, cover: 0, fog: 0 };
 
@@ -203,12 +206,15 @@ export class MapStage {
     const { way } = this;
     way.src = `${this.base}home/${name}.mp4`;
     way.playbackRate = 1.25;
-    try {
-      await way.play();
-      return true;
-    } catch {
-      return false;
-    }
+    // With a poor connection it may never come: then the way is taken without it.
+    const begun = way.play().then(
+      () => true,
+      () => false,
+    );
+    const late = new Promise<false>((ok) => setTimeout(ok, PATIENCE.begin, false));
+    if (await Promise.race([begun, late])) return true;
+    way.pause();
+    return false;
   }
 
   /** Flies along with a film until the map or the film is alone. */
@@ -218,10 +224,15 @@ export class MapStage {
     r.craft.show = 0;
     r.light(DAWN, true);
     r.between = true;
+    let last = -1;
+    let moved = performance.now();
     return new Promise<void>((ok) => {
       this.done = ok;
       this.move = () => {
         const t = Math.min(RISE, this.way.currentTime);
+        // A film that got stuck, or that the browser has paused, must not hold anybody up.
+        if (t !== last) [last, moved] = [t, performance.now()];
+        else if (performance.now() - moved > PATIENCE.stuck) return true;
         const s = sight(t);
         this.stand(s, true);
         this.way.style.opacity = String(1 - mapShare(s.dist));

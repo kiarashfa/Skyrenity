@@ -1,7 +1,7 @@
 import { loadWays, TRAFFIC } from '../data/traffic.ts';
 import type { Geo } from '../sim/math/geo.ts';
 import { DEG } from '../sim/math/geo.ts';
-import { LiveTraffic, type Mover, type Player } from '../traffic/live.ts';
+import { type Guest, LiveTraffic, type Mover, type Player } from '../traffic/live.ts';
 import type { FlightNews, PlannerSetup } from '../traffic/planner.ts';
 import type { FieldFile } from '../traffic/ways.ts';
 import type { Ask } from '../traffic/worker.ts';
@@ -111,6 +111,12 @@ export class TrafficDesk {
     if (!this.live || Math.floor(time * 4) === this.asked) return new Map();
     this.asked = Math.floor(time * 4);
     return new Map(this.near.map((ident) => [ident, this.live!.gone(ident, time)]));
+  }
+
+  /** Who is at the stands of the airports nearby. */
+  guests(time: number): Map<string, Map<number, Guest>> {
+    const { live } = this;
+    return new Map(live ? this.near.map((ident) => [ident, live.guests(ident, time)]) : []);
   }
 
   dispose(): void {

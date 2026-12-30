@@ -21,6 +21,7 @@ import { type Grip, Pointer } from '../input/pointer.ts';
 import { AIRLINES } from '../data/airlines.ts';
 import { RadioRoom, type RadioView } from './radio.ts';
 import { loadWays } from '../data/traffic.ts';
+import { loadTerminals } from '../data/terminals/index.ts';
 import { apronOf } from '../traffic/apron.ts';
 import { Ways } from '../traffic/ways.ts';
 import { TrafficDesk } from './traffic.ts';
@@ -753,7 +754,29 @@ export class Simulator {
     // Lines and markings on the airports follow as soon as the networks are here.
     const { terrain } = this.view;
     void loadWays().then((files) => {
-      if (!this.disposed) terrain.paintAprons(files.map((f) => apronOf(new Ways(f))));
+      if (this.disposed) return;
+      const all = files.map((f) => new Ways(f));
+      terrain.paintAprons(all.map(apronOf));
+      const url = assets('airports')('bridge.mesh');
+      // An older edition of the shared files has no bridges.
+      const bridge = isMissing(SHARED, url)
+        ? null
+        : getData(url).then(
+            (r) => r.arrayBuffer(),
+            () => null,
+          );
+      return Promise.all([loadTerminals(), bridge]).then(([fields, model]) => {
+        if (this.disposed) return;
+        this.view.airfields.furnish(
+          fields.map((field) => ({
+            field,
+            gates: (all.find((w) => w.ident === field.ident)?.stands ?? [])
+              .map((s, stand) => ({ ...s, stand, name: s.name.length < 5 ? s.name : '' }))
+              .filter((s) => s.place > 2),
+          })),
+          model,
+        );
+      });
     });
     if (this.view.cockpit.hasScreen) {
       this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));
@@ -2606,6 +2629,7 @@ export class Simulator {
       this.emptied.add(ident);
       this.view.airfields.leave(ident, gone);
     }
+    this.view.airfields.receive(time, traffic.guests(time));
     this.movers = traffic.at(time);
     this.stepTalk();
     if (this.replay || this.fixed) this.radio.hush();

@@ -71,6 +71,20 @@ After a change only the parts from there on have to run: `--from roads`, for exa
 - **More processes are not always faster.** The buildings of the Bay took 4 minutes with four and 7 minutes with eight that filled the memory.
 - Measure a new or changed part once and write its need into `NEEDS` in `region.py`.
 
+## Terminals
+
+```sh
+python scripts/pipeline/terminals.py --pack <built>/<region> --raw <raw>/<region> --out src/data/terminals/<region>.json
+```
+
+Outlines and heights of the terminals at large airports, and the lines of their jet bridges. Style, color and title of each are chosen in the script. Run it again after the city or the airports of the region have changed.
+
+The bridge itself comes from a free model of [tevy.dev](https://tevy.dev) (CC0):
+
+```sh
+node scripts/pipeline/bridge.mjs <folder of the model> <built>/assets-core/airports
+```
+
 ## Voices on the radio
 
 All that can be said is listed by the site itself, spoken once by each reader, checked by a speech recognizer and packed into one file per reader. After a change of the phrases, airlines or airports only what is new is spoken.

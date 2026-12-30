@@ -25,6 +25,9 @@ import {
 import { liveriesOf, liveryUniforms } from './liveries.ts';
 import { Movers } from './movers.ts';
 import { LAMP_FRAGMENT, LAMP_VERTEX, PARKED_FRAGMENT, PARKED_VERTEX } from './shaders.ts';
+import type { Gate, TerminalField } from '../../world/terminals.ts';
+import { Bridges, type Fleet, type Visit } from './bridges.ts';
+import { Terminals } from './terminals.ts';
 import { Windsocks } from './windsocks.ts';
 
 /** Airports are loaded this close to the aircraft and let go beyond the second distance, m. */
@@ -94,6 +97,10 @@ interface Place extends Square {
   state: 'idle' | 'asked' | 'here';
   group: THREE.Group;
   things: THREE.Mesh | null;
+  terminals: THREE.Mesh | null;
+  bridges: Fleet | null;
+  /** Type of each aircraft of its file. */
+  types: Map<number, number>;
   socks: THREE.Mesh | null;
   header: Airfield['header'] | null;
   /** Largest way of its things from the origin, m. */
@@ -121,6 +128,11 @@ export class Airfields {
   private readonly kinds: ParkedKind[];
   private readonly pictures: LiveryPictures;
   readonly movers: Movers;
+  private readonly terminals: Terminals;
+  private readonly bridges: Bridges;
+  /** Who is at the gates of each airport, and at what time; nobody moves without. */
+  private visits: { time: number; of: ReadonlyMap<string, ReadonlyMap<number, Visit>> } | null =
+    null;
   private frame: LocalFrame | null = null;
   private count = 0;
 
@@ -182,6 +194,8 @@ export class Airfields {
       });
     });
     this.parkedCast = this.parked.map((m) => castMaterial(m.vertexShader, m.uniforms));
+    this.terminals = new Terminals(uniforms);
+    this.bridges = new Bridges({ ...uniforms, ...pick(shared, 'uTime') });
     this.lamps = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: LAMP_VERTEX,
@@ -217,6 +231,9 @@ export class Airfields {
         state: 'idle',
         group: new THREE.Group(),
         things: null,
+        terminals: null,
+        bridges: null,
+        types: new Map(),
         socks: null,
         header: null,
         reach: 3000,
@@ -229,7 +246,15 @@ export class Airfields {
     const kinds = [0, ...(airliner > 0 ? [airliner] : [])];
     const parked = kinds.flatMap((k) => [this.parked[k]!, this.parkedCast[k]!]);
     for (const m of parked) m.userData['normals'] = true;
-    const standing = [this.solid, this.solidCast, ...parked, this.lamps, this.windsocks.material];
+    const standing = [
+      this.solid,
+      this.terminals.material,
+      this.bridges.material,
+      this.solidCast,
+      ...parked,
+      this.lamps,
+      this.windsocks.material,
+    ];
     return [...standing, ...this.movers.later];
   }
 
@@ -267,6 +292,7 @@ export class Airfields {
       const { header, things } = p;
       things!.visible = near < FAR;
       if (p.socks) p.socks.visible = near < SOCKS;
+      this.moveBridges(p);
       things!.geometry.setDrawRange(0, 3 * (near < THIN ? header!.triangles : header!.thick));
       this.stats.aircraft += header!.aircraft.length;
     }
@@ -318,7 +344,9 @@ export class Airfields {
     this.version++;
     p.header = header;
     add(p.things);
+    this.raise(p);
     const all = fillPlaces(header, this.kinds, this.airlines, p.ident);
+    p.types = new Map(all.map((a) => [a.place, a.kind]));
     this.kinds.forEach((kind, k) => {
       const those = all.filter((a) => a.kind === k);
       if (!those.length) return;
@@ -357,13 +385,77 @@ export class Airfields {
     this.group.add(p.group);
   }
 
+  /** Terminals with their gates; they may arrive later than what stands around them. */
+  furnish(
+    fields: readonly { field: TerminalField; gates: readonly Gate[] }[],
+    bridge: ArrayBuffer | null,
+  ): void {
+    for (const { field, gates } of fields) {
+      this.terminals.use(field, gates);
+      if (bridge) this.bridges.use(field, gates, bridge);
+    }
+    for (const p of this.places) if (p.state === 'here') this.raise(p);
+  }
+
+  private raise(p: Place): void {
+    if (p.terminals) return;
+    const mesh = this.terminals.of(p.ident);
+    if (!mesh) return;
+    p.terminals = mesh;
+    mesh.userData['cast'] = this.solidCast;
+    mesh.renderOrder = 11;
+    mesh.onBeforeRender = () => this.onDraw();
+    p.group.add(mesh);
+    p.bridges = this.bridges.of(p.ident);
+    for (const m of p.bridges?.meshes ?? []) {
+      m.renderOrder = 11;
+      m.onBeforeRender = () => this.onDraw();
+      p.group.add(m);
+    }
+    this.version++;
+  }
+
+  /** Tells who is at the gates, so that the bridges can come and go. */
+  receive(time: number, of: ReadonlyMap<string, ReadonlyMap<number, Visit>>): void {
+    this.visits = { time, of };
+  }
+
+  private readonly eye = new THREE.Vector3();
+  private stirred = 0;
+  private moveBridges(p: Place): void {
+    const { bridges: f, group } = p;
+    if (!f) return;
+    this.eye.copy(group.position).negate().applyQuaternion(group.quaternion.clone().invert());
+    const { visits } = this;
+    this.bridges.place(
+      ...([f, this.eye, visits?.time ?? 0, visits?.of.get(p.ident) ?? null] as const),
+      ...([this.kinds, (craft: number) => p.types.get(craft)] as const),
+    );
+    // Shadows that stand still are drawn once; those of a moving bridge follow it twice a second.
+    if (f.stirred && group.position.length() < SHADOWS && this.count - this.stirred > 30) {
+      f.stirred = false;
+      this.stirred = this.count;
+      this.version++;
+    }
+  }
+
   private drop(p: Place): void {
     this.group.remove(p.group);
     for (const o of p.group.children) (o as THREE.Mesh).geometry.dispose();
+    const signs = p.terminals?.material as THREE.ShaderMaterial | undefined;
+    signs?.uniforms['uSigns']!.value.dispose();
+    signs?.dispose();
     p.group.clear();
     p.spots.clear();
     p.gone.clear();
-    Object.assign(p, { state: 'idle', things: null, socks: null, header: null });
+    Object.assign(p, {
+      state: 'idle',
+      things: null,
+      terminals: null,
+      bridges: null,
+      socks: null,
+      header: null,
+    });
   }
 
   dispose(): void {
@@ -371,6 +463,8 @@ export class Airfields {
     const all = [this.solid, this.lamps, this.solidCast, ...this.parked, ...this.parkedCast];
     for (const m of all) m.dispose();
     this.windsocks.dispose();
+    this.terminals.dispose();
+    this.bridges.dispose();
     this.pictures.dispose();
     this.movers.dispose();
   }

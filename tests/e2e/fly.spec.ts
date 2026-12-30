@@ -279,6 +279,22 @@ test('home leads to the map and back, by address and by keys', async ({ page }) 
   await expect(page.getByRole('link', { name: 'Free flight' })).toBeVisible({ timeout: 30_000 });
 });
 
+test.describe('with a poor connection', () => {
+  // Otherwise the films come from there, and nothing can be held back.
+  test.use({ serviceWorkers: 'block' });
+
+  test('a film that does not arrive holds nobody up', async ({ page }) => {
+    // The server takes the question and never answers.
+    await page.route('**/home/{rise,fall}.mp4', () => {});
+    await page.goto('./');
+    await expect(page.getByRole('button', { name: 'Settings' })).toBeEnabled();
+    await page.getByRole('link', { name: 'Free flight' }).click();
+    await expect(button(page, 'Fly')).toBeVisible({ timeout: 20_000 });
+    await page.goBack();
+    await expect(page.getByRole('link', { name: 'Free flight' })).toBeVisible({ timeout: 20_000 });
+  });
+});
+
 test('a browser without WebGL2 gets a calm message', async ({ page }) => {
   const problems: string[] = [];
   page.on('pageerror', (e) => problems.push(String(e)));

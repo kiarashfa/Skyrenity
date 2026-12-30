@@ -13,6 +13,15 @@ import { markCast, markMaterial } from '../city/landmarks.ts';
 import { castMaterial } from '../scene-shadow.ts';
 import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import { layOut, passing, type Square } from '../squares.ts';
+import type { Airline } from '../aircraft/livery.ts';
+import { LiveryPictures } from '../aircraft/livery-pictures.ts';
+import {
+  AIRLINER_FRAGMENT,
+  AIRLINER_VERTEX,
+  MOST_DOORS,
+  MOST_EXITS,
+  MOST_ROWS,
+} from './airliner-shaders.ts';
 import { liveriesOf, liveryUniforms } from './liveries.ts';
 import { LAMP_FRAGMENT, LAMP_VERTEX, PARKED_FRAGMENT, PARKED_VERTEX } from './shaders.ts';
 import { Windsocks } from './windsocks.ts';
@@ -45,7 +54,34 @@ export async function loadParked(files: Files): Promise<ParkedShapes> {
   };
 }
 
+/** Added to the number of a livery when the aircraft has no windows. */
+const FREIGHT = 100;
+/** Far away from any place on an aircraft. */
+const NOWHERE = -1e4;
+
+/** What the shader draws on the skin of an airliner. */
+function skinUniforms({ skin, body }: ParkedKind) {
+  const { nose, rows, pitch, doors, exits, freight, eyes } = skin!;
+  const pad = (list: number[], most: number) =>
+    Array.from({ length: most }, (_, k) => list[k] ?? NOWHERE);
+  return {
+    uShape: { value: new THREE.Vector3(body[0], body[1], nose / 0.47) },
+    uNose: { value: nose },
+    uRows: {
+      value: Array.from(
+        { length: MOST_ROWS },
+        (_, k) => new THREE.Vector2(...(rows[k] ?? [NOWHERE, -NOWHERE])),
+      ),
+    },
+    uPitch: { value: new THREE.Vector2(rows.length ? pitch : 0, freight ?? 0) },
+    uDoors: { value: pad(doors, MOST_DOORS) },
+    uExits: { value: pad(exits, MOST_EXITS) },
+    uEyes: { value: new THREE.Vector4(...eyes) },
+  };
+}
+
 interface Place extends Square {
+  ident: string;
   bytes: number;
   url: string;
   state: 'idle' | 'asked' | 'here';
@@ -76,6 +112,9 @@ export class Airfields {
   private readonly corners: Record<'position' | 'normal' | 'aColor', THREE.BufferAttribute>;
   private readonly faces: THREE.BufferAttribute;
   private readonly kinds: ParkedKind[];
+  private readonly pictures: LiveryPictures;
+  /** Paint of airliners: how much it mirrors, and how much of its age is seen. */
+  readonly finish = { value: new THREE.Vector2(0.05, 1) };
   private frame: LocalFrame | null = null;
   private count = 0;
 
@@ -85,13 +124,44 @@ export class Airfields {
     entries: AirportEntry[],
     folder: string,
     shapes: ParkedShapes,
+    private readonly airlines: readonly Airline[],
+    renderer: THREE.WebGLRenderer,
+    packed: boolean,
+    letters: string,
   ) {
+    this.pictures = new LiveryPictures(
+      renderer,
+      airlines.map((a) => a.livery),
+      packed,
+      letters,
+    );
     this.solid = markMaterial(shared, ground);
     this.windsocks = new Windsocks(shared, ground);
-    const uniforms = { ...pick(shared, 'uSky', 'uGray', ...SHADOW_KEYS, ...LIGHT_KEYS), ...ground };
+    const uniforms = {
+      ...pick(shared, 'uSky', 'uGray', 'uNoise', ...SHADOW_KEYS, ...LIGHT_KEYS),
+      ...ground,
+    };
     this.kinds = shapes.index.kinds;
     this.parked = this.kinds.map((k) => {
       const place = PLACES.indexOf(k.class as (typeof PLACES)[number]);
+      const uFar = { value: SEEN[place] ?? 4000 };
+      const uFin = { value: new THREE.Vector4(...k.fin) };
+      if (k.skin) {
+        return new THREE.ShaderMaterial({
+          glslVersion: THREE.GLSL3,
+          vertexShader: AIRLINER_VERTEX,
+          fragmentShader: AIRLINER_FRAGMENT,
+          uniforms: {
+            ...uniforms,
+            ...skinUniforms(k),
+            uLiveries: { value: this.pictures.texture },
+            uFinish: this.finish,
+            uFar,
+            uFin,
+          },
+          side: THREE.DoubleSide,
+        });
+      }
       return new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
         vertexShader: PARKED_VERTEX,
@@ -99,14 +169,14 @@ export class Airfields {
         uniforms: {
           ...uniforms,
           ...liveryUniforms(liveriesOf(k.class)),
-          uFar: { value: SEEN[place] ?? 4000 },
+          uFar,
           uShape: { value: new THREE.Vector3(k.body[0], k.body[1], k.length) },
-          uFin: { value: new THREE.Vector4(...k.fin) },
+          uFin,
         },
         side: THREE.DoubleSide,
       });
     });
-    this.parkedCast = this.parked.map((m) => castMaterial(PARKED_VERTEX, m.uniforms));
+    this.parkedCast = this.parked.map((m) => castMaterial(m.vertexShader, m.uniforms));
     this.lamps = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: LAMP_VERTEX,
@@ -128,6 +198,7 @@ export class Airfields {
     for (const e of entries) {
       if (!e.things) continue;
       this.places.push({
+        ident: e.ident,
         middle: { lat: e.lat * DEG, lon: e.lon * DEG, height: 0 },
         side: 0,
         place: new THREE.Vector3(),
@@ -145,14 +216,17 @@ export class Airfields {
   }
 
   get later(): THREE.Material[] {
-    const [parked, cast] = [this.parked[0]!, this.parkedCast[0]!];
-    parked.userData['normals'] = cast.userData['normals'] = true;
-    return [this.solid, this.solidCast, parked, cast, this.lamps, this.windsocks.material];
+    const airliner = this.kinds.findIndex((k) => k.skin);
+    const kinds = [0, ...(airliner > 0 ? [airliner] : [])];
+    const parked = kinds.flatMap((k) => [this.parked[k]!, this.parkedCast[k]!]);
+    for (const m of parked) m.userData['normals'] = true;
+    return [this.solid, this.solidCast, ...parked, this.lamps, this.windsocks.material];
   }
 
   /** Everything the first picture needs has arrived. */
   get settled(): boolean {
-    return !this.places.length || (this.count > 0 && this.stats.waiting === 0);
+    if (!this.places.length) return true;
+    return this.count > 0 && this.stats.waiting === 0 && this.pictures.settled;
   }
 
   /** `at` is the camera in the local frame, `pixels` the height of the picture for one radian. */
@@ -162,6 +236,7 @@ export class Airfields {
       for (const p of this.places) layOut(p, frame);
     }
     this.count++;
+    this.pictures.update();
     this.lamps.uniforms['uPixels']!.value = pixels;
     this.stats.waiting = this.stats.aircraft = 0;
     for (const p of this.places) {
@@ -216,7 +291,7 @@ export class Airfields {
     this.version++;
     p.header = header;
     add(p.things);
-    const all = fillPlaces(header, this.kinds);
+    const all = fillPlaces(header, this.kinds, this.airlines, p.ident);
     this.kinds.forEach((kind, k) => {
       const those = all.filter((a) => a.kind === k);
       if (!those.length) return;
@@ -227,7 +302,11 @@ export class Airfields {
       const spots = Float32Array.from(those.flatMap((a) => a.spot));
       i.setAttribute('aSpot', new THREE.InstancedBufferAttribute(spots, 4));
       const schemes = liveriesOf(kind.class).length;
-      const paint = Float32Array.from(those, (a) => a.chance % schemes);
+      const paint = Float32Array.from(those, (a) =>
+        a.carrier === undefined
+          ? a.chance % schemes
+          : a.carrier + (this.airlines[a.carrier]!.cargo ? FREIGHT : 0),
+      );
       i.setAttribute('aPaint', new THREE.InstancedBufferAttribute(paint, 1));
       i.instanceCount = those.length;
       const around = new THREE.Box3();
@@ -261,5 +340,6 @@ export class Airfields {
     const all = [this.solid, this.lamps, this.solidCast, ...this.parked, ...this.parkedCast];
     for (const m of all) m.dispose();
     this.windsocks.dispose();
+    this.pictures.dispose();
   }
 }

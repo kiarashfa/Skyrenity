@@ -118,6 +118,7 @@
   </nav>
   <p class="text">{TEXTS[over]}</p>
   <p class="computer">Flying needs a computer with a keyboard, and Chrome or Edge.</p>
+  <p class="names">Not affiliated with any airline or aircraft maker</p>
   <p class={['map', share >= 1 && 'here']} class:waiting role="status">
     <i style:--part={share}></i>
     {share < 1 ? 'Getting the map ready' : ''}
@@ -200,6 +201,14 @@
     left: 64px;
     font-size: 17px;
   }
+  .names {
+    position: absolute;
+    right: 24px;
+    bottom: 16px;
+    margin: 0;
+    font-size: 13px;
+    opacity: 0.75;
+  }
   .computer {
     display: none;
     position: absolute;
@@ -239,6 +248,12 @@
     }
     .computer {
       display: block;
+    }
+    .names {
+      right: auto;
+      bottom: 4px;
+      left: 24px;
+      font-size: 12px;
     }
     .map {
       top: 96px;

@@ -17,6 +17,7 @@ import { Landmarks } from './city/landmarks.ts';
 import { Roads } from './roads/roads.ts';
 import type { GroundScans } from './terrain/ground.ts';
 import type { Airport, AirportEntry } from '../world/airports.ts';
+import type { Airline } from './aircraft/livery.ts';
 import { Airfields, type ParkedShapes } from './airports/airfields.ts';
 import { type LandmarkIndex, type PackIndex, TileTree } from '../world/tiles.ts';
 import { Exterior } from './aircraft/exterior.ts';
@@ -226,6 +227,9 @@ export class WorldView {
       leaves: TreeShapes;
       fields: { entries: AirportEntry[]; folder: string };
       parked: ParkedShapes;
+      airlines: readonly Airline[];
+      /** Address of the font for their titles. */
+      letters: string;
       harbors: Listed<HarborIndex> | null;
       lamps: Listed<LampIndex> | null;
       hulls: BoatShapes;
@@ -380,7 +384,17 @@ export class WorldView {
       ground.leaves,
     );
     this.grass = new Grass(this.shared, lit, this.terrain);
-    this.airfields = new Airfields(this.shared, lit, entries, folder, ground.parked);
+    this.airfields = new Airfields(
+      this.shared,
+      lit,
+      entries,
+      folder,
+      ground.parked,
+      ground.airlines,
+      this.renderer,
+      packed,
+      ground.letters,
+    );
     this.compose();
   }
 

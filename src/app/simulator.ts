@@ -17,6 +17,8 @@ import { Devices, emptyMap, parseMap, plainName } from '../input/devices.ts';
 import { Gamepads, type PadAction } from '../input/gamepad.ts';
 import { Keyboard } from '../input/keyboard.ts';
 import { type Grip, Pointer } from '../input/pointer.ts';
+import { AIRLINES } from '../data/airlines.ts';
+import letters from '../styles/fonts/hanken-grotesk.woff2?url';
 import { CARDINAL_LINES, CARDINAL_PAINT } from '../data/aircraft/cessna-177b-paint.ts';
 import { CARDINAL_CHECKLISTS, type CheckState } from '../data/aircraft/cessna-177b-checklists.ts';
 import { CARDINAL_SYSTEMS } from '../data/aircraft/cessna-177b-systems.ts';
@@ -700,6 +702,8 @@ export class Simulator {
         leaves,
         fields,
         parked,
+        airlines: AIRLINES,
+        letters,
         harbors,
         lamps,
         hulls,

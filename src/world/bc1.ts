@@ -37,6 +37,12 @@ function block(px: Uint8ClampedArray, stride: number, o: number, out: Uint16Arra
       bb += z * z;
     }
   }
+  if (rr + gg + bb < 1) {
+    const q = (v: number, max: number) => Math.round((v / 255) * max);
+    out[at] = out[at + 1] = (q(r, 31) << 11) | (q(g, 63) << 5) | q(b, 31);
+    out[at + 2] = out[at + 3] = 0;
+    return;
+  }
   let ax = 0.58;
   let ay = 0.58;
   let az = 0.58;
@@ -94,11 +100,11 @@ function block(px: Uint8ClampedArray, stride: number, o: number, out: Uint16Arra
 
 const TO_LINEAR = Float32Array.from({ length: 256 }, (_, i) => (i / 255) ** 2.2);
 
-function halve(px: Uint8ClampedArray, size: number): Uint8ClampedArray {
-  const h = size >> 1;
-  const out = new Uint8ClampedArray(h * h * 4);
+function halve(px: Uint8ClampedArray, size: number, high: number): Uint8ClampedArray {
+  const [w, h] = [size >> 1, high >> 1];
+  const out = new Uint8ClampedArray(w * h * 4);
   for (let j = 0, k = 0; j < h; j++) {
-    for (let i = 0; i < h; i++, k += 4) {
+    for (let i = 0; i < w; i++, k += 4) {
       const p = (2 * j * size + 2 * i) * 4;
       for (let c = 0; c < 3; c++) {
         const s =
@@ -114,26 +120,33 @@ function halve(px: Uint8ClampedArray, size: number): Uint8ClampedArray {
   return out;
 }
 
-/** All levels of a square picture down to 4 pixels, either as BC1 blocks or as plain pixels. */
+/**
+ * All levels of a picture down to 4 pixels, either as BC1 blocks or as plain pixels. It is square
+ * unless `high` says otherwise.
+ */
 export function pictureLevels(
   px: Uint8ClampedArray,
   size: number,
   packed: boolean,
   most = Infinity,
+  high = size,
 ): Uint8Array<ArrayBuffer>[] {
   const levels: Uint8Array<ArrayBuffer>[] = [];
-  for (let s = size, p = px; s >= 4 && levels.length < most; s >>= 1) {
+  for (let s = size, t = high, p = px; Math.min(s, t) >= 4 && levels.length < most;) {
     if (packed) {
       const n = s >> 2;
-      const out = new Uint16Array(n * n * 4);
-      for (let j = 0; j < n; j++) {
+      const rows = t >> 2;
+      const out = new Uint16Array(n * rows * 4);
+      for (let j = 0; j < rows; j++) {
         for (let i = 0; i < n; i++) block(p, s * 4, (j * s + i) * 16, out, (j * n + i) * 4);
       }
       levels.push(new Uint8Array(out.buffer));
     } else {
       levels.push(new Uint8Array(p));
     }
-    if (s > 4 && levels.length < most) p = halve(p, s);
+    if (Math.min(s, t) > 4 && levels.length < most) p = halve(p, s, t);
+    s >>= 1;
+    t >>= 1;
   }
   return levels;
 }

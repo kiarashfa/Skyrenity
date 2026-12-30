@@ -41,7 +41,6 @@ const WINE: Rgb = [0.16, 0.01, 0.03];
 const ORANGE: Rgb = [0.62, 0.17, 0.01];
 const GOLD: Rgb = [0.5, 0.29, 0.02];
 const YELLOW: Rgb = [0.68, 0.45, 0.02];
-const PURPLE: Rgb = [0.12, 0.03, 0.26];
 const BLACK: Rgb = [0.02, 0.021, 0.024];
 const BROWN: Rgb = [0.09, 0.045, 0.02];
 
@@ -53,22 +52,6 @@ const paint = (
   fin: Livery['fin'],
   engines = false,
 ): Livery => ({ body, first, second, layout, fin, engines });
-
-/** Invented airlines: no real one looks quite like these. */
-export const AIRLINES: Livery[] = [
-  paint(WHITE, NAVY, SKY, 'plain', 'bands'),
-  paint(WHITE, RED, WHITE, 'belly', 'disk', true),
-  paint(WHITE, TEAL, GOLD, 'rear', 'split'),
-  paint(WHITE, BLUE, YELLOW, 'whole', 'steps', true),
-  paint(SILVER, WINE, WHITE, 'stripes', 'bands'),
-  paint(WHITE, ORANGE, PURPLE, 'wave', 'split', true),
-  paint(WHITE, GREEN, YELLOW, 'rear', 'steps'),
-  paint(CREAM, BROWN, GOLD, 'stripes', 'disk'),
-  paint(WHITE, PURPLE, ORANGE, 'plain', 'split', true),
-  paint(WHITE, BLACK, RED, 'halves', 'bands'),
-  paint(WHITE, SKY, NAVY, 'wave', 'disk'),
-  paint(YELLOW, RED, WHITE, 'plain', 'one'),
-];
 
 /** Business jets are quieter. */
 export const BUSINESS: Livery[] = [
@@ -96,9 +79,8 @@ export const PRIVATE: Livery[] = [
   paint(WHITE, SKY, SKY, 'plain', 'one', true),
 ];
 
-/** Which paint schemes a class of aircraft wears. */
-export const liveriesOf = (place: string): Livery[] =>
-  place === 'jet' || place === 'heavy' ? AIRLINES : place === 'business' ? BUSINESS : PRIVATE;
+/** Which paint schemes a class of aircraft wears that belongs to no airline. */
+export const liveriesOf = (place: string): Livery[] => (place === 'business' ? BUSINESS : PRIVATE);
 
 /** Room for schemes in the shader. */
 export const MOST_LIVERIES = 16;

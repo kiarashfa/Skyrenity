@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { drawsSlowly } from '../../platform/graphics.ts';
 import { forgetPixels } from '../forget.ts';
 import { Bows, Breeze, FlownWay, Volumes } from './route.ts';
 import {
@@ -24,6 +25,8 @@ const RISE = 1320;
 const SHARE = 0.09;
 /** Cells of the land along one side. */
 const CELLS = 800;
+/** The same when the processor draws. */
+const FEW = 220;
 /** Height of the clouds in the scene when hills are drawn at their true height. */
 const CLOUDS = 0.139;
 const FOG_LEVELS = [0.018, 0.03, 0.042, 0.054, 0.064];
@@ -140,6 +143,10 @@ export class Relief {
   share = 0;
 
   private readonly renderer: THREE.WebGLRenderer;
+  /** The processor draws: only what has changed is worth a new picture. */
+  readonly slow = drawsSlowly();
+  /** Grows with everything that is not said by `pose` and `craft`. */
+  version = 0;
   private readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(32, 1.6, 0.001, 60);
   private readonly uniforms = {
@@ -185,7 +192,7 @@ export class Relief {
     /** Address of the folder with the pictures. */
     private readonly folder: string,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.slow, alpha: true });
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.uniforms.uTrue.value = RISE * this.unit(0.55);
   }
@@ -254,6 +261,7 @@ export class Relief {
     await this.renderer.compileAsync(this.scene, this.camera);
     if (this.disposed) return;
     this.ready = true;
+    this.version++;
     got(null);
   }
 
@@ -312,7 +320,7 @@ export class Relief {
     );
     add(new THREE.Mesh(plane(90), material(PLAIN_VERTEX, SEA_FRAGMENT, behind)), -2);
     // In one row with the sky and the sea behind it, so that these never cover the land.
-    const land = plane(SIZE, CELLS);
+    const land = plane(SIZE, this.slow ? FEW : CELLS);
     land.deleteAttribute('normal');
     land.boundingSphere = new THREE.Sphere(new THREE.Vector3(), SIZE);
     // Half a million points need no second copy in the page.
@@ -360,6 +368,7 @@ export class Relief {
 
   /** The light turns into another one over the next second, or `atOnce`. */
   light(l: MapLight, atOnce = false): void {
+    this.version++;
     const { goal } = this;
     const dark = l.height < -4;
     const height = dark ? NIGHT.height : Math.max(DAY[0]!.height, l.height);
@@ -420,6 +429,7 @@ export class Relief {
     map.value = this.texture(p);
     if (old !== this.uniforms.uHollow.value) old?.dispose();
     this.uniforms[`uAt${slot}`].value.set(at.u, at.v, SHARE, 1);
+    this.version++;
   }
 
   /** Air between the eye and the ground, 0 to 1. */
@@ -437,12 +447,14 @@ export class Relief {
   }
   /** The land is drawn in full up to this way from `from`; beyond it is a plain chart. */
   reveal(way: number, from?: MapPoint): void {
+    this.version++;
     this.uniforms.uReveal.value = way;
     if (from) this.uniforms.uFrom.value.set((from.u - 0.5) * SIZE, (from.v - 0.5) * SIZE);
   }
 
   /** A bow through the air from one place to another, with an aircraft on it. */
   route(from: MapPoint | null, to: MapPoint | null): void {
+    this.version++;
     if (this.bow) {
       this.scene.remove(this.bow.group);
       this.bow.group.traverse((m) => {
@@ -482,6 +494,7 @@ export class Relief {
   private volumes: Volumes | null = null;
   /** Airspace over the map, or none. */
   airspace(list: readonly MapVolume[] | null): void {
+    this.version++;
     const before = this.volumes;
     if (before) this.scene.remove(before.group);
     before?.dispose();
@@ -505,6 +518,7 @@ export class Relief {
   private planned: { points: readonly WayPoint[]; tall: number; way: FlownWay } | null = null;
   /** The way of a planned flight at its true height, or none. */
   plan(points: readonly WayPoint[] | null): void {
+    this.version++;
     if (this.planned) {
       this.scene.remove(this.planned.way.group);
       this.planned.way.dispose();
@@ -529,6 +543,7 @@ export class Relief {
     /** How far the camera will be, m: they look as thick from close by as from far away. */
     dist = 100_000,
   ): void {
+    this.version++;
     if (this.arcs) this.scene.remove(this.arcs.group);
     this.arcs?.dispose();
     this.arcs = null;
@@ -542,7 +557,8 @@ export class Relief {
   private breezeAt = 0;
   /** Wind in m/s to the east and south at a height in m, or none. */
   wind(way: { x: number; z: number } | null, height = 0): void {
-    this.breeze.blow(way, this.unit(0.5));
+    // A streak that stands still tells nothing.
+    this.breeze.blow(this.slow ? null : way, this.unit(0.5));
     if (way) this.breezeAt = height;
   }
 
@@ -553,6 +569,7 @@ export class Relief {
     /** Corners of the runway, one after the other. */
     runway: readonly [MapPoint, MapPoint, MapPoint, MapPoint],
   ): void {
+    this.version++;
     this.clearTrail();
     if (flown.length < 4 || !this.ready) return;
     const group = new THREE.Group();
@@ -612,7 +629,8 @@ export class Relief {
   resize(width: number, height: number, density: number): void {
     this.size.width = Math.max(1, width);
     this.size.height = Math.max(1, height);
-    this.renderer.setPixelRatio(density);
+    this.renderer.setPixelRatio(this.slow ? Math.min(0.6, density) : density);
+    this.version++;
     this.renderer.setSize(this.size.width, this.size.height, false);
   }
 

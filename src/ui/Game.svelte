@@ -65,6 +65,7 @@
   import { removeFlights } from '../platform/records.ts';
   import { hourOf, HOURS, NOW, timeOf } from '../data/hours.ts';
   import { SKY_LIST } from '../data/skies.ts';
+  import { drawsSlowly } from '../platform/graphics.ts';
   import { load, save } from '../platform/store.ts';
   import { readSwitches, type Switches } from '../platform/switches.ts';
   import { DEG } from '../sim/math/geo.ts';
@@ -621,7 +622,7 @@
   }
 
   function playFilm() {
-    if (film && !calm() && !document.hidden) void film.play().catch(() => {});
+    if (film && !calm() && !drawsSlowly() && !document.hidden) void film.play().catch(() => {});
   }
 
   function back() {

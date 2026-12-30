@@ -40,9 +40,12 @@ async function backFromDropbox(page: Page) {
   await page.goto('./user/?code=code-1&state=state-1');
   await expect(page.getByText('Saved just now')).toBeVisible();
 }
+/** These pages work without the map, and loading it takes the most time. */
+const withoutMap = (page: Page) => page.route('**/map/bay/**', (r) => r.abort());
 /** Another computer with the same account. */
 async function second(browser: Browser, share: CloudHandle) {
   const page = await (await browser.newContext()).newPage();
+  await withoutMap(page);
   await stubCloud(page, { share });
   return page;
 }
@@ -53,6 +56,7 @@ const lines = async (page: Page) => {
 };
 
 test.beforeEach(async ({ page }) => {
+  await withoutMap(page);
   await own(page);
   await expect(page.getByText('All you have made, in one file')).toBeVisible();
   const offered = await button(page, 'Connect Dropbox').count();

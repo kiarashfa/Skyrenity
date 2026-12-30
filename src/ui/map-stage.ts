@@ -4,6 +4,7 @@ import { REGION, REGION_FILES } from '../data/map/index.ts';
 import { type MapLight, type MapPose, type MapPoint, Relief } from '../render/map/relief.ts';
 import type { Landed, Moment } from '../game/flight-watch.ts';
 import { fromStrip, pathAbove, type Strip } from '../game/runways.ts';
+import { drawsSlowly } from '../platform/graphics.ts';
 import { DEG } from '../sim/math/geo.ts';
 import { sunDirection } from '../world/sun.ts';
 
@@ -55,8 +56,12 @@ export class MapStage {
     private readonly base: string,
     /** After every picture. */
     private readonly onframe: () => void,
-    private readonly calm: () => boolean,
-  ) {}
+    calm: () => boolean,
+  ) {
+    this.calm = () => calm() || drawsSlowly();
+  }
+  /** Films and flights of the camera are left out. */
+  private readonly calm: () => boolean;
 
   /** Loads the map, and the sharper picture of the place that is seen first. */
   async open(first?: string): Promise<void> {
@@ -101,6 +106,7 @@ export class MapStage {
     this.before = now;
     const r = this.relief;
     if (!r?.ready) return;
+    if (r.slow) return this.keepUp(r, now);
     if (this.move) {
       if (this.move(dt)) this.finish();
     } else if (this.swing && this.middle && !this.calm()) {
@@ -110,6 +116,20 @@ export class MapStage {
     r.draw(now / 1000, dt);
     this.onframe();
   };
+
+  private shown = '';
+  private looked = 0;
+  /** Without a graphics card: a new picture only when there is something new, and never a glide. */
+  private keepUp(r: Relief, now: number): void {
+    if (this.move?.(9)) this.finish();
+    if (now - this.looked < 200) return;
+    this.looked = now;
+    const { air, dim, tall, version } = r;
+    const next = JSON.stringify([r.pose, r.craft, air, dim, tall, version]);
+    if (next !== this.shown) r.draw(now / 1000, 9);
+    this.shown = next;
+    this.onframe();
+  }
 
   private finish(): void {
     this.move = null;

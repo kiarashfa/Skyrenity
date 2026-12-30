@@ -110,6 +110,24 @@ vec3 fromPhoto(vec3 p) {
 }
 `;
 
+/** Color of the pavement without its details, from the picture of its tone. */
+export const GLSL_PAVEMENT = /* glsl */ `
+/** cement tells concrete from asphalt. The picture is blurred and holds shadows and haze: only a little of it stays. */
+vec3 pavement(vec3 tone, float pale, out float cement) {
+  // The same step from picture to surface color as for the aerial picture.
+  vec3 own = fromPhoto(tone);
+  float bright = dot(own, vec3(0.2126, 0.7152, 0.0722));
+  cement = smoothstep(0.19, 0.225, bright - pale);
+  vec3 even = mix(vec3(0.128, 0.127, 0.126), vec3(0.252, 0.243, 0.226), cement);
+  return mix(even, own * mix(1.0, dot(even, vec3(0.2126, 0.7152, 0.0722)) / max(bright, 0.02), 0.5), 0.34);
+}
+/** Share of the fine lines at a place of the airport: 1 close by. */
+float fineLines(vec2 p, vec4 lines) {
+  vec2 far = abs(p - lines.xy) / max(lines.z, 1.0);
+  return lines.z > 0.0 ? 1.0 - smoothstep(0.8, 0.95, max(far.x, far.y)) : 0.0;
+}
+`;
+
 export const GLSL_GROUND = /* glsl */ `
 precision highp sampler2DArray;
 uniform sampler2DArray uKinds;

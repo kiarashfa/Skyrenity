@@ -20,6 +20,9 @@ import { Keyboard } from '../input/keyboard.ts';
 import { type Grip, Pointer } from '../input/pointer.ts';
 import { AIRLINES } from '../data/airlines.ts';
 import { RadioRoom, type RadioView } from './radio.ts';
+import { loadWays } from '../data/traffic.ts';
+import { apronOf } from '../traffic/apron.ts';
+import { Ways } from '../traffic/ways.ts';
 import { TrafficDesk } from './traffic.ts';
 import letters from '../styles/fonts/hanken-grotesk.woff2?url';
 import { CARDINAL_LINES, CARDINAL_PAINT, MARK } from '../data/aircraft/cessna-177b-paint.ts';
@@ -747,6 +750,11 @@ export class Simulator {
         off: s.off,
       },
     );
+    // Lines and markings on the airports follow as soon as the networks are here.
+    const { terrain } = this.view;
+    void loadWays().then((files) => {
+      if (!this.disposed) terrain.paintAprons(files.map((f) => apronOf(new Ways(f))));
+    });
     if (this.view.cockpit.hasScreen) {
       this.screen = new GpsScreen(new GpsMap(this.view.terrain.ground));
       this.view.cockpit.screen.value = this.screen.texture;

@@ -470,6 +470,7 @@ export class WorldView {
     this.aircraft.people.onShape = (m) => add('aircraft', order, [m], world);
     this.scene.add(this.aircraft.group);
     add('terrain', 20, [this.terrain.mesh], world);
+    add('terrain', 21, [this.terrain.apronMesh], world);
     add('water', 21, [this.terrain.waterMesh], world);
     add('sky', 30, [this.sky.mesh], world);
     if (this.stars) {
@@ -491,7 +492,8 @@ export class WorldView {
     this.scene.add(this.rings.group);
     this.aircraft.glow.renderOrder = 42;
     this.aircraft.glow.onBeforeRender = this.aircraft.disc.onBeforeRender;
-    this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.waterMesh, this.sky.mesh);
+    this.scene.add(this.cockpit.group, this.terrain.mesh, this.terrain.apronMesh);
+    this.scene.add(this.terrain.waterMesh, this.sky.mesh);
     this.front.scene.add(
       this.threads.mesh,
       this.wing.group,

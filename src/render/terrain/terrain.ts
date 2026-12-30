@@ -12,6 +12,7 @@ import { LIGHT_KEYS, pick, SHADOW_KEYS, type Shared } from '../shared.ts';
 import type { SunShadow } from '../sun-shadow.ts';
 import { AircraftShadow } from './aircraft-shadow.ts';
 import { AirportPaint } from './airport-paint.ts';
+import { APRON_FRAGMENT, type Strokes } from './apron-map.ts';
 import { GRID, TERRAIN_FRAGMENT, TERRAIN_VERTEX, WATER_FRAGMENT } from './shaders.ts';
 import type { Land } from '../../world/land.ts';
 import type { Fog } from '../clouds/fog.ts';
@@ -41,6 +42,9 @@ export interface TerrainView {
 const MAX_TILES = 400;
 
 /** The ground: a tree of map tiles, all drawn with one grid in one call. */
+/** Tiles beyond this way have no fine lines, m. */
+const LINES_REACH = 480;
+
 export class Terrain {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   readonly ground = new GroundHeights();
@@ -62,6 +66,11 @@ export class Terrain {
   private readonly wetTiles = new Float32Array(MAX_TILES * 4);
   private readonly wetMorphs = new Float32Array(MAX_TILES * 2);
   private wetCount = 0;
+  /** And for those near an airport with fine lines on its pavement. */
+  readonly apronMesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  private readonly apronTiles = new Float32Array(MAX_TILES * 4);
+  private readonly apronMorphs = new Float32Array(MAX_TILES * 2);
+  private apronCount = 0;
   private readonly sphere = new THREE.Sphere();
   private map!: GroundMap;
   private frame = 0;
@@ -99,9 +108,13 @@ export class Terrain {
     const wet = new THREE.InstancedBufferGeometry();
     wet.setAttribute('position', g.getAttribute('position'));
     wet.setIndex(g.getIndex());
+    const apron = new THREE.InstancedBufferGeometry();
+    apron.setAttribute('position', g.getAttribute('position'));
+    apron.setIndex(g.getIndex());
     for (const [to, tiles, morphs] of [
       [g, this.tiles, this.morphs],
       [wet, this.wetTiles, this.wetMorphs],
+      [apron, this.apronTiles, this.apronMorphs],
     ] as const) {
       to.setAttribute('aTile', new THREE.InstancedBufferAttribute(tiles, 4));
       to.setAttribute('aMorph', new THREE.InstancedBufferAttribute(morphs, 2));
@@ -150,6 +163,27 @@ export class Terrain {
       }),
     );
     this.waterMesh.frustumCulled = false;
+    this.apronMesh = new THREE.Mesh(
+      apron,
+      new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3,
+        vertexShader: TERRAIN_VERTEX,
+        fragmentShader: APRON_FRAGMENT,
+        uniforms: { ...material.uniforms, ...this.airports.fine.uniforms },
+        transparent: true,
+        depthWrite: false,
+        // The picture below times this one.
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.DstColorFactor,
+        blendDst: THREE.ZeroFactor,
+        blendSrcAlpha: THREE.ZeroFactor,
+        blendDstAlpha: THREE.OneFactor,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
+    this.apronMesh.frustumCulled = false;
   }
 
   get poolBytes(): number {
@@ -198,7 +232,7 @@ export class Terrain {
 
   update(view: TerrainView): void {
     this.frame++;
-    this.count = this.wetCount = 0;
+    this.count = this.wetCount = this.apronCount = 0;
     this.stats.missing = 0;
     this.wanted.clear();
     const p = view.position;
@@ -223,6 +257,7 @@ export class Terrain {
     for (const [mesh, count] of [
       [this.mesh, this.count],
       [this.waterMesh, this.wetCount],
+      [this.apronMesh, this.apronCount],
     ] as const) {
       mesh.geometry.instanceCount = count;
       mesh.visible = count > 0;
@@ -338,7 +373,20 @@ export class Terrain {
       this.wetMorphs.set([start, 1 / (end - start)], this.wetCount * 2);
       this.wetCount++;
     }
+    if (d < LINES_REACH && this.airports.uniforms.uLines.value.z > 0) {
+      this.apronTiles.set(
+        this.tiles.subarray(this.count * 4, this.count * 4 + 4),
+        this.apronCount * 4,
+      );
+      this.apronMorphs.set([start, 1 / (end - start)], this.apronCount * 2);
+      this.apronCount++;
+    }
     this.count++;
+  }
+
+  /** Lines and markings of the airports. */
+  paintAprons(plans: readonly Strokes[]): void {
+    this.airports.fine.use(plans);
   }
 
   private request(key: number, priority: number): void {

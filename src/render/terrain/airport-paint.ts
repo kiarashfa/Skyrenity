@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { LocalFrame, Vec3 } from '../../sim/math/geo.ts';
 import type { Airport } from '../../world/airports.ts';
+import { ApronMap } from './apron-map.ts';
+import { GLSL_PAVEMENT } from './ground.ts';
 
 export const MAX_RUNWAYS = 6;
 /** Distance to the airport at which the paint gives way to the aerial picture, m. */
@@ -37,6 +39,8 @@ export class AirportPaint {
     /** One over columns and rows, size of a cell, meters before the start of the runway. */
     uMarkSize: { value: new THREE.Vector4() },
     uMarkMargin: { value: 0 },
+    /** Middle of the fine lines around the camera, their reach, 0 without any; strength of wear. */
+    uLines: { value: new THREE.Vector4() },
     uRunways: { value: 0 },
     uPale: { value: 0 },
     /** Start and direction; length, half width, first row, rows. */
@@ -45,6 +49,8 @@ export class AirportPaint {
   };
   private all: Ready[] = [];
   private current: Ready | null = null;
+  /** Fine lines for some airports, drawn around the camera. */
+  readonly fine: ApronMap;
   private frame: LocalFrame | null = null;
 
   /** `airports` is the list of those around the aircraft; it changes during the flight. */
@@ -52,7 +58,9 @@ export class AirportPaint {
     private readonly airports: readonly Airport[],
     private readonly renderer: THREE.WebGLRenderer,
     private readonly anisotropy: number,
-  ) {}
+  ) {
+    this.fine = new ApronMap(renderer, anisotropy);
+  }
 
   private prepare(airport: Airport): Ready {
     const texture = (
@@ -156,7 +164,11 @@ export class AirportPaint {
     }
     const u = this.uniforms;
     u.uAirport.value = best ? 1 : 0;
-    if (!best) return;
+    if (!best) {
+      u.uLines.value.set(0, 0, 0, 0);
+      return;
+    }
+    this.fine.update(best.airport.header, eye, camera.y, u.uLines.value);
     u.uAirportEye.value.set(eye.x, eye.y);
     u.uToAirport.value.fromArray(best.matrix.elements);
     if (best === this.current) return;
@@ -183,6 +195,7 @@ export class AirportPaint {
   dispose(): void {
     for (const a of this.all) this.release(a);
     this.all = [];
+    this.fine.dispose();
   }
 }
 
@@ -200,9 +213,11 @@ uniform vec4 uMarkSize;
 uniform float uMarkMargin;
 uniform int uRunways;
 uniform float uPale;
+uniform vec4 uLines;
 uniform vec4 uRunwayA[${MAX_RUNWAYS}];
 uniform vec4 uRunwayB[${MAX_RUNWAYS}];
 
+${GLSL_PAVEMENT}
 /** Share of a pixel inside an edge that is d meters away, for a pixel w meters wide. */
 float within(float d, float w) {
   return clamp(0.5 + d / max(w, 1.0e-4), 0.0, 1.0);
@@ -265,14 +280,8 @@ float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float 
   float paved = within(rough, wide);
 
   vec4 tone = textureLod(uTone, p * uToneSize, 0.0);
-  // The same step from picture to surface color as for the aerial picture.
-  vec3 own = fromPhoto(tone.rgb);
-  // The picture is blurred and holds shadows and haze. It only decides between asphalt and concrete;
-  // of its own stains a little stays.
-  float bright = dot(own, vec3(0.2126, 0.7152, 0.0722));
-  float cement = smoothstep(0.19, 0.225, bright - uPale);
-  vec3 even = mix(vec3(0.128, 0.127, 0.126), vec3(0.252, 0.243, 0.226), cement);
-  own = mix(even, own * mix(1.0, dot(even, vec3(0.2126, 0.7152, 0.0722)) / max(bright, 0.02), 0.5), 0.34);
+  float cement;
+  vec3 own = pavement(tone.rgb, uPale, cement);
   vec3 surface = mix(color, own, tone.a);
   float close = 1.0 - smoothstep(30.0, 400.0, dist);
   surface *= 1.0 + (grain * 0.16 + wear * 0.22) * close;
@@ -312,7 +321,7 @@ float groundPaint(inout vec3 color, vec2 p, vec2 px, vec2 py, float dist, float 
     float across = max(length(vec2(dot(px, to), dot(py, to))), 1.0e-3);
     float line = clamp((uAreaSize.w * 0.5 + across * 0.5 - off) / across, 0.0, 1.0) * min(1.0, uAreaSize.w / across);
     line = mix(line, area.a, smoothstep(0.5, 1.5, foot / uAreaSize.z));
-    surface = mix(surface, vec3(0.44, 0.25, 0.03), line * worn);
+    surface = mix(surface, vec3(0.44, 0.25, 0.03), line * worn * (1.0 - fineLines(p, uLines)));
   }
   if (on >= 0) {
     vec2 dir = uRunwayA[on].zw;

@@ -13,11 +13,13 @@ const LEAST = 0.35;
 /** A little is kept after the button is let go: people let go too early, ms. */
 const AFTER = 250;
 
-/** The files that are fetched when talking is switched on. */
-export const EAR_FILES = ['tinyasr.wasm', 'english.bin', 'speech.bin'] as const;
+/** The files that are fetched when talking is switched on. The large one comes in two pieces. */
+export const EAR_FILES = ['tinyasr.wasm', 'english-1.bin', 'english-2.bin', 'speech.bin'] as const;
 
-async function unpack(r: Response): Promise<ArrayBuffer> {
-  const packed = r.body!.pipeThrough(new DecompressionStream('gzip'));
+/** Joins the pieces of a packed file and unpacks it. */
+export async function unpack(pieces: readonly Promise<Response>[]): Promise<ArrayBuffer> {
+  const all = await Promise.all(pieces.map(async (r) => (await r).blob()));
+  const packed = new Blob(all).stream().pipeThrough(new DecompressionStream('gzip'));
   return new Response(packed).arrayBuffer();
 }
 
@@ -61,8 +63,8 @@ export class Listener {
       new MediaStreamAudioSourceNode(context, { mediaStream: stream }).connect(node);
       const [code, model, speech] = await Promise.all([
         this.load('tinyasr.wasm').then((r) => r.arrayBuffer()),
-        this.load('english.bin').then(unpack),
-        this.load('speech.bin').then(unpack),
+        unpack([this.load('english-1.bin'), this.load('english-2.bin')]),
+        unpack([this.load('speech.bin')]),
       ]);
       if (this.ended) return;
       const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });

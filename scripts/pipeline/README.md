@@ -142,4 +142,4 @@ Shared files follow the same rule: `aircraft/<model>`, `scenery/<kind>`, `vehicl
 python scripts/pipeline/publish.py --pack <built>/<name> --out <clone of the data repository> --manifest src/platform/packs.json
 ```
 
-Every published file carries a mark of its content in its name (`index.0c7513ac52.json`) and never changes. Browsers may therefore keep it for good, and a new edition can never be mixed up with an old one. The manifest of the site names the table of contents, so the data has to be online before the site that asks for it. Each file stays below 24 MB and a repository below 900 MB.
+Every published file carries a mark of its content in its name (`index.0c7513ac52.json`) and never changes. Browsers may therefore keep it for good, and a new edition can never be mixed up with an old one. The manifest of the site names the table of contents, so the data has to be online before the site that asks for it. Each file stays below 24 MB and a repository below 900 MB. The English model of the recognizer is larger and lies there in two pieces, which the site joins again: `split -n 2 --numeric-suffixes=1 -a 1 --additional-suffix=.bin english.bin english-`.

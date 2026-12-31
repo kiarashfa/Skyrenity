@@ -40,6 +40,10 @@ const KEEP = 4.5;
 const PARKED = 1.2;
 const SPEED_UP = 0.6;
 const SLOW_DOWN = 0.8;
+/** Time between a pushback and the first roll, s: the tug lets go. Airliners start their engines meanwhile. */
+export const LETS_GO = 8;
+export const STARTS = 72;
+export const restOf = (craft: Craft): number => (craft.place > 2 ? STARTS : LETS_GO);
 
 /** Speed limits from bends and kinds of ways, so that the aircraft can always slow down in time. */
 export function limitsOf(
@@ -47,12 +51,14 @@ export function limitsOf(
   speedAt: (s: number) => number,
   slowAt: (s: number) => number,
   last: number,
+  /** So slow it may get in a bend, m/s. */
+  least = 0.9,
 ): Float64Array {
   const n = Math.ceil(track.length / STEP) + 1;
   const out = new Float64Array(n);
   for (let k = 0; k < n; k++) {
     const bend = track.bend(k * STEP - 6, k * STEP + 6);
-    out[k] = Math.max(0.9, Math.min(speedAt(k * STEP), bend ? Math.sqrt(0.75 / bend) : Infinity));
+    out[k] = Math.max(least, Math.min(speedAt(k * STEP), bend ? Math.sqrt(0.75 / bend) : Infinity));
   }
   out[n - 1] = Math.min(out[n - 1]!, last);
   for (let k = n - 2; k >= 0; k--) {
@@ -62,7 +68,11 @@ export function limitsOf(
 }
 
 /** Pose of an aircraft on a leg. */
-export function poseOn(leg: Leg, s: number, craft: Craft): { x: number; y: number; turn: number } {
+export function poseOn(
+  leg: Pick<Leg, 'track' | 'back'>,
+  s: number,
+  craft: Craft,
+): { x: number; y: number; turn: number } {
   const [x, y] = leg.track.at(s);
   // Small ones do not jerk around at every corner of the map.
   const long = Math.max(craft.wheel, 5);
@@ -149,9 +159,9 @@ export function drive(
       const rest = Math.atan2(Math.sin(b - a), Math.cos(b - a));
       if (Math.abs(rest) > 0.3) return 'turn';
       const at = poseOn(leg, s, craft);
-      for (let k = 1; k <= 8; k++) {
+      for (let k = 1; k <= restOf(craft); k++) {
         time++;
-        const shape = { x: at.x, y: at.y, turn: a + (rest * k) / 8 };
+        const shape = { x: at.x, y: at.y, turn: a + rest * Math.min(1, k / LETS_GO) };
         if (!clear({ craft, ...shape }, time, t, by)) return 'others';
         put(shape);
       }

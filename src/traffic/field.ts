@@ -7,6 +7,7 @@ import {
   type Leg,
   limitsOf,
   poseOn,
+  restOf,
   type Standing,
   type Traffic,
 } from './drive.ts';
@@ -16,6 +17,8 @@ import { Track } from './track.ts';
 import { type End, LANE, LEAD, type Point, RUNWAY, type Stand, type Step, Ways } from './ways.ts';
 
 /** Nose wheel ahead of the middle of each class of place, m (airfield.py). */
+/** Fastest turn of an aircraft that is pushed, rad/s: the noses of large ones swing far. */
+const turnsOf = (c: Craft): number => (c.place === 4 ? 0.05 : 0.075);
 const WHEEL = [1.75, 3.7, 5.0, 12.8, 22.3];
 /** Longest wait at a runway, s. */
 const PATIENCE = 300;
@@ -278,9 +281,15 @@ export class Field implements Traffic {
       back: true,
       limits: limitsOf(
         push,
-        () => slow,
+        // A tug turns an aircraft gently, wherever the lines of the map have a corner.
+        (s) => {
+          const [p, q] = [s - 1, s + 1].map((v) => poseOn({ track: push, back: true }, v, c).turn);
+          const turns = Math.abs(Math.atan2(Math.sin(q! - p!), Math.cos(q! - p!))) / 2;
+          return Math.min(slow, turnsOf(c) / Math.max(turns, 1e-4));
+        },
         () => 0.4,
         0.5,
+        0.4,
       ),
       zones: [],
       runway: 0,
@@ -440,7 +449,7 @@ export class Field implements Traffic {
     if (typeof onto === 'string') return this.miss('onto the runway');
     const doing: { from: number; what: Doing }[] = [
       ...(way.back ? [{ from: 0, what: 'push' as const }] : []),
-      { from: way.back ? out.ends[0]! : 0, what: 'taxi out' },
+      { from: way.back ? out.ends[0]! + restOf(c) : 0, what: 'taxi out' },
       { from: out.ends.at(-1)!, what: 'hold' },
       { from: slot - time, what: 'takeoff' },
     ];

@@ -357,6 +357,15 @@ interface Aside {
   landingLight: boolean | null;
 }
 
+/** When aircraft have their landing lights on. */
+const LANDING_LIGHTS: ReadonlySet<string> = new Set([
+  'approach',
+  'landing',
+  'takeoff',
+  'climb',
+  'pattern',
+]);
+
 /** Starts everything, runs the loop and connects the modules. */
 export class Simulator {
   private view!: WorldView;
@@ -2642,15 +2651,17 @@ export class Simulator {
       this.emptied.add(ident);
       this.view.airfields.leave(ident, gone);
     }
-    this.view.airfields.receive(time, traffic.guests(time));
+    this.view.airfields.receive(time, traffic.guests(time), traffic.pushes(time));
     this.movers = traffic.at(time);
     this.stepTalk();
     if (this.replay || this.fixed) this.radio.hush();
     else this.radio.step();
     return this.movers.map((m) => ({
       ...{ kind: m.kind, paint: this.paintOf(m), at: m.at, heading: m.heading, pitch: m.pitch },
-      ...{ bank: m.bank, gear: m.gear, up: m.up, luck: (m.id * 0.618) % 1, running: m.running },
-      beam: ['approach', 'landing', 'takeoff', 'climb', 'pattern'].includes(m.doing) ? 2 : 1,
+      ...{ bank: m.bank, gear: m.gear, up: m.up, luck: (m.id * 0.618) % 1 },
+      // The beacon of an airliner turns before anybody moves it.
+      running: m.running || (m.doing === 'push' && m.carrier >= 0),
+      beam: LANDING_LIGHTS.has(m.doing) ? 2 : m.doing === 'push' ? 0 : 1,
     }));
   }
   private paintOf(m: Mover): number {

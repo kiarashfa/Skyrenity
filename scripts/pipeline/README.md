@@ -91,7 +91,7 @@ Vehicles, small gear and people around the gates come from free models of the sa
 node scripts/pipeline/gear.mjs <folder of the models> <built>/assets-core/gear
 ```
 
-Where the vehicles wait is chosen once for each gate, so that they get to every usual type of aircraft and back without touching anything. Run it again after the terminals, the stands or the sizes in `src/world/service.ts` have changed; it takes about two minutes. `terminals.py --around <around.json>` writes the outlines of the buildings that it needs.
+Where the vehicles wait is chosen once for each gate, so that they get to every usual type of aircraft and back without touching anything. Run it again after the terminals, the stands or the sizes in `src/world/service.ts` have changed; it takes about four minutes. `terminals.py --around <around.json>` writes the outlines of the buildings that it needs.
 
 ```sh
 npx rolldown scripts/pipeline/yards.ts --platform node --file <yards.mjs>

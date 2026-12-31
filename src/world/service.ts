@@ -29,13 +29,16 @@ const SIZE: Readonly<
 > = {
   tower: { ahead: 2.1, behind: 1.4, half: 1.1, tall: true, radius: 5 },
   power: { ahead: 2.4, behind: 1.5, half: 0.8, tall: false, radius: 5 },
-  tug: { ahead: 7.9, behind: 3.4, half: 1.5, tall: true, radius: 5 },
+  tug: { ahead: 3.6, behind: 3.4, half: 1.5, tall: true, radius: 4.2 },
   belt: { ahead: 4.1, behind: 3.6, half: 1.3, tall: false, radius: 4.4 },
   train: { ahead: 1.7, behind: 1.6, half: 0.85, tall: false, radius: 3.7 },
   fuel: { ahead: 4.9, behind: 4.2, half: 1.6, tall: true, radius: 6.5 },
   food: { ahead: 4.9, behind: 4.2, half: 1.35, tall: true, radius: 6.5 },
   stairs: { ahead: 4, behind: 2.9, half: 1.4, tall: true, radius: 5.5 },
 };
+/** From the middle of a tug to the end of its tow bar, which is thin, m. */
+export const BAR = 7.9;
+const barOf = (unit: Unit): { bar?: number } => (unit === 'tug' ? { bar: BAR } : {});
 /** From the tractor to its first cart, and from one cart to the next, m. */
 export const HITCH = 3.25;
 export const CART = 3.4;
@@ -66,6 +69,8 @@ export interface YardFile {
   rings: number[][];
   /** By the number of the stand, five numbers for each place: unit, carts, x and y (0.1 m), direction (degrees). */
   gates: Record<string, number[]>;
+  /** Stands where a tug gets to the usual types: aircraft leave from there. */
+  tugs: number[];
 }
 export function slotsOf(file: YardFile, stand: number): Slot[] {
   const v = file.gates[stand] ?? [];
@@ -195,15 +200,13 @@ interface Rect {
   ahead: number;
   behind: number;
   half: number;
+  /** Something thin that reaches farther ahead. */
+  bar?: number;
 }
 const rectOf = (s: Slot | (Spot & { unit: Unit; carts: number })): Rect => {
   const { ahead, behind, half } = SIZE[s.unit];
-  return {
-    at: s,
-    ahead,
-    behind: s.unit === 'train' && s.carts > 1 ? trainLong(s.carts) : behind,
-    half,
-  };
+  const long = s.unit === 'train' && s.carts > 1 ? trainLong(s.carts) : behind;
+  return { at: s, ahead, behind: long, half, ...barOf(s.unit) };
 };
 /** How far a place is from a rectangle, 0 inside. */
 function away(r: Rect, x: number, y: number): number {
@@ -222,9 +225,15 @@ function rim(r: Rect, step = 1.6): Corner[] {
       out.push([p.x, p.y]);
     }
   }
+  const { bar } = r;
+  if (bar)
+    for (let u = r.ahead + step; u < bar + step; u += step) {
+      const p = moved(r.at, Math.min(u, bar));
+      out.push([p.x, p.y]);
+    }
   return out;
 }
-const reachOf = (r: Rect) => Math.max(r.ahead, r.behind) + r.half;
+const reachOf = (r: Rect) => Math.max(r.bar ?? r.ahead, r.behind) + r.half;
 const meet = (a: Rect, b: Rect, spare: number) =>
   Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y) < reachOf(a) + reachOf(b) + spare &&
   (rim(a).some(([x, y]) => away(b, x, y) < spare) ||
@@ -314,6 +323,21 @@ export class Surroundings {
     return this.known[k] === 1;
   }
 
+  /** Where somebody may drive through who comes from the taxiway: only things that stand there count. */
+  passable(x: number, y: number): boolean {
+    for (const t of this.tunnels) if (farFrom(x, y, t.a, t.b) < t.half) return false;
+    for (const g of this.near) {
+      const room = ROOM[g.place]!;
+      const [ahead, left] = toStand(g, x, y);
+      const beside = Math.abs(left);
+      if (ahead < room.nose + 1 && ahead > -room.tail && beside < room.half + 1) return false;
+      if (ahead < room.front + 1 && ahead > -room.rear - 1 && beside < room.span + 1) return false;
+    }
+    return this.rings.every(
+      (r) => !inside(x, y, r) && r.every((a, k) => farFrom(x, y, a, r[(k + 1) % r.length]!) > 0.6),
+    );
+  }
+
   /** Free of buildings, bridges, taxiways and of the way that aircraft take to other gates. */
   free(x: number, y: number, spare: number): boolean {
     if (!this.mine(x, y)) return false;
@@ -392,7 +416,7 @@ function workplaces(unit: Unit, carts: number, g: Gate, c: CraftShape, chance: n
     case 'stairs':
       return [fromStand(g, first, c.half + 4.15, -right)];
     case 'tug':
-      return [fromStand(g, WHEEL[g.place]! + 7.9, 0, Math.PI)];
+      return [fromStand(g, WHEEL[g.place]! + BAR, 0, Math.PI)];
     case 'tower':
     case 'power':
       return [];
@@ -490,6 +514,10 @@ function* waysIn(s: Slot, spot: Spot): Iterable<[Spot, Piece[]]> {
   if (!train) {
     starts.push([straight(5, true)]);
     for (const bend of [1, -1] as const) starts.push([{ bend, long: radius * 1.3, back: true }]);
+    if (s.unit === 'tug')
+      for (const bend of [1, -1] as const)
+        for (const angle of [0.7, 2, 2.8])
+          starts.push([{ bend, long: radius * angle, back: true }]);
   }
   const rear = s.unit === 'fuel';
   const ends = rear
@@ -497,7 +525,7 @@ function* waysIn(s: Slot, spot: Spot): Iterable<[Spot, Piece[]]> {
     : train
       ? [train, train + 4]
       : s.unit === 'tug'
-        ? [6, 3]
+        ? [6, 3, 1.5, 0.5]
         : [6, 4, 9];
   for (const first of starts) {
     const from = new Drive(s, first, radius).end;
@@ -547,7 +575,7 @@ export function inTheWay(slot: Slot, jobs: readonly (Job | null)[], spare = DRIV
     const { ahead, behind, half } = SIZE[j.slot.unit];
     return [j.there, j.home].some((d) =>
       Array.from({ length: Math.ceil(d.long / STEP) + 1 }, (_, k) => d.at(k * STEP)).some((at) =>
-        meet({ at, ahead, behind, half }, own, spare),
+        meet({ at, ahead, behind, half, ...barOf(j.slot.unit) }, own, spare),
       ),
     );
   });
@@ -591,7 +619,11 @@ function* jobSteps(
       )
         return false;
       if (slot.unit === 'tug' && ahead < WHEEL[g.place]! - 0.5) return false;
-      return near.open(x, y) && docked.every((t) => farFrom(x, y, t.a, t.b) > t.half + 0.2);
+      // The tow bar ends below the nose, where no bridge gets.
+      const below = slot.unit === 'tug' && ahead < WHEEL[g.place]! + 3;
+      return (
+        near.open(x, y) && (below || docked.every((t) => farFrom(x, y, t.a, t.b) > t.half + 0.2))
+      );
     };
     for (const spot of workplaces(slot.unit, slot.carts, g, c, chance)) {
       const rect = rectOf({ ...slot, ...spot, carts: 1 });
@@ -604,12 +636,14 @@ function* jobSteps(
         if (u < c.tail - 3) return false;
         // Close to its work it is as near to the hull as there.
         const last = Math.hypot(at.x - spot.x, at.y - spot.y) < 3;
-        const r = { at, ...size };
+        const r = { at, ...size, ...barOf(slot.unit) };
         return rim(r, 3).every(([x, y]) => free(x, y, last ? 'work' : 'way')) && alone(r);
       };
       const there = yield* clear(waysIn(slot, spot), radius, ok);
-      const home = there && (yield* clear(waysHome(slot, spot), radius, ok));
-      if (!home) continue;
+      // A tug goes home from where it lets the aircraft go, see pushback.ts.
+      const home =
+        slot.unit === 'tug' ? there : there && (yield* clear(waysHome(slot, spot), radius, ok));
+      if (!there || !home) continue;
       busy.push(...standing(slot, spot, there));
       const [begin, end] = TIMES[slot.unit];
       const late = luck(g.stand, k + 40) * 38;
@@ -659,6 +693,8 @@ export interface Step extends Spot {
   since: number;
   /** Which of the stops, for what is done there. */
   stop: number;
+  /** They wave to the pilot. */
+  waves?: boolean;
 }
 
 /** A way around some places, for ever. */
@@ -812,15 +848,21 @@ function* walkerSteps(
     stopAt(wheel + 4, -c.half - 3, 2.6),
     ...c.engines.slice(0, 1).map(([l]) => stopAt(c.wing[0] + 5.5, -l - 0.4, Math.PI)),
     stopAt(c.wing[2] + 2.4, -c.span + 1, 2.4),
-  ].filter(quiet);
+  ];
   yield;
   const rest = [
     ...slots.flatMap((s) => by(s.unit, s.carts, s)),
     stopAt(ROOM[g.place]!.nose + 3, -5, 2.4),
   ].filter((p) => {
     const [ahead, left] = toStand(g, p.x, p.y);
-    return quiet(p) && !(Math.abs(left) < c.half + 2.5 && ahead < ROOM[g.place]!.nose);
+    return !(Math.abs(left) < c.half + 2.5 && ahead < ROOM[g.place]!.nose);
   });
+  // Where it is narrow they stand closer to the vehicles that come by.
+  const those = (list: Place[]) => {
+    const calm = list.filter(quiet);
+    return calm.length > 1 ? calm : list.filter((p) => free(p.x, p.y));
+  };
+  const [works, rests] = [those(work), those(rest)];
   const many = Math.round((g.place === 4 ? 3.5 : 2) + luck(seed, 1) * 2.4);
   const out: Walker[] = [];
   const taken: Place[] = [];
@@ -841,8 +883,8 @@ function* walkerSteps(
   };
   for (let k = 0; k < many; k++) {
     yield;
-    const own = pick(work, 1 + Math.floor(luck(seed, k + 20) * 3), 100 + k);
-    const idle = own && pick(rest, 1 + Math.floor(luck(seed, k + 30) * 2), 200 + k);
+    const own = pick(works, 1 + Math.floor(luck(seed, k + 20) * 3), 100 + k);
+    const idle = own && pick(rests, 1 + Math.floor(luck(seed, k + 30) * 2), 200 + k);
     if (own && idle)
       out.push({
         work: own,
@@ -922,12 +964,12 @@ export function momentOf(j: Job, time: number, came: number, goes: number, chanc
   if (j.slot.unit === 'tug') {
     // It comes shortly before the departure; some stand there all day.
     if (goes === Infinity) return chance < 0.3 ? { is: 'work', t: 1e6, left: 1e6 } : { is: 'home' };
+    // From then on it is with the aircraft, see pushback.ts.
+    if (time >= goes) return { is: 'home' };
     const start = goes - 110 - chance * 40;
     if (start < came + 60 || time < start) return { is: 'home' };
     if (time < start + j.there.seconds) return { is: 'there', t: time - start };
-    const stop = goes + 14;
-    if (time < stop) return { is: 'work', t: time - start - j.there.seconds, left: stop - time };
-    return time < stop + back ? { is: 'back', t: time - stop } : { is: 'home' };
+    return { is: 'work', t: time - start - j.there.seconds, left: 1e6 };
   }
   const always = came === -Infinity;
   const first = always ? -ROUND * (1 + chance) : came;

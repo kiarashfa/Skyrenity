@@ -78,7 +78,8 @@ export class Others {
           station: word(`${facts.call} Ground`),
         });
       }
-      if (due(f.taxi)) {
+      // They ask while the crew on the ground still waits for them.
+      if (due(f.taxi && f.taxi - (f.carrier >= 0 ? 16 : 0))) {
         both(ground, 'Ground', TOWER.taxiShort, PILOT.taxiReadShort, {
           station: word(`${facts.call} Ground`),
         });

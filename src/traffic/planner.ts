@@ -12,6 +12,8 @@ export interface PlannerSetup {
   carriers: Carrier[];
   /** Seconds of the local day at time 0. */
   day: number;
+  /** Stands with a tug, by airport. */
+  tugs?: Readonly<Record<string, readonly number[]>>;
 }
 
 export interface Look {
@@ -86,7 +88,7 @@ export class Planner {
   private open(ident: string, look: Look) {
     const ways = this.ways.get(ident)!;
     const field = new Field(ways);
-    const { kinds, carriers, facts, day } = this.setup;
+    const { kinds, carriers, facts, day, tugs } = this.setup;
     const begin = look.time - BEFORE;
     ways.stands.forEach((s, k) => {
       if (s.craft < 0) return;
@@ -107,6 +109,7 @@ export class Planner {
       look.wind,
       day,
       begin,
+      tugs?.[ident] ? new Set(tugs[ident]) : null,
     );
     const one = { field, schedule };
     this.live.set(ident, one);

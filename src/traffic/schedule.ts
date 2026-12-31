@@ -93,6 +93,8 @@ export class Schedule {
     /** Seconds of the local day at time 0. */
     private readonly day: number,
     begin: number,
+    /** Stands from which a tug can push somebody: most leave from there. */
+    private readonly tugs: ReadonlySet<number> | null = null,
   ) {
     this.clock = begin;
     this.seed = [...field.ways.ident].reduce((s, c) => (s * 31 + c.charCodeAt(0)) | 0, 7) >>> 0;
@@ -109,6 +111,13 @@ export class Schedule {
   }
   private pick<T>(list: readonly T[]): T | undefined {
     return list[Math.floor(this.chance() * list.length)];
+  }
+  /** One of some stands, more often one with a tug. */
+  private stand(list: readonly number[], often: number): number | undefined {
+    const { tugs } = this;
+    if (!tugs) return this.pick(list);
+    const those = list.filter((k) => tugs.has(k));
+    return this.pick(those.length && this.chance() < often ? those : list);
   }
   private end(use: 'land' | 'leave', c: Craft): End | undefined {
     const more = c.place === 4 ? this.flow.heavy : c.place < 2 ? this.flow.small : undefined;
@@ -149,7 +158,7 @@ export class Schedule {
     const out = this.chance() < 0.5 + (taken.length / big.length - 0.62) * 1.6;
     for (let n = 0; n < TRIES; n++) {
       if (out) {
-        const k = this.pick(taken);
+        const k = this.stand(taken, 0.95);
         const g = k === undefined ? undefined : field.guest(k, time);
         // Nobody leaves right after coming.
         if (!g || g.from > time - 1500) continue;
@@ -157,7 +166,8 @@ export class Schedule {
         const f = end && field.depart(k!, end, course(), Math.ceil(time) + 15 * n);
         if (f) return f;
       } else {
-        const k = this.pick(big.filter((s) => !field.guest(s, time + FIRST - 400)));
+        const free = big.filter((s) => !field.guest(s, time + FIRST - 400));
+        const k = this.stand(free, 0.75);
         if (k === undefined) return null;
         const v = this.visitor(stands[k]!.place, this.chance());
         const end = v && this.end('land', v.craft);

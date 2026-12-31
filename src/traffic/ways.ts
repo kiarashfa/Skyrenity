@@ -214,6 +214,18 @@ export class Ways {
       );
   }
 
+  /** Ways on which somebody rolls out of a stand with the nose first, because the lane lies ahead; by stand. */
+  ahead(): Map<number, readonly Point[]> {
+    const out = new Map<number, readonly Point[]>();
+    this.stands.forEach((s, k) => {
+      const lead = this.links[s.node]!.find((l) => this.edges[l.edge]!.kind === LEAD);
+      if (!lead) return;
+      const off = this.turnAt(lead, false) - s.turn;
+      if (Math.cos(off) > Math.cos(0.8)) out.set(k, this.points(lead));
+    });
+    return out;
+  }
+
   /** Where a step begins and ends, and its directions there. */
   from(s: Step): number {
     const e = this.edges[s.edge]!;

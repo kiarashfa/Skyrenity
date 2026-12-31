@@ -4,6 +4,7 @@ import { DEG, type Geo, LocalFrame } from '../../sim/math/geo.ts';
 import type { ParkedKind } from '../../world/airfields.ts';
 import type { Bridge } from '../../world/bridges.ts';
 import type { Nook } from '../../world/hangars.ts';
+import { type Push, Pushback } from '../../world/pushback.ts';
 import {
   GEAR,
   type Gear,
@@ -167,6 +168,18 @@ interface Post {
   };
   /** Which things stood still when the shadows were drawn. */
   still: string;
+  /** The aircraft that is pushed out of here, with its tug and crew. */
+  out: Pushback | null;
+}
+
+/** Who is pushed out of which stand, and the clock of its plan. */
+export type Pushes = ReadonlyMap<number, { push: Push; clock: number }>;
+
+/** While an aircraft is pushed its tug is with it and not where the plan of the gate has it. */
+function tow(out: Pushback, things: Placed[], clock = 0): void {
+  const at = out.tug(clock);
+  const tug = things.find((t) => t.gear === 'tug');
+  if (at && tug) Object.assign(tug, at, { lift: 0, moves: true });
 }
 
 /** What is known about an airport before anybody looks at it. */
@@ -346,7 +359,7 @@ export class Service {
     const post = (gate: Gate, rest: Pick<Post, 'slots' | 'around' | 'fixed'>): Post => ({
       ...{ east: gate.x * sin - gate.y * cos, south: -(gate.x * cos + gate.y * sin) },
       ...{ things: [], seen: { ...never } },
-      ...{ gate, ...rest, works: new Map(), heights: new Map(), still: '' },
+      ...{ gate, ...rest, works: new Map(), heights: new Map(), still: '', out: null },
     });
     const posts = (yard?.gates ?? []).map((gate) =>
       post(gate, {
@@ -388,6 +401,7 @@ export class Service {
     visits: ReadonlyMap<number, Visit> | null,
     kinds: readonly ParkedKind[],
     kindOf: (craft: number) => number | undefined,
+    pushes: Pushes | null = null,
   ): void {
     const { stats } = this;
     const { ground } = c;
@@ -428,9 +442,18 @@ export class Service {
       const [came, goes] = visit
         ? [visit.came, visit.goes]
         : [fixed ? -Infinity : Infinity, Infinity];
+      const push = pushes?.get(gate.stand);
+      if (post.out && post.out.push !== push?.push) post.out = null;
+      if (push && work && !post.out && kinds[kind]?.skin) {
+        const slot = work.jobs.find((j) => j?.slot.unit === 'tug')?.slot ?? null;
+        const { place } = gate;
+        post.out = new Pushback(push.push, kinds[kind]!, place, post.around!, slot, work.people);
+      }
+      post.out?.think(1);
       const same = seen.work === work && seen.came === came && seen.goes === goes;
       if (!same || seen.moves || !(Math.abs(time - seen.time) < LOOK)) {
         const things = fixed?.things ?? gearAt(gate, post.slots, work, time, came, goes);
+        if (post.out) tow(post.out, things, pushes?.get(gate.stand)?.clock);
         this.look(c, post, things, sin, cos, ground, way);
         const moves = post.things.some((t) => t.moves);
         // Not all gates in the same picture.
@@ -449,10 +472,14 @@ export class Service {
     for (const post of near) {
       const { seen } = post;
       if (seen.moves) for (const t of post.things) if (t.moves) this.lay(c, t, eye);
-      if (!seen.work || Math.hypot(post.east - eye.x, post.south - eye.z) > PEOPLE[1] + 60)
-        continue;
-      for (const w of seen.work.people)
-        this.stand(c, post, w, walkerAt(w, time, seen.came, seen.goes), eye, sin, cos, ground);
+      // Those who push an aircraft walk far from their gate.
+      const reach = PEOPLE[1] + (post.out ? 240 : 60);
+      if (!seen.work || Math.hypot(post.east - eye.x, post.south - eye.z) > reach) continue;
+      const clock = pushes?.get(post.gate.stand)?.clock ?? 0;
+      seen.work.people.forEach((w, k) => {
+        const step = post.out?.walker(k, clock, time) ?? walkerAt(w, time, seen.came, seen.goes);
+        this.stand(c, post, w, step, eye, sin, cos, ground);
+      });
     }
     if (nearest) this.plan(nearest.post, nearest.kind, kinds, stats.unplanned > 20);
     for (const p of all) {
@@ -602,7 +629,8 @@ export class Service {
       const a = Math.floor(at) % count;
       return { a: from + a, b: from + ((a + 1) % count), mix: at - Math.floor(at) };
     };
-    const stands = luck(Math.floor(w.luck * 1e6), s.stop) < 0.45 ? 'look_around' : 'idle';
+    const looks = luck(Math.floor(w.luck * 1e6), s.stop) < 0.45 ? 'look_around' : 'idle';
+    const stands = s.waves ? 'wave' : looks;
     const walk = frame('walk', s.since);
     const idle = frame(stands, s.since + w.luck * 5);
     if (s.walks > 0.99) p.state.setXYZW(k, walk.a, walk.b, walk.mix, w.luck);

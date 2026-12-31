@@ -41,7 +41,7 @@ import {
 } from '../../world/apron-light.ts';
 import { airfieldLife, type HangarField } from '../../world/hangars.ts';
 import { Hangars } from './hangars.ts';
-import { type Crew, type GearShapes, Service } from './gear.ts';
+import { type Crew, type GearShapes, type Pushes, Service } from './gear.ts';
 import { Terminals } from './terminals.ts';
 import { Windsocks } from './windsocks.ts';
 
@@ -164,8 +164,11 @@ export class Airfields {
   private readonly bridges: Bridges;
   readonly service: Service;
   /** Who is at the gates of each airport, and at what time; nobody moves without. */
-  private visits: { time: number; of: ReadonlyMap<string, ReadonlyMap<number, Visit>> } | null =
-    null;
+  private visits: {
+    time: number;
+    of: ReadonlyMap<string, ReadonlyMap<number, Visit>>;
+    pushes: ReadonlyMap<string, Pushes>;
+  } | null = null;
   private frame: LocalFrame | null = null;
   private count = 0;
 
@@ -497,8 +500,12 @@ export class Airfields {
   }
 
   /** Tells who is at the gates, so that the bridges can come and go. */
-  receive(time: number, of: ReadonlyMap<string, ReadonlyMap<number, Visit>>): void {
-    this.visits = { time, of };
+  receive(
+    time: number,
+    of: ReadonlyMap<string, ReadonlyMap<number, Visit>>,
+    pushes: ReadonlyMap<string, Pushes>,
+  ): void {
+    this.visits = { time, of, pushes };
   }
 
   private readonly eye = new THREE.Vector3();
@@ -512,7 +519,10 @@ export class Airfields {
     const here = visits?.of.get(p.ident) ?? null;
     const kindOf = (craft: number) => p.types.get(craft);
     if (f) this.bridges.place(f, this.eye, time, here, this.kinds, kindOf);
-    if (crew) this.service.place(crew, this.eye, time, here, this.kinds, kindOf);
+    if (crew) {
+      const pushes = visits?.pushes.get(p.ident) ?? null;
+      this.service.place(crew, this.eye, time, here, this.kinds, kindOf, pushes);
+    }
     // Shadows that stand still are drawn once; those of a moving bridge follow it twice a second.
     const stirred = !!f?.stirred || !!crew?.stirred;
     if (stirred && group.position.length() < SHADOWS && this.count - this.stirred > 30) {

@@ -1,4 +1,5 @@
 import { loadWays, TRAFFIC } from '../data/traffic.ts';
+import { loadYards } from '../data/terminals/index.ts';
 import type { Geo } from '../sim/math/geo.ts';
 import { DEG } from '../sim/math/geo.ts';
 import { type Guest, LiveTraffic, type Mover, type Player } from '../traffic/live.ts';
@@ -41,7 +42,7 @@ export class TrafficDesk {
       this.heard++;
       this.live?.hear(data, kinds[data.kind]!.name);
     };
-    void loadWays().then((files) => {
+    void Promise.all([loadWays(), loadYards()]).then(([files, yards]) => {
       if (this.closed) return;
       this.files = files;
       this.live = new LiveTraffic(files, height);
@@ -52,6 +53,7 @@ export class TrafficDesk {
         kinds: this.kinds,
         carriers: plain,
         day,
+        tugs: Object.fromEntries(Object.entries(yards).map(([k, y]) => [k, y.tugs])),
       };
       this.ask({ setup });
       const { first } = this;
@@ -117,6 +119,12 @@ export class TrafficDesk {
   guests(time: number): Map<string, Map<number, Guest>> {
     const { live } = this;
     return new Map(live ? this.near.map((ident) => [ident, live.guests(ident, time)]) : []);
+  }
+
+  /** Who is pushed out of the stands of the airports nearby. */
+  pushes(time: number): Map<string, ReturnType<LiveTraffic['pushes']>> {
+    const { live } = this;
+    return new Map(live ? this.near.map((ident) => [ident, live.pushes(ident, time)]) : []);
   }
 
   dispose(): void {

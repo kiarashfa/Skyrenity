@@ -58,6 +58,8 @@ export class Pilot {
     busy = true,
     /** Airlines that come here; without them no airliner lands. */
     carriers: readonly Carrier[] = [],
+    /** Stands with a tug, by airport. */
+    tugs?: Readonly<Record<string, readonly number[]>>,
   ) {
     this.live = new LiveTraffic(files, () => 0);
     const facts = Object.fromEntries(
@@ -69,6 +71,7 @@ export class Pilot {
       kinds,
       carriers: carriers.map(({ fleet, at }) => ({ fleet, at })),
       day: 36000,
+      ...(tugs && { tugs }),
     });
     this.look();
   }

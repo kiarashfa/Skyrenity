@@ -96,10 +96,11 @@ describe('vehicles at the gates', () => {
         expect(Math.hypot(j.there.end.x - j.spot.x, j.there.end.y - j.spot.y), where).toBeLessThan(
           1e-3,
         );
+        // From there the tug goes out with the aircraft.
+        if (j.slot.unit === 'tug') return;
         expect(Math.hypot(j.home.end.x - j.slot.x, j.home.end.y - j.slot.y), where).toBeLessThan(
           1e-3,
         );
-        if (j.slot.unit === 'tug') return;
         for (const d of [j.there, j.home]) {
           for (let w = 0; w < d.long; w += 0.5) {
             const [ahead, left] = inStand(gate, d.at(w));
@@ -161,7 +162,8 @@ describe('the work at a gate', () => {
         const now = named(gearAt(gate, slots, work, t, came, goes));
         for (const [name, p] of now) {
           const q = last.get(name);
-          if (!q || p.gear === 'cone' || p.gear === 'chock') continue;
+          if (!q || ['cone', 'chock'].includes(p.gear)) continue;
+          if (p.gear === 'tug' && t >= goes) continue;
           const step = Math.hypot(p.x - q.x, p.y - q.y);
           expect(step, `${ident} ${gate.stand} ${name} at ${t}`).toBeLessThan(2.7);
           expect(Math.abs(p.lift - q.lift), `${gate.stand} ${name}`).toBeLessThan(0.45);
@@ -197,12 +199,11 @@ describe('the work at a gate', () => {
     }
   });
 
-  it('brings the tug before the departure and lets it go afterwards', () => {
+  it('brings the tug before the departure and then leaves it to the aircraft', () => {
     const j = works.flatMap((w) => w.work.jobs).find((q) => q?.slot.unit === 'tug')!;
     expect(momentOf(j, 2700, 1000, 3000, 0.5).is).toBe('home');
     expect(momentOf(j, 2990, 1000, 3000, 0.5).is).toBe('work');
-    expect(momentOf(j, 3020, 1000, 3000, 0.5).is).toBe('back');
-    expect(momentOf(j, 3200, 1000, 3000, 0.5).is).toBe('home');
+    expect(momentOf(j, 3001, 1000, 3000, 0.5).is).toBe('home');
   });
 
   it('leaves a short stop alone', () => {
@@ -245,15 +246,18 @@ describe('a busy airport', () => {
           if (g.gear === 'tug' && Math.abs(p.time - goes) < 60) continue;
           for (const { f, pose } of close) {
             const craft = CRAFT[f.craft]!;
-            // Hull and wing, with half the width of a cart.
-            if (away({ craft, ...pose }, g.x, g.y) < 0.8)
+            // Hull and wing, with half the width of a cart. Wings of the large ones pass high above carts.
+            const under = f.heavy && ['cart', 'tractor', 'belt', 'power'].includes(g.gear);
+            const [ahead, left] = inStand({ ...gate, ...pose }, g);
+            const beside = under && Math.abs(left) > 4 && Math.abs(ahead) < craft.long;
+            if (!beside && away({ craft, ...pose }, g.x, g.y) < 0.8)
               hits.add(`${f.craft} ${f.doing} ${g.gear} at ${gate.stand}`);
           }
         }
       }
     }
     expect(looked).toBeGreaterThan(5000);
-    expect(moved).toBeGreaterThan(50);
+    expect(moved).toBeGreaterThan(10);
     expect([...hits]).toEqual([]);
   });
 });

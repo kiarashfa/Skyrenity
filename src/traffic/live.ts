@@ -1,5 +1,7 @@
 import { DEG, type Geo, LocalFrame } from '../sim/math/geo.ts';
+import type { Push } from '../world/pushback.ts';
 import { pose as bend } from './air.ts';
+import { restOf } from './drive.ts';
 import { type Craft, CRAFT } from './craft.ts';
 import { type Doing, Plan, type Pose, room, type Shape } from './plan.ts';
 import type { FlightNews } from './planner.ts';
@@ -213,6 +215,29 @@ export class LiveTraffic {
     }
     return out;
   }
+
+  /** Airliners that are pushed out of their stands, will be soon or were a moment ago, by stand. */
+  pushes(ident: string, time: number): Map<number, { push: Push; clock: number }> {
+    const out = new Map<number, { push: Push; clock: number }>();
+    for (const k of this.known.get(ident) ?? []) {
+      const { news, plan } = k;
+      if (news.from < 0 || plan.craft.place < 3 || news.doing[0]?.what !== 'push') continue;
+      const clock = time - this.markAt(k, time).lag;
+      const leaves = plan.start + (news.doing[1]?.from ?? plan.seconds);
+      if (clock < plan.start - 130 || clock > leaves + 200) continue;
+      let push = this.pushed.get(k);
+      if (!push) {
+        const [begins, stops] = [plan.start, leaves - restOf(plan.craft)];
+        push = { id: news.id, stand: news.from, begins, stops, leaves, pose: (t) => plan.at(t) };
+        this.pushed.set(k, push);
+      }
+      // Who leaves last counts.
+      const known = out.get(news.from);
+      if (!known || known.push.begins < push.begins) out.set(news.from, { push, clock });
+    }
+    return out;
+  }
+  private readonly pushed = new WeakMap<Known, Push>();
 
   private markAt(k: Known, time: number): { lag: number; aside: number } {
     for (let i = k.marks.length - 1; i >= 0; i--) if (k.marks[i]!.time <= time) return k.marks[i]!;

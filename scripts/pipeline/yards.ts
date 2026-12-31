@@ -48,15 +48,16 @@ const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 if (ident === 'join') {
   const all: Record<string, YardFile> = {};
   for (const file of process.argv.slice(6)) {
-    const { ident: name, gates } = read(file) as { ident: string } & YardFile;
+    const { ident: name, gates, tugs } = read(file) as { ident: string } & YardFile;
     // Buildings that are no terminals, tenths of a meter.
-    const yard = (all[name] ??= { rings: read(around)[name], gates: {} });
+    const yard = (all[name] ??= { rings: read(around)[name], gates: {}, tugs: [] });
+    yard.tugs.push(...tugs);
     Object.assign(yard.gates, gates);
   }
   writeFileSync(out, `${JSON.stringify(all).replaceAll('],"', '],\n"')}\n`);
   console.log(
     Object.entries(all)
-      .map(([k, v]) => `${k} ${Object.keys(v.gates).length}`)
+      .map(([k, v]) => `${k} ${Object.keys(v.gates).length}, tugs ${v.tugs.length}`)
       .join(', '),
   );
   process.exit();
@@ -80,11 +81,12 @@ const USUAL: Record<number, string[]> = {
 };
 /** What a gate gets, and how likely it is. */
 const WISHES: [Unit, number][] = [
+  // Without a tug nobody leaves.
+  ['tug', 1],
   ['fuel', 0.38],
   ['belt', 0.95],
   ['food', 0.3],
   ['train', 0.95],
-  ['tug', 0.85],
   ['power', 0.85],
   ['train', 0.6],
   ['belt', 0.45],
@@ -109,7 +111,23 @@ const lightOn = (x: number, y: number) =>
     x * Math.sin(heading) - y * Math.cos(heading),
     -(x * Math.cos(heading) + y * Math.sin(heading)),
   );
+/** Where the lane lies ahead aircraft roll out over the place before their nose: nobody waits there. */
+const forward = ways.ahead();
+const inFront = (gate: Gate, s: Slot): boolean =>
+  [...forward].some(([stand, line]) => {
+    const g = gates.find((q) => q.stand === stand);
+    if (!g || Math.hypot(g.x - gate.x, g.y - gate.y) > 120) return false;
+    const wide = g.place === 4 ? 36 : 22;
+    return line.slice(1).some((b, k) => {
+      const a = line[k]!;
+      const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+      const f = ((s.x - a[0]) * dx + (s.y - a[1]) * dy) / (dx * dx + dy * dy || 1);
+      const t = Math.min(1, Math.max(0, f));
+      return Math.hypot(s.x - a[0] - dx * t, s.y - a[1] - dy * t) < wide;
+    });
+  });
 const result: YardFile['gates'] = {};
+const tugs: number[] = [];
 const count: Record<string, [number, number, number]> = {};
 for (const [place, gate] of gates.entries()) {
   if (place % parts !== part - 1) continue;
@@ -119,7 +137,8 @@ for (const [place, gate] of gates.entries()) {
   const slots: Slot[] = [];
   const idle: Slot[] = [];
   let plans = types.map((): (Job | null)[] => []);
-  const wishes = [...WISHES];
+  // Nobody has to push those that roll out by themselves.
+  const wishes = WISHES.filter(([unit]) => unit !== 'tug' || !forward.has(gate.stand));
   // Stairs come where no bridge does.
   if (!near.own.length) wishes.unshift(['stairs', 1]);
   const nose = fromStand(gate, 6, 0);
@@ -157,7 +176,7 @@ for (const [place, gate] of gates.entries()) {
     let best: { s: Slot; many: number; plans: typeof plans } | null = null;
     let tried = 0;
     for (const { s } of options) {
-      if (!near.open(s.x, s.y) || !mayWait(near, s, slots)) continue;
+      if (!near.open(s.x, s.y) || inFront(gate, s) || !mayWait(near, s, slots)) continue;
       if (STANDS.has(unit)) {
         best = { s, many: 3, plans: plans.map((p) => [...p, null]) };
         break;
@@ -184,6 +203,8 @@ for (const [place, gate] of gates.entries()) {
   });
   for (const s of idle)
     if (mayWait(near, s, slots) && !plans.some((p) => inTheWay(s, p))) slots.push(s);
+  const at = slots.findIndex((q) => q.unit === 'tug');
+  if (at >= 0 && plans.filter((p) => p[at]).length > 1) tugs.push(gate.stand);
   result[gate.stand] = slots.flatMap(({ unit, carts, x, y, turn }) => [
     UNITS.indexOf(unit),
     carts,
@@ -192,7 +213,7 @@ for (const [place, gate] of gates.entries()) {
     Math.round((turn * 180) / Math.PI),
   ]);
 }
-writeFileSync(out, JSON.stringify({ ident, gates: result }));
+writeFileSync(out, JSON.stringify({ ident, gates: result, tugs }));
 console.log(
   ident,
   gates.length,
